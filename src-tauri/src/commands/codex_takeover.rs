@@ -2316,6 +2316,7 @@ mod tests {
             default_source_language: SourceLanguage::LegacyPython,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

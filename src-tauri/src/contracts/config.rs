@@ -323,6 +323,9 @@ pub struct Config {
     pub max_generation_attempts: u32,
     #[serde(default, alias = "max_verify_attempts")]
     pub max_verify_attempts: u32,
+    /// Budget for rebuildable historical geometry. Missing uses the default.
+    #[serde(default)]
+    pub geometry_cache_gib: Option<u32>,
     /// Filesystem root for exported project folders. Blank/None uses the
     /// default `<app_data>/projects`. See `filesystem-project-mirror`.
     #[serde(default)]

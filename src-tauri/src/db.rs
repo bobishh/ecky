@@ -612,6 +612,9 @@ fn ensure_payload_projection_schema(conn: &Connection) -> SqlResult<()> {
             selection_count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(owner_kind, owner_id)
          ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS evicted_version_geometry (
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+         ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS dense_topology_chunks (
             owner_kind TEXT NOT NULL CHECK(owner_kind IN ('message', 'draft')),
             owner_id TEXT NOT NULL,
@@ -857,6 +860,12 @@ fn store_payload_sidecars_from_structs(
 ) -> SqlResult<()> {
     ensure_payload_projection_schema(conn)?;
     store_payload_projection(conn, owner, owner_id, projection)?;
+    if owner == PayloadOwnerKind::Message {
+        conn.execute(
+            "DELETE FROM evicted_version_geometry WHERE message_id = ?1",
+            [owner_id],
+        )?;
+    }
     replace_topology_chunks(
         conn,
         owner,
@@ -982,6 +991,9 @@ fn load_payload_full(
     owner_id: &str,
 ) -> SqlResult<(Option<ArtifactBundle>, Option<ModelManifest>)> {
     let (mut artifact, mut manifest, projection) = load_payload_core(conn, owner, owner_id)?;
+    if owner == PayloadOwnerKind::Message && version_geometry_is_evicted(conn, owner_id)? {
+        return Ok((artifact, manifest));
+    }
     if let Some(bundle) = artifact.as_mut() {
         bundle.edge_targets = load_topology_chunks(conn, owner, owner_id, "edge")?;
         bundle.face_targets = load_topology_chunks(conn, owner, owner_id, "face")?;
@@ -1445,6 +1457,9 @@ fn init_db_with_payload_mode(
 ) -> SqlResult<Connection> {
     let conn = Connection::open(db_path)?;
 
+    if conn.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))? == 0 {
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+    }
     // Enable WAL mode for better concurrency and prevent "database is locked" errors
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -2647,66 +2662,6 @@ fn invalidate_changed_runtime_thumbnail(
     Ok(())
 }
 
-fn is_managed_runtime_stl(path: &std::path::Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("stl"))
-        && path
-            .components()
-            .any(|component| component.as_os_str() == "model-runtime")
-}
-
-fn prune_non_latest_thread_stls(conn: &Connection, thread_id: &str) -> SqlResult<()> {
-    let protected_paths = get_latest_version_artifact_bundles(conn)?
-        .into_iter()
-        .flat_map(|bundle| {
-            std::iter::once(bundle.model_stl_path)
-                .chain(bundle.viewer_assets.into_iter().map(|asset| asset.path))
-        })
-        .map(std::path::PathBuf::from)
-        .collect::<std::collections::HashSet<_>>();
-    let latest_id = conn
-        .query_row(
-            "SELECT id FROM messages
-             WHERE thread_id = ?1 AND deleted_at IS NULL AND role = 'assistant'
-               AND status != 'discarded' AND (output IS NOT NULL OR artifact_bundle IS NOT NULL)
-             ORDER BY timestamp DESC, rowid DESC LIMIT 1",
-            [thread_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    let mut statement = conn.prepare(
-        "SELECT messages.id, messages.artifact_bundle
-         FROM messages
-         WHERE messages.thread_id = ?1
-           AND messages.deleted_at IS NULL
-           AND messages.role = 'assistant'
-           AND messages.status != 'discarded'
-           AND messages.artifact_bundle IS NOT NULL",
-    )?;
-    let rows = statement.query_map([thread_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-    })?;
-    for row in rows {
-        let (message_id, raw_bundle) = row?;
-        if latest_id.as_deref() == Some(message_id.as_str()) {
-            continue;
-        }
-        let Ok(bundle) = decode_payload::<ArtifactBundle>(&raw_bundle) else {
-            continue;
-        };
-        ensure_version_thumbnail(conn, &message_id, &bundle)?;
-        for raw_path in std::iter::once(bundle.model_stl_path)
-            .chain(bundle.viewer_assets.into_iter().map(|asset| asset.path))
-        {
-            let path = std::path::PathBuf::from(raw_path);
-            if is_managed_runtime_stl(&path) && !protected_paths.contains(&path) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn add_message(conn: &Connection, thread_id: &str, msg: &Message) -> SqlResult<()> {
     let output_str = msg
         .output
@@ -2774,7 +2729,6 @@ pub fn add_message(conn: &Connection, thread_id: &str, msg: &Message) -> SqlResu
         )?;
         if let Some(bundle) = msg.artifact_bundle.as_ref() {
             ensure_version_thumbnail(conn, &msg.id, bundle)?;
-            prune_non_latest_thread_stls(conn, thread_id)?;
         }
         Ok(())
     })();
@@ -2900,40 +2854,6 @@ pub fn get_thread_head_version_id(conn: &Connection, thread_id: &str) -> SqlResu
     .optional()
 }
 
-pub fn get_latest_version_artifact_bundles(conn: &Connection) -> SqlResult<Vec<ArtifactBundle>> {
-    let mut statement = conn.prepare(
-        "SELECT m.id
-         FROM messages m
-         WHERE m.deleted_at IS NULL
-           AND m.role = 'assistant'
-           AND m.status != 'discarded'
-           AND m.artifact_bundle IS NOT NULL
-           AND m.rowid = (
-             SELECT newer.rowid
-             FROM messages newer
-             WHERE newer.thread_id = m.thread_id
-               AND newer.deleted_at IS NULL
-               AND newer.role = 'assistant'
-               AND newer.status != 'discarded'
-               AND (newer.output IS NOT NULL OR newer.artifact_bundle IS NOT NULL)
-             ORDER BY newer.timestamp DESC, newer.rowid DESC
-             LIMIT 1
-           )",
-    )?;
-    let message_ids = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<SqlResult<Vec<_>>>()?;
-    drop(statement);
-    let mut bundles = Vec::new();
-    for message_id in message_ids {
-        let (bundle, _, _) = load_payload_core(conn, PayloadOwnerKind::Message, &message_id)?;
-        if let Some(bundle) = bundle {
-            bundles.push(bundle);
-        }
-    }
-    Ok(bundles)
-}
-
 pub fn find_thread_message_by_model_id(
     conn: &Connection,
     model_id: &str,
@@ -3038,8 +2958,13 @@ pub fn get_thread_version_detail(
     else {
         return Ok(None);
     };
-    let projection = ensure_payload_projection(conn, PayloadOwnerKind::Message, &message.id)?
-        .unwrap_or_default();
+    let projection = if version_geometry_is_evicted(conn, &message.id)? {
+        message.artifact_bundle = None;
+        message.model_manifest = None;
+        PayloadProjection::default()
+    } else {
+        ensure_payload_projection(conn, PayloadOwnerKind::Message, &message.id)?.unwrap_or_default()
+    };
     let counts = (
         projection.edge_count as i64,
         projection.face_count as i64,
@@ -3170,6 +3095,201 @@ pub fn get_version_component_lock(
     })
     .transpose()
     .map(Option::flatten)
+}
+
+pub(crate) fn version_geometry_is_evicted(conn: &Connection, message_id: &str) -> SqlResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM evicted_version_geometry WHERE message_id = ?1)",
+        [message_id],
+        |row| row.get(0),
+    )
+}
+
+pub(crate) struct HistoricalGeometry {
+    pub model_id: String,
+    pub message_id: String,
+    pub timestamp: u64,
+    pub topology_bytes: u64,
+}
+
+pub(crate) fn historical_geometry(
+    conn: &Connection,
+) -> SqlResult<(Vec<HistoricalGeometry>, std::collections::HashSet<String>)> {
+    use crate::contracts::{GeometryBackend, MacroDialect, ModelSourceKind};
+    let mut entries = Vec::new();
+    let mut protected = conn
+        .prepare(
+            "SELECT model_id FROM target_leases WHERE model_id IS NOT NULL AND expires_at >= unixepoch()
+             UNION SELECT model_id FROM agent_sessions WHERE model_id IS NOT NULL",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<SqlResult<std::collections::HashSet<String>>>()?;
+    let references =
+        regex::Regex::new(r"model-runtime[/\\]+generated[/\\]+(generated-[a-zA-Z0-9_-]+)")
+            .map_err(sqlite_conversion_error)?;
+    let mut sources = conn.prepare(
+        "SELECT output FROM messages WHERE instr(output, 'model-runtime') > 0
+         UNION ALL
+         SELECT design_output FROM agent_drafts WHERE instr(design_output, 'model-runtime') > 0",
+    )?;
+    for raw in sources.query_map([], |row| row.get::<_, String>(0))? {
+        protected.extend(
+            references
+                .captures_iter(&raw?)
+                .map(|found| found[1].to_owned()),
+        );
+    }
+    let mut statement = conn.prepare(
+        "WITH heads AS (
+            SELECT id FROM (
+              SELECT id, ROW_NUMBER() OVER (
+                PARTITION BY thread_id ORDER BY timestamp DESC, rowid DESC
+              ) AS rank
+              FROM messages
+              WHERE deleted_at IS NULL AND role = 'assistant' AND status != 'discarded'
+                AND artifact_bundle IS NOT NULL
+            ) WHERE rank = 1
+         )
+         SELECT p.model_id, p.owner_id, m.timestamp, m.output, m.artifact_bundle,
+            COALESCE(m.role = 'assistant' AND m.status = 'success'
+             AND m.model_manifest IS NOT NULL AND p.owner_kind = 'message'
+             AND NOT EXISTS (SELECT 1 FROM heads WHERE heads.id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM thread_references r WHERE r.source_message_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM agent_drafts d WHERE d.base_message_id = m.id)
+             AND NOT EXISTS (SELECT 1 FROM target_leases l WHERE l.message_id = m.id
+                             AND l.expires_at >= unixepoch()), 0)
+         FROM payload_projections p
+         LEFT JOIN messages m ON p.owner_kind = 'message' AND p.owner_id = m.id
+         WHERE p.model_id LIKE 'generated-%'",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut topology_size = conn.prepare(
+        "SELECT COALESCE(SUM(length(payload)), 0) FROM dense_topology_chunks
+         WHERE owner_kind = 'message' AND owner_id = ?1",
+    )?;
+    while let Some(row) = rows.next()? {
+        let model_id: String = row.get(0)?;
+        let eligible = row.get::<_, bool>(5)?;
+        let can_rebuild = if eligible {
+            let output = row.get::<_, Option<String>>(3)?;
+            let bundle = row.get::<_, Option<Vec<u8>>>(4)?;
+            output
+                .as_deref()
+                .and_then(|raw| deserialize_design_output_json(raw).ok())
+                .zip(
+                    bundle
+                        .as_deref()
+                        .and_then(|raw| decode_payload::<ArtifactBundle>(raw).ok()),
+                )
+                .is_some_and(|(design, bundle)| {
+                    bundle.model_id == model_id
+                        && bundle.source_kind == ModelSourceKind::Generated
+                        && bundle.geometry_backend == GeometryBackend::EckyRust
+                        && design.geometry_backend == GeometryBackend::EckyRust
+                        && design.macro_dialect == MacroDialect::EckyIrV0
+                        && design.post_processing.is_none()
+                        && !design.macro_code.trim().is_empty()
+                        && !["import-stl", "import-step", "import-profile"]
+                            .iter()
+                            .any(|operation| design.macro_code.contains(operation))
+                        && !crate::component_import_runtime::source_has_live_component_import(
+                            &design.macro_code,
+                        )
+                        && bundle.component_dependency_lock.is_none()
+                        && bundle
+                            .geometry_provenance
+                            .as_ref()
+                            .is_none_or(|provenance| provenance.source_mesh_digests.is_empty())
+                })
+        } else {
+            false
+        };
+        if !can_rebuild {
+            protected.insert(model_id);
+            continue;
+        }
+        let message_id: String = row.get(1)?;
+        let timestamp = row.get::<_, i64>(2)?.max(0) as u64;
+        let topology_bytes = topology_size
+            .query_row([&message_id], |row| row.get::<_, i64>(0))?
+            .max(0) as u64;
+        entries.push(HistoricalGeometry {
+            model_id,
+            message_id,
+            timestamp: if timestamp > 100_000_000_000 {
+                timestamp / 1_000
+            } else {
+                timestamp
+            },
+            topology_bytes,
+        });
+    }
+    Ok((entries, protected))
+}
+
+pub(crate) fn evict_version_geometry(conn: &Connection, message_ids: &[String]) -> SqlResult<()> {
+    let transaction = conn.unchecked_transaction()?;
+    for id in message_ids {
+        transaction.execute(
+            "INSERT OR IGNORE INTO evicted_version_geometry (message_id) VALUES (?1)",
+            [id],
+        )?;
+        transaction.execute(
+            "DELETE FROM dense_topology_chunks WHERE owner_kind = 'message' AND owner_id = ?1",
+            [id],
+        )?;
+    }
+    transaction.commit()
+}
+
+pub(crate) fn restore_version_geometry(
+    conn: &Connection,
+    thread_id: &str,
+    original: &Message,
+    bundle: &ArtifactBundle,
+    manifest: &ModelManifest,
+) -> SqlResult<()> {
+    let transaction = conn.unchecked_transaction()?;
+    let current = get_thread_message_version(&transaction, thread_id, &original.id)?;
+    let unchanged = current.as_ref().is_some_and(|current| {
+        current.output == original.output
+            && current
+                .artifact_bundle
+                .as_ref()
+                .map(|bundle| &bundle.content_hash)
+                == original
+                    .artifact_bundle
+                    .as_ref()
+                    .map(|bundle| &bundle.content_hash)
+    });
+    if !unchanged || !version_geometry_is_evicted(&transaction, &original.id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "Saved version changed while rebuilding cached geometry.".into(),
+        ));
+    }
+    let payload = encode_cad_payload(Some(bundle), Some(manifest))?;
+    let (input_digest, runtime_key) =
+        version_runtime_binding(&original.id, original.output.as_ref(), Some(bundle))?;
+    transaction.execute(
+        "UPDATE messages SET artifact_bundle = ?1, model_manifest = ?2,
+             version_input_digest = ?3, runtime_cache_key = ?4 WHERE id = ?5",
+        params![
+            payload.artifact_core,
+            payload.model_manifest_core,
+            input_digest,
+            runtime_key,
+            original.id
+        ],
+    )?;
+    store_payload_sidecars_from_structs(
+        &transaction,
+        PayloadOwnerKind::Message,
+        &original.id,
+        Some(bundle),
+        Some(manifest),
+        &payload.projection,
+    )?;
+    transaction.commit()
 }
 
 pub fn get_dense_topology_json_page(
@@ -4010,9 +4130,6 @@ pub fn update_message_status_and_output(
         )?;
         if let Some(bundle) = artifact_bundle {
             ensure_version_thumbnail(conn, message_id, bundle)?;
-            if let Some(thread_id) = get_message_thread_id(conn, message_id)? {
-                prune_non_latest_thread_stls(conn, &thread_id)?;
-            }
         }
         Ok(())
     })();
@@ -4485,9 +4602,6 @@ pub fn update_message_artifact_bundle(
             &bundle.face_targets,
         )?;
         ensure_version_thumbnail(conn, message_id, bundle)?;
-        if let Some(thread_id) = get_message_thread_id(conn, message_id)? {
-            prune_non_latest_thread_stls(conn, &thread_id)?;
-        }
         Ok(())
     })();
     match write_result {
@@ -5807,7 +5921,7 @@ mod tests {
     }
 
     #[test]
-    fn committing_new_thread_version_keeps_latest_stl_and_prunes_previous_stl() {
+    fn committing_new_thread_version_keeps_stls_until_cache_maintenance() {
         let conn = Connection::open_in_memory().expect("memory db");
         init_db_internal(&conn).expect("schema");
         create_or_update_thread(&conn, "stl-thread", "STL", 1, None).expect("thread");
@@ -5839,9 +5953,205 @@ mod tests {
         )
         .expect("latest version");
 
-        assert!(!old_path.exists(), "previous STL must become ephemeral");
+        assert!(old_path.exists(), "cache maintenance owns eviction");
         assert!(latest_path.exists(), "latest STL must stay durable");
         fs::remove_dir_all(root.parent().unwrap()).expect("cleanup");
+    }
+
+    #[test]
+    fn given_zero_geometry_cache_when_a_new_version_is_published_then_old_runtime_is_rebuildable() {
+        let root =
+            std::env::temp_dir().join(format!("ecky-geometry-cache-{}", uuid::Uuid::new_v4()));
+        let runtime = root.join("model-runtime");
+        let generated = runtime.join("generated");
+        fs::create_dir_all(&root).unwrap();
+        let conn = init_db(&root.join("history.sqlite")).unwrap();
+        create_or_update_thread(&conn, "cache-thread", "Cache", 1, None).unwrap();
+
+        for (id, timestamp) in [("generated-old", 1), ("generated-head", 2)] {
+            let dir = generated.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("bundle.json"), b"fixture").unwrap();
+            fs::write(dir.join("model.stl"), b"fixture").unwrap();
+            let mut bundle = sample_artifact_bundle(id);
+            bundle.geometry_backend = crate::contracts::GeometryBackend::EckyRust;
+            bundle.model_stl_path = dir.join("model.stl").to_string_lossy().into_owned();
+            bundle.edge_targets.push(
+                serde_json::from_value(serde_json::json!({
+                    "targetId": "body:edge:1",
+                    "partId": "body",
+                    "viewerNodeId": "body",
+                    "label": if id == "generated-old" { "Edge".repeat(16_384) } else { "Edge".into() },
+                    "editable": true,
+                    "start": { "x": 0, "y": 0, "z": 0 },
+                    "end": { "x": 1, "y": 0, "z": 0 }
+                }))
+                .unwrap(),
+            );
+            let mut version = sample_version_message(id, timestamp, bundle);
+            let output = version.output.as_mut().unwrap();
+            output.macro_code = "(model (part body (box 1 1 1)))".into();
+            output.macro_dialect = crate::contracts::MacroDialect::EckyIrV0;
+            output.engine_kind = crate::contracts::EngineKind::EckyIrV0;
+            output.source_language = crate::contracts::SourceLanguage::EckyIrV0;
+            output.geometry_backend = crate::contracts::GeometryBackend::EckyRust;
+            version.model_manifest = Some(sample_manifest(id));
+            add_message(&conn, "cache-thread", &version).unwrap();
+        }
+
+        crate::services::geometry_cache::trim(&conn, &runtime, 0, None).unwrap();
+        let free_pages: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(free_pages, 0);
+        assert!(!generated.join("generated-old").exists());
+        assert!(generated.join("generated-head/model.stl").exists());
+        let old = get_thread_message_version(&conn, "cache-thread", "generated-old")
+            .unwrap()
+            .unwrap();
+        assert!(old.output.as_ref().unwrap().macro_code.contains("box"));
+        assert!(version_geometry_is_evicted(&conn, &old.id).unwrap());
+        assert!(old
+            .artifact_bundle
+            .as_ref()
+            .unwrap()
+            .edge_targets
+            .is_empty());
+        let latest = get_thread_message_version(&conn, "cache-thread", "generated-head")
+            .unwrap()
+            .unwrap();
+        let mut restored_bundle = old.artifact_bundle.clone().unwrap();
+        restored_bundle.edge_targets = latest.artifact_bundle.unwrap().edge_targets;
+        let restored_manifest = old.model_manifest.clone().unwrap();
+        restore_version_geometry(
+            &conn,
+            "cache-thread",
+            &old,
+            &restored_bundle,
+            &restored_manifest,
+        )
+        .unwrap();
+        assert!(!version_geometry_is_evicted(&conn, &old.id).unwrap());
+        let (items, total) = get_dense_topology_json_page(
+            &conn,
+            "cache-thread",
+            &old.id,
+            "artifact_bundle",
+            "$.edgeTargets",
+            0,
+            500,
+        )
+        .unwrap();
+        assert_eq!(total, 1);
+        assert!(items[0].contains("body:edge:1"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn geometry_cache_restores_exact_faces_when_evicted_native_version_is_reopened() {
+        use crate::contracts::{Config, GeometryBackend, MacroDialect, SourceLanguage};
+        use crate::models::{AppState, PathResolver};
+        use crate::services::{geometry_cache, render};
+
+        struct TestPaths(PathBuf);
+
+        impl PathResolver for TestPaths {
+            fn app_config_dir(&self) -> PathBuf {
+                self.0.clone()
+            }
+
+            fn app_data_dir(&self) -> PathBuf {
+                self.0.clone()
+            }
+
+            fn resource_path(&self, _: &str) -> Option<PathBuf> {
+                None
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("ecky-native-cache-{}", uuid::Uuid::new_v4()));
+        let app = TestPaths(root.clone());
+        if crate::ecky_cad_host::direct_occt_runner::discover_direct_occt_runner_with_mode(
+            &app, true,
+        )
+        .is_none()
+        {
+            return;
+        }
+        fs::create_dir_all(&root).unwrap();
+        let conn = init_db(&root.join("history.sqlite")).unwrap();
+        create_or_update_thread(&conn, "cache-thread", "Cache", 1, None).unwrap();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "engines": [],
+            "selectedEngineId": "",
+            "geometryCacheGib": 0
+        }))
+        .unwrap();
+        let state = AppState::new(config, None, conn);
+        let mut original_faces = Vec::new();
+        let mut original_path = String::new();
+
+        for (id, timestamp, width) in [("old", 1, 20), ("new", 2, 24)] {
+            let mut output = sample_output();
+            output.macro_code = format!("(model (part body (box {width} 20 10)))");
+            output.macro_dialect = MacroDialect::EckyIrV0;
+            output.engine_kind = crate::contracts::EngineKind::EckyIrV0;
+            output.source_language = SourceLanguage::EckyIrV0;
+            output.geometry_backend = GeometryBackend::EckyRust;
+            output.initial_params.clear();
+            let bundle = render::render_model_with_previous_manifest_silent(
+                &output.macro_code,
+                &output.initial_params,
+                Some(MacroDialect::EckyIrV0),
+                Some(GeometryBackend::EckyRust),
+                None,
+                None,
+                &state,
+                &app,
+            )
+            .await
+            .unwrap();
+            if id == "old" {
+                original_path = bundle.model_stl_path.clone();
+                original_faces = bundle
+                    .face_targets
+                    .iter()
+                    .map(|face| face.target_id.clone())
+                    .collect();
+                assert_eq!(original_faces.len(), 6);
+            }
+            let manifest =
+                crate::model_runtime::read_model_manifest(&app, &bundle.model_id).unwrap();
+            let mut version = sample_version_message(id, timestamp, bundle);
+            version.output = Some(output);
+            version.model_manifest = Some(manifest);
+            add_message(&*state.db.lock().await, "cache-thread", &version).unwrap();
+        }
+
+        let runtime = crate::model_runtime::runtime_root(&app).unwrap();
+        geometry_cache::trim(&*state.db.lock().await, &runtime, 0, None).unwrap();
+        assert!(!std::path::Path::new(&original_path).exists());
+        geometry_cache::restore_if_evicted(&state, &app, "cache-thread", "old")
+            .await
+            .unwrap();
+
+        let conn = state.db.lock().await;
+        let restored = get_thread_message_version(&conn, "cache-thread", "old")
+            .unwrap()
+            .unwrap()
+            .artifact_bundle
+            .unwrap();
+        let restored_faces: Vec<_> = restored
+            .face_targets
+            .iter()
+            .map(|face| face.target_id.clone())
+            .collect();
+        assert_eq!(restored_faces, original_faces);
+        assert!(std::path::Path::new(&restored.model_stl_path).is_file());
+        assert!(!version_geometry_is_evicted(&conn, "old").unwrap());
+        drop(conn);
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn bundle_with_package_lock(

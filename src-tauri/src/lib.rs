@@ -632,6 +632,7 @@ pub fn run() {
         default_geometry_backend: crate::contracts::GeometryBackend::Freecad,
         max_generation_attempts: 3,
         max_verify_attempts: 2,
+        geometry_cache_gib: None,
         projects_root: None,
     };
 
@@ -741,6 +742,7 @@ pub fn run() {
             }));
             state.set_app_handle(app.handle().clone());
             app.manage(state.clone());
+            crate::services::geometry_cache::start(state.clone(), app.handle().clone());
             if let Err(error) = crate::services::library_panel::start_component_library_indexing(
                 Arc::new(app.handle().clone()),
                 state.clone(),
@@ -751,6 +753,7 @@ pub fn run() {
             let index_app = app.handle().clone();
             let index_state = state.clone();
             app.listen("history-updated", move |_| {
+                index_state.geometry_cache_changed.notify_one();
                 let _ = crate::services::library_panel::start_component_library_indexing(
                     Arc::new(index_app.clone()),
                     index_state.clone(),
@@ -961,6 +964,7 @@ mod tests {
             default_geometry_backend: crate::contracts::GeometryBackend::Build123d,
             max_generation_attempts: 3,
             max_verify_attempts: 2,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

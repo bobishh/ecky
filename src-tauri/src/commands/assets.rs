@@ -222,6 +222,7 @@ mod tests {
             default_source_language: crate::contracts::SourceLanguage::LegacyPython,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

@@ -845,6 +845,7 @@ mod tests {
             default_geometry_backend: GeometryBackend::EckyRust,
             max_generation_attempts: 1,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         };
         let conn = rusqlite::Connection::open_in_memory().unwrap();

@@ -391,6 +391,14 @@ pub async fn fork_design(
     state: &crate::models::AppState,
     app: &dyn crate::models::PathResolver,
 ) -> AppResult<ForkDesignResponse> {
+    let _cache = state.geometry_cache_lock.lock().await;
+    crate::services::geometry_cache::restore_if_evicted(
+        state,
+        app,
+        &request.source_thread_id,
+        &request.source_message_id,
+    )
+    .await?;
     let source = {
         let conn = state.db.lock().await;
         db::get_thread_message_version(&conn, &request.source_thread_id, &request.source_message_id)

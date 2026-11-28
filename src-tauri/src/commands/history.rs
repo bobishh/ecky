@@ -6,7 +6,6 @@ use crate::contracts::{
 use crate::db;
 use crate::models::AppState;
 use crate::services::history as history_service;
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -101,10 +100,14 @@ pub async fn get_thread_preview(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_thread_message_version(
+    app: AppHandle,
     state: State<'_, AppState>,
     thread_id: String,
     message_id: String,
 ) -> AppResult<Option<Message>> {
+    let _cache = state.geometry_cache_lock.lock().await;
+    crate::services::geometry_cache::restore_if_evicted(&state, &app, &thread_id, &message_id)
+        .await?;
     if let Some(read_conn) = state.db_read.as_ref() {
         let conn = read_conn.lock().await;
         history_service::get_thread_message_version(&conn, &thread_id, &message_id)
@@ -117,10 +120,18 @@ pub async fn get_thread_message_version(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_version_detail(
+    app: AppHandle,
     state: State<'_, AppState>,
     thread_id: String,
     message_id: String,
 ) -> AppResult<VersionDetail> {
+    let _cache = state.geometry_cache_lock.lock().await;
+    if let Err(error) =
+        crate::services::geometry_cache::restore_if_evicted(&state, &app, &thread_id, &message_id)
+            .await
+    {
+        state.push_log(format!("Could not rebuild saved geometry: {error}"));
+    }
     let started = Instant::now();
     let conn = if let Some(read_conn) = state.db_read.as_ref() {
         read_conn.lock().await
@@ -167,6 +178,7 @@ pub async fn get_version_source_window(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_dense_topology_page(
+    app: AppHandle,
     state: State<'_, AppState>,
     thread_id: String,
     message_id: String,
@@ -174,6 +186,9 @@ pub async fn get_dense_topology_page(
     cursor: Option<String>,
     limit: Option<usize>,
 ) -> AppResult<DenseTopologyPage> {
+    let _cache = state.geometry_cache_lock.lock().await;
+    crate::services::geometry_cache::restore_if_evicted(&state, &app, &thread_id, &message_id)
+        .await?;
     let conn = state.db.lock().await;
     history_service::get_dense_topology_page(&conn, &thread_id, &message_id, kind, cursor, limit)
 }
@@ -198,24 +213,6 @@ fn copy_preview_file(source: &Path, target: &Path) -> AppResult<()> {
         ))
     })?;
     Ok(())
-}
-
-fn bundle_stl_paths(bundle: &ArtifactBundle) -> impl Iterator<Item = &str> {
-    std::iter::once(bundle.model_stl_path.as_str())
-        .chain(bundle.viewer_assets.iter().map(|asset| asset.path.as_str()))
-}
-
-fn remove_unprotected_old_stls(
-    runtime_root: &Path,
-    bundle: &ArtifactBundle,
-    protected_paths: &HashSet<PathBuf>,
-) {
-    for raw_path in bundle_stl_paths(bundle) {
-        let path = PathBuf::from(raw_path);
-        if path.starts_with(runtime_root) && !protected_paths.contains(&path) {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 fn ephemeral_preview_bundle(
@@ -252,26 +249,19 @@ pub async fn materialize_version_preview(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> AppResult<VersionPreviewRuntime> {
-    let (message, is_latest, protected_paths) = {
+    let _cache = state.geometry_cache_lock.lock().await;
+    crate::services::geometry_cache::restore_if_evicted(&state, &app, &thread_id, &message_id)
+        .await?;
+    let (message, is_latest) = {
         let db = state.db.lock().await;
         let message = db::get_thread_message_version(&db, &thread_id, &message_id)
             .map_err(|error| AppError::persistence(error.to_string()))?
             .ok_or_else(|| AppError::not_found("Version not found for history preview."))?;
         let latest = db::get_thread_latest_version(&db, &thread_id)
             .map_err(|error| AppError::persistence(error.to_string()))?;
-        let protected_paths = db::get_latest_version_artifact_bundles(&db)
-            .map_err(|error| AppError::persistence(error.to_string()))?
-            .into_iter()
-            .flat_map(|bundle| {
-                bundle_stl_paths(&bundle)
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<HashSet<_>>();
         (
             message,
             latest.is_some_and(|latest| latest.id == message_id),
-            protected_paths,
         )
     };
 
@@ -330,7 +320,6 @@ pub async fn materialize_version_preview(
             return Err(error);
         }
     };
-    remove_unprotected_old_stls(&runtime_root, &rendered_bundle, &protected_paths);
     Ok(VersionPreviewRuntime {
         artifact_bundle: preview_bundle,
         model_manifest: manifest,
@@ -341,8 +330,14 @@ pub async fn materialize_version_preview(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn release_version_preview(lease_id: String, app: AppHandle) -> AppResult<()> {
-    release_preview_directory(&preview_runtime_root(&app)?, &lease_id)
+pub async fn release_version_preview(
+    lease_id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> AppResult<()> {
+    release_preview_directory(&preview_runtime_root(&app)?, &lease_id)?;
+    state.geometry_cache_changed.notify_one();
+    Ok(())
 }
 
 fn release_preview_directory(preview_root: &Path, lease_id: &str) -> AppResult<()> {

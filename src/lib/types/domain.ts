@@ -319,6 +319,7 @@ export interface AppConfig {
   cadTextFontPath: string;
   /** Filesystem root for exported project folders (blank = default <app_data>/projects). */
   projectsRoot: string;
+  geometryCacheGib?: number | null;
   freecadLibraryRoots: string[];
   assets: AssetConfig[];
   microwave: MicrowaveConfig | null;
@@ -1260,6 +1261,7 @@ export function normalizeConfig(
       typeof (config as AppConfig).cadTextFontPath === "string"
         ? (config as AppConfig).cadTextFontPath
         : "",
+    geometryCacheGib: config.geometryCacheGib ?? 8,
     projectsRoot:
       typeof (config as AppConfig).projectsRoot === "string"
         ? (config as AppConfig).projectsRoot

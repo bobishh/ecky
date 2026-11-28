@@ -20,6 +20,7 @@ pub mod fem;
 pub mod fem_artifacts;
 pub mod fem_solver_worker;
 pub mod fem_topology_artifacts;
+pub(crate) mod geometry_cache;
 pub mod grok_provider;
 pub mod history;
 pub mod imported_model;

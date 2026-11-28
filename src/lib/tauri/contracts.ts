@@ -2193,6 +2193,10 @@ export type ComponentPort = { portId: string; typeId: string; targetIds?: string
 export type ComponentStoreGcReport = { deletedPackageDigests: string[]; retainedPackageDigests: string[] }
 export type Config = { cairn?: CairnConfig | null; engines: Engine[]; selectedEngineId: string; freecadCmd?: string; cadTextFontPath?: string; freecadLibraryRoots?: string[]; assets?: Asset[]; microwave?: MicrowaveConfig | null; voice?: VoiceConfig; mcp?: McpConfig; femCompute?: FemComputeConfig; hasSeenOnboarding?: boolean; connectionType?: string | null; providerModels?: ProviderModels; jevClassifier?: JevClassifierConfig; defaultEngineKind?: EngineKind; defaultSourceLanguage?: SourceLanguage; defaultGeometryBackend?: GeometryBackend; maxGenerationAttempts?: number; maxVerifyAttempts?: number;
 /**
+ * Budget for rebuildable historical geometry. Missing uses the default.
+ */
+geometryCacheGib?: number | null;
+/**
  * Filesystem root for exported project folders. Blank/None uses the
  * default `<app_data>/projects`. See `filesystem-project-mirror`.
  */

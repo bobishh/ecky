@@ -35,6 +35,14 @@ A project keeps its source, conversation, and model versions together. The usual
 - **Organize and inspect.** Browse active, completed, and deleted projects; search conversation history or show only versions. Inspect source and previews, return to another version, or fork a design.
 - **Export the current result.** Save STL for slicing and STEP when the current geometry has a STEP artifact. Export availability comes from the rendered model.
 
+**Settings → App → Geometry Cache** limits cached geometry for older
+rebuildable revisions. The default is 8 GiB. Setting 0 removes inactive cached
+geometry on the next cleanup. Opening an evicted revision rebuilds its geometry
+from the saved source and parameters. Project heads, active targets, imports,
+and versions that need external inputs stay available outside this budget. Older
+history databases reuse freed pages for new writes. A SQLite vacuum is needed
+to shrink the file itself.
+
 Source, settings, and history are stored locally. Manual authoring does not require an AI provider. Remote AI connections receive the context needed for the request, which can include source, conversation, attachments, and viewport images.
 
 Blank designs use stable `ecky-design-<id>` source folders, where `<id>` is a

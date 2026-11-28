@@ -8654,6 +8654,7 @@ mod tests {
             default_geometry_backend: crate::contracts::GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }
@@ -8735,6 +8736,7 @@ mod tests {
             default_geometry_backend: crate::contracts::GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }
@@ -8772,6 +8774,7 @@ mod tests {
                 default_geometry_backend: crate::contracts::GeometryBackend::EckyRust,
                 max_generation_attempts: 3,
                 max_verify_attempts: 0,
+                geometry_cache_gib: None,
                 projects_root: None,
             },
             None,

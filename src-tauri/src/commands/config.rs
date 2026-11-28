@@ -20,6 +20,7 @@ pub(crate) fn persist_config_transaction(
     crate::mcp::runtime::ensure_primary_agent_id(&mut config);
     let state_config = state.config.clone();
     let state_status = state.config_persistence_status.clone();
+    let geometry_cache_changed = state.geometry_cache_changed.clone();
     crate::config_store::save_config_transaction(config_dir, config, move |normalized, outcome| {
         let mut config_guard = state_config
             .lock()
@@ -27,6 +28,9 @@ pub(crate) fn persist_config_transaction(
         let mut status_guard = state_status
             .lock()
             .map_err(|_| crate::contracts::AppError::persistence("config status update failed"))?;
+        if config_guard.geometry_cache_gib != normalized.geometry_cache_gib {
+            geometry_cache_changed.notify_one();
+        }
         *config_guard = normalized.clone();
         *status_guard = crate::models::ConfigPersistenceStatus {
             cleanup_pending: outcome.cleanup_pending,
@@ -459,6 +463,7 @@ mod tests {
             default_geometry_backend: GeometryBackend::Build123d,
             max_generation_attempts: 3,
             max_verify_attempts: 2,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

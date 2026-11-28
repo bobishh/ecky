@@ -1,9 +1,13 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('Configuration Panel', () => {
-  test('Given legacy config When FEM compute settings are changed and saved Then policy is persisted without a solve-count field', async ({ page }) => {
+  test('Given legacy config When geometry cache and FEM settings are changed Then both policies are persisted', async ({ page }) => {
+    test.setTimeout(60_000);
     await page.addInitScript(() => {
       const saveCalls: unknown[] = [];
+      const saveCompletion = new Promise<void>(resolve => {
+        (window as any).__COMPLETE_CONFIG_SAVE__ = resolve;
+      });
       const config = {
         engines: [],
         selectedEngineId: '',
@@ -32,26 +36,31 @@ test.describe('Configuration Panel', () => {
         maxVerifyAttempts: 2,
       };
 
+      const capabilities = {
+        freecad: { available: false, detail: 'missing', path: null },
+        build123d: { available: false, detail: 'missing', path: null },
+        mesh: { available: true, detail: 'bundled', path: null },
+        recommendedAuthoringContext: {
+          engineKind: 'ecky',
+          sourceLanguage: 'ecky',
+          geometryBackend: 'mesh',
+        },
+      };
       (window as any).__SAVE_CONFIG_CALLS__ = saveCalls;
       window.__TAURI_INTERNALS__ = window.__TAURI_INTERNALS__ || {};
+      window.__TAURI_INTERNALS__.transformCallback = () => 1;
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
-        if (cmd === 'get_config') return structuredClone(config);
-        if (cmd === 'save_config') {
+        if (cmd === 'get_boot_projection') {
+          return { config, history: [], workspace: null, selectedPartId: null };
+        }
+        if (cmd === 'get_boot_runtime_projection') return { config, capabilities };
+        if (cmd === 'save_config_projection') {
           saveCalls.push(structuredClone(args?.config));
-          return null;
+          await saveCompletion;
+          return { config: args?.config, capabilities };
         }
-        if (cmd === 'get_runtime_capabilities') {
-          return {
-            freecad: { available: false, detail: 'missing', path: null },
-            build123d: { available: false, detail: 'missing', path: null },
-            mesh: { available: true, detail: 'bundled', path: null },
-            recommendedAuthoringContext: {
-              engineKind: 'ecky',
-              sourceLanguage: 'ecky',
-              geometryBackend: 'mesh',
-            },
-          };
-        }
+        if (cmd === 'plugin:event|listen') return 1;
+        if (cmd === 'get_app_logs') return [];
         if (cmd === 'get_history') return [];
         if (cmd === 'get_last_design') return null;
         if (cmd === 'get_active_agent_sessions') return [];
@@ -74,6 +83,10 @@ test.describe('Configuration Panel', () => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Settings' }).click();
     const settings = page.locator('[data-window-id="settings"]');
+    await settings.getByRole('button', { name: 'APP', exact: true }).click();
+    const cacheBudget = settings.getByLabel('GEOMETRY CACHE (GiB)');
+    await expect(cacheBudget).toHaveValue('8');
+    await cacheBudget.fill('0');
     await settings.getByRole('button', { name: 'COMPUTE' }).click();
 
     await expect(settings.getByLabel('FEM QUALITY')).toHaveValue('balanced');
@@ -86,8 +99,13 @@ test.describe('Configuration Panel', () => {
     await settings.getByLabel('FEM MEMORY MIB').fill('12288');
     await settings.getByLabel('FEM THREADS').fill('8');
     await settings.getByRole('button', { name: 'SAVE REGISTRY' }).click();
+    await expect(settings.getByRole('button', { name: 'SAVING...' })).toBeDisabled();
+    await page.evaluate(() => (window as any).__COMPLETE_CONFIG_SAVE__());
+    await expect(settings.getByRole('button', { name: 'SAVE REGISTRY' })).toBeEnabled();
 
+    await expect.poll(() => page.evaluate(() => (window as any).__SAVE_CONFIG_CALLS__.length)).toBeGreaterThan(0);
     const saved = await page.evaluate(() => (window as any).__SAVE_CONFIG_CALLS__.at(-1));
+    expect(saved.geometryCacheGib).toBe(0);
     expect(saved.femCompute).toEqual({
       quality: 'fine',
       maximumWallTimeMinutes: 45,

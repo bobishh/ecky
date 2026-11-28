@@ -474,6 +474,8 @@ pub struct AppState {
     pub db_read: Option<Arc<tokio::sync::Mutex<rusqlite::Connection>>>,
     pub component_index_worker: Arc<crate::component_library_index::ComponentIndexWorker>,
     pub render_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) geometry_cache_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) geometry_cache_changed: Arc<tokio::sync::Notify>,
     pub(crate) render_progress_sink: Option<crate::services::render_progress::RenderProgressSink>,
     geometry_render_active_count: Arc<AtomicUsize>,
     /// Active project-folder renders keyed by project slug. Snapshot source
@@ -740,6 +742,8 @@ impl AppState {
                 crate::component_library_index::ComponentIndexWorker::default(),
             ),
             render_lock: Arc::new(tokio::sync::Mutex::new(())),
+            geometry_cache_lock: Arc::new(tokio::sync::Mutex::new(())),
+            geometry_cache_changed: Arc::new(tokio::sync::Notify::new()),
             render_progress_sink: None,
             geometry_render_active_count: Arc::new(AtomicUsize::new(0)),
             project_folder_render_activity: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
@@ -1453,6 +1457,7 @@ mod tests {
             default_geometry_backend: GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 2,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

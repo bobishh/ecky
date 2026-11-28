@@ -2655,6 +2655,7 @@ mod tests {
             default_geometry_backend: GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: Some(projects_root.to_string_lossy().into_owned()),
         }
     }

@@ -898,16 +898,27 @@ pub async fn save_last_design(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> AppResult<()> {
-    let thread_changed = {
+    let (thread_changed, model_changed) = {
         let mut last = state.last_snapshot.lock().unwrap();
-        let changed = snapshot_thread_changed(last.as_ref(), snapshot.as_ref());
+        let thread_changed = snapshot_thread_changed(last.as_ref(), snapshot.as_ref());
+        let previous = last
+            .as_ref()
+            .and_then(|value| value.artifact_bundle.as_ref());
+        let next = snapshot
+            .as_ref()
+            .and_then(|value| value.artifact_bundle.as_ref());
+        let model_changed =
+            previous.map(|bundle| &bundle.model_id) != next.map(|bundle| &bundle.model_id);
         *last = snapshot.clone();
-        changed
+        (thread_changed, model_changed)
     };
     if thread_changed {
         crate::mcp::handlers::cancel_active_project_folder_render();
     }
     crate::services::session::write_last_snapshot(&app, snapshot.as_ref());
+    if model_changed {
+        state.geometry_cache_changed.notify_one();
+    }
     Ok(())
 }
 
@@ -1558,6 +1569,7 @@ mod tests {
             default_geometry_backend: crate::contracts::GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 0,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }

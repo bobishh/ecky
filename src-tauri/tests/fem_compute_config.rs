@@ -31,6 +31,7 @@ fn fem_compute_policy_round_trips_through_canonical_edn_value() {
         default_geometry_backend: GeometryBackend::EckyRust,
         max_generation_attempts: 3,
         max_verify_attempts: 2,
+        geometry_cache_gib: None,
         projects_root: None,
     };
 

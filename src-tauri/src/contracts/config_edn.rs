@@ -202,6 +202,14 @@ pub fn encode_config(config: &Config) -> AppResult<SteelDataValue> {
             "max-verify-attempts",
             SteelDataValue::Integer(i64::from(config.max_verify_attempts)),
         ),
+        (
+            "geometry-cache-gib",
+            config
+                .geometry_cache_gib
+                .map_or(SteelDataValue::Nil, |value| {
+                    SteelDataValue::Integer(i64::from(value))
+                }),
+        ),
         ("projects-root", opt_string(&config.projects_root)),
     ]))
 }
@@ -433,6 +441,7 @@ pub fn decode_config(value: &SteelDataValue) -> AppResult<Config> {
             "default-geometry-backend",
             "max-generation-attempts",
             "max-verify-attempts",
+            "geometry-cache-gib",
             "projects-root",
         ],
     )?;
@@ -571,6 +580,11 @@ pub fn decode_config(value: &SteelDataValue) -> AppResult<Config> {
             .map(|v| unsigned(v, "max-verify-attempts", u32::MAX as i64).map(|n| n as u32))
             .transpose()?
             .unwrap_or(2),
+        geometry_cache_gib: root
+            .optional("geometry-cache-gib")
+            .filter(|value| !matches!(value, SteelDataValue::Nil))
+            .map(|value| unsigned(value, "geometry-cache-gib", u32::MAX as i64).map(|n| n as u32))
+            .transpose()?,
         projects_root: root
             .optional("projects-root")
             .map(|v| optional_string(v, "projects-root"))
@@ -995,6 +1009,7 @@ mod tests {
             default_geometry_backend: GeometryBackend::Freecad,
             max_generation_attempts: 3,
             max_verify_attempts: 2,
+            geometry_cache_gib: None,
             projects_root: None,
         }
     }
@@ -1030,6 +1045,20 @@ mod tests {
         assert!(!rendered.contains("solve-count"));
         assert_eq!(decode_config(&encoded).unwrap(), config);
     }
+    #[test]
+    fn geometry_cache_budget_round_trips_zero_and_legacy_default() {
+        let mut config = minimum();
+        for budget in [None, Some(0), Some(16)] {
+            config.geometry_cache_gib = budget;
+            assert_eq!(
+                decode_config(&encode_config(&config).unwrap())
+                    .unwrap()
+                    .geometry_cache_gib,
+                budget
+            );
+        }
+    }
+
     #[test]
     fn provider_adapter_round_trips_as_namespaced_connection_keyword() {
         let mut config = minimum();

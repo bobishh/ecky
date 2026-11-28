@@ -1086,6 +1086,21 @@
           </div>
         </div>
 
+        <div class="field">
+          <label for="geometry-cache-gib">GEOMETRY CACHE (GiB)</label>
+          <input
+            id="geometry-cache-gib"
+            type="number"
+            class="input-mono"
+            min="0"
+            step="1"
+            bind:value={config.geometryCacheGib}
+          />
+          <div class="field-help">
+            Keeps rebuildable geometry for older versions. Use 0 to rebuild older geometry on demand.
+          </div>
+        </div>
+
         <SourceRootField bind:projectsRoot={config.projectsRoot} {onsave} />
 
         <div class="field">
