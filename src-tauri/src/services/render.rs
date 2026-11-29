@@ -81,6 +81,8 @@ struct RenderConfigSnapshot {
     default_geometry_backend: GeometryBackend,
     freecad_cmd: String,
     cad_text_font_path: String,
+    custom_backends: Vec<crate::contracts::CustomCadBackend>,
+    selected_custom_backend_id: Option<String>,
 }
 
 impl RenderConfigSnapshot {
@@ -94,7 +96,16 @@ impl RenderConfigSnapshot {
             default_geometry_backend: config.default_geometry_backend,
             freecad_cmd: config.freecad_cmd.clone(),
             cad_text_font_path: config.cad_text_font_path.clone(),
+            custom_backends: config.custom_backends.clone(),
+            selected_custom_backend_id: config.selected_custom_backend_id.clone(),
         }
+    }
+
+    fn active_custom_backend_id(&self) -> Option<&str> {
+        self.selected_custom_backend_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
     }
 
     fn freecad_cmd(&self) -> Option<&str> {
@@ -1757,6 +1768,8 @@ pub fn render_cli_ecky_with_component_lock(
         default_geometry_backend: geometry_backend,
         freecad_cmd: configured_freecad_cmd.unwrap_or_default().to_string(),
         cad_text_font_path: String::new(),
+        custom_backends: Vec::new(),
+        selected_custom_backend_id: None,
     };
     let compilation = if expected_lock.is_some()
         || crate::component_import_runtime::source_has_live_component_import(source)
@@ -2398,11 +2411,48 @@ fn render_model_unlocked(
             "build123d source/runtime was removed; migrate this model to `.ecky`.",
         ));
     }
+    if effective_dialect == MacroDialect::EckyIrV0
+        && !matches!(geometry_backend, Some(GeometryBackend::Freecad))
+    {
+        if let Some(custom_id) = config.active_custom_backend_id() {
+            let ext_backend = crate::services::cad_backend::resolve_external_backend(
+                custom_id,
+                &config.custom_backends,
+            )
+            .ok_or_else(|| {
+                AppError::render(format!(
+                    "Selected external CAD backend '{}' is not configured or not found on PATH.",
+                    custom_id
+                ))
+            })?;
+            let bundle = crate::services::cad_backend::render_via_external_backend(
+                &ext_backend,
+                macro_code,
+                parameters,
+                tier,
+                app,
+            )
+            .map_err(|err| {
+                attach_diagnostic_context(
+                    err,
+                    Some(macro_code),
+                    parameters,
+                    Some(&format!("render:external:{}", ext_backend.id)),
+                )
+            })?;
+            return finalize_render_bundle(bundle, parameters, post_processing, app);
+        }
+    }
     let config_default_backend = config.default_geometry_backend;
     let resolved_backend =
         resolve_geometry_backend(&effective_dialect, geometry_backend, config_default_backend);
     let dispatch_backend =
         resolve_dispatch_backend(macro_code, &effective_dialect, resolved_backend)?;
+    if dispatch_backend == GeometryBackend::Freecad && !cfg!(feature = "backend-freecad") {
+        return Err(AppError::validation(
+            "FreeCAD backend is not compiled into this build; use Ecky Native or an external lowering backend.",
+        ));
+    }
     crate::runtime_capabilities::ensure_backend_available(
         dispatch_backend,
         config.freecad_cmd(),
@@ -3144,6 +3194,9 @@ endsolid sample
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 
@@ -4138,6 +4191,7 @@ endsolid sample
                 },
 
                 assembly_tree: Vec::new(),
+                drag_handles: Vec::new(),
             })
             .unwrap(),
         )

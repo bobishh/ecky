@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="Cross-section of shelled tray and lipped lid showing wall thickness, floor thickness, and radial clearance">
+  <defs>
+    <marker id="dim-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e1b766"/>
+    </marker>
+    <marker id="dim-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7aa4d6"/>
+    </marker>
+  </defs>
+  <rect width="880" height="340" fill="#101424" stroke="#2c3352" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#e2e6f0">
+    <text x="28" y="34" font-size="12" fill="#e1b766" letter-spacing="1.4">TRAY &amp; LID CROSS-SECTION / NAMED FIT CLEARANCE</text>
+
+    <!-- Print bed line -->
+    <line x1="48" y1="278" x2="540" y2="278" stroke="#3c476b" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <text x="52" y="298" font-size="11" fill="#7c87a8">Z = 0 (print bed)</text>
+
+    <!-- Tray section (U-shape) -->
+    <path d="M 96 144 L 128 144 L 128 246 L 452 246 L 452 144 L 484 144 L 484 278 L 96 278 Z"
+          fill="rgba(200,146,79,0.28)" stroke="#c8924f" stroke-width="2.2"/>
+    <text x="242" y="266" font-size="12" fill="#e1b766">tray floor (floor_t)</text>
+
+    <!-- Lid section (inverted cap with registration lip seated inside cavity) -->
+    <path d="M 96 96 L 484 96 L 484 132 L 438 132 L 438 176 L 414 176 L 414 132 L 166 132 L 166 176 L 142 176 L 142 132 L 96 132 Z"
+          fill="rgba(122,164,214,0.26)" stroke="#7aa4d6" stroke-width="2.2"/>
+    <text x="246" y="119" font-size="12" fill="#9fc1ea">lid cap + registration lip</text>
+
+    <!-- Radial clearance highlight (left and right gaps) -->
+    <rect x="128" y="144" width="14" height="32" fill="rgba(114,181,150,0.38)" stroke="#72b596" stroke-width="1.2"/>
+    <rect x="438" y="144" width="14" height="32" fill="rgba(114,181,150,0.38)" stroke="#72b596" stroke-width="1.2"/>
+
+    <!-- Vertical gap highlight -->
+    <rect x="96" y="132" width="32" height="12" fill="rgba(225,183,102,0.18)" stroke="#e1b766" stroke-width="1" stroke-dasharray="3,2"/>
+
+    <!-- Dimension callouts -->
+    <!-- Wall thickness -->
+    <line x1="96" y1="214" x2="128" y2="214" stroke="#e1b766" stroke-width="1.5" marker-start="url(#dim-arrow)" marker-end="url(#dim-arrow)"/>
+    <text x="48" y="218" font-size="11.5" fill="#e1b766">wall</text>
+
+    <!-- Clearance callout line -->
+    <line x1="135" y1="160" x2="212" y2="205" stroke="#72b596" stroke-width="1.5"/>
+    <text x="218" y="209" font-size="12" fill="#8fd1b2">lid_clearance (per side)</text>
+    <text x="218" y="226" font-size="11" fill="#9ea8c4">offset (−wall − lid_clearance)</text>
+
+    <!-- Right-side legend / design equations -->
+    <line x1="566" y1="24" x2="566" y2="316" stroke="#242b47" stroke-width="1.5"/>
+    <text x="590" y="64" font-size="12" fill="#e1b766" letter-spacing="1.2">ONE PARAMETER DRIVES FIT</text>
+    <text x="590" y="96" font-size="12" fill="#e2e6f0">outer_profile</text>
+    <text x="606" y="114" font-size="11" fill="#9ea8c4">= (rounded-rect W D R)</text>
+    <text x="590" y="146" font-size="12" fill="#e2e6f0">cavity_profile</text>
+    <text x="606" y="164" font-size="11" fill="#9ea8c4">= (offset (- wall) outer)</text>
+    <text x="590" y="196" font-size="12" fill="#72b596">lip_outer</text>
+    <text x="606" y="214" font-size="11" fill="#8fd1b2">= (offset (- lid_clearance)</text>
+    <text x="622" y="230" font-size="11" fill="#8fd1b2">cavity_profile)</text>
+
+    <rect x="590" y="254" width="262" height="58" fill="#171d34" stroke="#364166" stroke-width="1.2"/>
+    <text x="604" y="276" font-size="11" fill="#e1b766">Rule: never hardcode lip width.</text>
+    <text x="604" y="294" font-size="11" fill="#9ea8c4">Derive it from cavity_profile so</text>
+    <text x="604" y="306" font-size="11" fill="#9ea8c4">wall changes keep clearance exact.</text>
+  </g>
+</svg>

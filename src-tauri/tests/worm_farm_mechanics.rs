@@ -37,25 +37,22 @@ fn component_count(source: &str, params: &DesignParams) -> u32 {
 
 #[test]
 #[ignore = "requires the prepared native OCCT runtime"]
-fn worm_joint_moves_without_fusing_and_collision_control_is_detected() {
-    let worm = include_str!("../../docs/books/ecky-ir/examples/worm-farm/01-worm.ecky");
-    let component = worm.split("\n(model").next().unwrap();
-    // Union forces a real boolean: overlapping links become one component.
-    // Rotate around the shared ball centre, not around a link's body centre.
+fn articulated_chain_joint_moves_without_fusing_and_collision_control_is_detected() {
+    let chain = include_str!("../../docs/books/ecky-ir/examples/craft/06-articulated-chain.ecky");
+    let component = chain.split("\n(model").next().unwrap();
     for (yaw, pitch, expected) in [
         (0, 0, 2),
-        (35, 0, 2),
-        (-35, 0, 2),
-        (0, 20, 2),
-        (0, -20, 2),
-        (20, 10, 2),
+        (30, 0, 2),
+        (-30, 0, 2),
+        (0, 16, 2),
+        (0, -16, 2),
         (90, 0, 1),
     ] {
         let source = format!(
             "{component}\n(model (part pair (union
-          (worm-link :has-socket false)
-          (translate 11mm 0 5mm (rotate 0 {pitch}deg {yaw}deg
-            (translate 12mm 0 -5mm (worm-link :has-ball false)))))))"
+          (chain-link :has_socket false)
+          (translate 11.5mm 0 5.4mm (rotate 0 {pitch}deg {yaw}deg
+            (translate 12.5mm 0 -5.4mm (chain-link :has_ball false)))))))"
         );
         assert_eq!(
             component_count(&source, &DesignParams::new()),
@@ -67,27 +64,20 @@ fn worm_joint_moves_without_fusing_and_collision_control_is_detected() {
 
 #[test]
 #[ignore = "requires the prepared native OCCT runtime"]
-fn assembled_tractor_retains_eleven_separate_pieces() {
-    let source = include_str!("../../docs/books/ecky-ir/examples/worm-farm/04-tractor.ecky");
+fn assembled_threaded_case_retains_two_separate_pieces() {
+    let source = include_str!("../../docs/books/ecky-ir/examples/craft/05-threaded-case.ecky");
     let mut params = DesignParams::new();
     params.insert("print_layout".into(), ParamValue::Boolean(false));
-    assert_eq!(component_count(source, &params), 11);
+    assert_eq!(component_count(source, &params), 2);
 }
 
 #[test]
 #[ignore = "requires the prepared native OCCT runtime"]
-fn snap_rivet_retains_a_free_wheel_and_a_tight_bore_is_detected() {
-    let tractor = include_str!("../../docs/books/ecky-ir/examples/worm-farm/04-tractor.ecky");
-    let components = tractor.split("\n(model").next().unwrap();
-    for (clearance, expected) in [(0.4, 2), (-0.2, 1)] {
-        // The seated head touches the axle end. Their union is one piece;
-        // the wheel must remain separate. Negative control jams the wheel.
-        let source = format!(
-            "{components}\n(model (part coupon (union
-          (tractor-axle :axle-length 16mm)
-          (translate 0 0 9.4mm (tractor-wheel :running-clearance {clearance}mm))
-          (translate 0 0 17.6mm (rotate 180deg 0 0 (tractor-rivet))))))"
-        );
-        assert_eq!(component_count(&source, &DesignParams::new()), expected);
+fn valet_tray_retains_two_separate_pieces_in_both_layouts() {
+    let source = include_str!("../../docs/books/ecky-ir/examples/craft/02-valet-tray.ecky");
+    for print_layout in [false, true] {
+        let mut params = DesignParams::new();
+        params.insert("print_layout".into(), ParamValue::Boolean(print_layout));
+        assert_eq!(component_count(source, &params), 2);
     }
 }

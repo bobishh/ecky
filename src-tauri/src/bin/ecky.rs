@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use ecky_cad_lib::contracts::{ArtifactBundle, DesignParams, GeometryBackend, ParamValue};
 use ecky_cad_lib::models::PathResolver;
 
-const USAGE: &str = "Usage:\n  ecky check <input>\n  ecky print-3mf <setup.json> <output.3mf> <part-id=part.stl>...\n  ecky lower --backend freecad <input> [--out <path>]\n  ecky render --backend <freecad|native> <input> (--stl <path>|--bundle-dir <dir>) [--step <path>] [--param key=value]... [--params file.json] [--json]\n\nCommands:\n  cairn   Discover, package and install reusable components.\n  check   Validate Ecky source.\n  lower   Lower Ecky source without rendering.\n  render  Render Ecky source into requested artifacts.\n  print-3mf  Export an Orca project from rendered STL parts and a print setup.\n";
+const USAGE: &str = "Usage:\n  ecky check <input>\n  ecky backends [--json]\n  ecky print-3mf <setup.json> <output.3mf> <part-id=part.stl>...\n  ecky lower --backend <core-ir|freecad|<external-id>> <input> [--out <path>]\n  ecky render --backend <native|freecad|<external-id>> <input> (--stl <path>|--bundle-dir <dir>) [--step <path>] [--param key=value]... [--params file.json] [--json]\n\nCommands:\n  backends List available built-in and external CoreProgram lowering backends.\n  cairn    Discover, package and install reusable components.\n  check    Validate Ecky source.\n  lower    Lower Ecky source (to core-ir JSON, FreeCAD, or an external backend) without rendering.\n  render   Render Ecky source into requested artifacts.\n  print-3mf  Export an Orca project from rendered STL parts and a print setup.\n";
 
 #[derive(Debug)]
 enum CliError {
@@ -152,9 +152,6 @@ fn lower(args: &[String]) -> Result<(), CliError> {
 
     let backend = backend.ok_or_else(|| usage_error("lower requires --backend"))?;
     let input = input.ok_or_else(|| usage_error("lower requires an input path"))?;
-    if backend != "freecad" {
-        return Err(usage_error(format!("unsupported backend: {backend}")));
-    }
     let source = read_source(input, CliError::Lower)?;
     let paths = ecky_cad_lib::cairn::CliPaths::discover()
         .map_err(|error| CliError::Lower(error.to_string()))?;
@@ -168,8 +165,23 @@ fn lower(args: &[String]) -> Result<(), CliError> {
     )
     .map_err(|error| CliError::Lower(error.to_string()))?;
     let source = resolved.compiler_source;
-    let lowered = ecky_cad_lib::ecky_ir::lower_to_freecad(&source)
-        .map_err(|error| CliError::Lower(error.to_string()))?;
+    let lowered = match backend {
+        "core-ir" => ecky_cad_lib::services::cad_backend::export_core_program_json(&source)
+            .map_err(|error| CliError::Lower(error.to_string()))?,
+        "freecad" => ecky_cad_lib::ecky_ir::lower_to_freecad(&source)
+            .map_err(|error| CliError::Lower(error.to_string()))?,
+        external_id => {
+            let ext =
+                ecky_cad_lib::services::cad_backend::resolve_external_backend(external_id, &[])
+                    .ok_or_else(|| usage_error(format!("unsupported backend: {external_id}")))?;
+            ecky_cad_lib::services::cad_backend::lower_via_external_backend(
+                &ext,
+                &source,
+                &DesignParams::new(),
+            )
+            .map_err(|error| CliError::Lower(error.to_string()))?
+        }
+    };
 
     if let Some(path) = output {
         if let Some(parent) = path
@@ -324,7 +336,15 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, CliError> {
     let backend = match backend_name.as_str() {
         "freecad" => GeometryBackend::Freecad,
         "native" | "direct-occt" => GeometryBackend::EckyRust,
-        _ => return Err(usage_error(format!("unsupported backend: {backend_name}"))),
+        external_id => {
+            if ecky_cad_lib::services::cad_backend::resolve_external_backend(external_id, &[])
+                .is_some()
+            {
+                GeometryBackend::EckyRust
+            } else {
+                return Err(usage_error(format!("unsupported backend: {backend_name}")));
+            }
+        }
     };
     if stl.is_none() && bundle_dir.is_none() {
         return Err(usage_error("render requires --stl or --bundle-dir"));
@@ -449,7 +469,39 @@ fn render_with(
 }
 
 fn render(args: &[String]) -> Result<(), CliError> {
+    let parsed = parse_render(args)?;
+    let external_backend = if !matches!(
+        parsed.backend_name.as_str(),
+        "freecad" | "native" | "direct-occt"
+    ) {
+        ecky_cad_lib::services::cad_backend::resolve_external_backend(&parsed.backend_name, &[])
+    } else {
+        None
+    };
     render_with(args, |source, parameters, backend, resolver, lock| {
+        if let Some(ext) = external_backend {
+            let paths = ecky_cad_lib::cairn::CliPaths::discover().map_err(|err| {
+                Box::new(ecky_cad_lib::contracts::AppError::render(err.to_string()))
+            })?;
+            let resolved = ecky_cad_lib::component_import_runtime::resolve_authoring_source(
+                ecky_cad_lib::component_import_runtime::ResolveAuthoringSourceRequest {
+                    authored_source: source,
+                    expected_lock: lock,
+                },
+                &ecky_cad_lib::component_import_runtime::InstalledLibraryComponentResolver {
+                    app: &paths,
+                },
+            )
+            .map_err(Box::new)?;
+            return ecky_cad_lib::services::cad_backend::render_via_external_backend(
+                &ext,
+                &resolved.compiler_source,
+                parameters,
+                ecky_cad_lib::ecky_cad_host::direct_occt_runtime::DirectOcctRenderTier::Production,
+                resolver,
+            )
+            .map_err(Box::new);
+        }
         ecky_cad_lib::services::render::render_cli_ecky_with_component_lock(
             source,
             parameters,
@@ -460,6 +512,58 @@ fn render(args: &[String]) -> Result<(), CliError> {
         )
         .map_err(Box::new)
     })
+}
+
+fn backends_cmd(args: &[String]) -> Result<(), CliError> {
+    let json = args.iter().any(|arg| arg == "--json");
+    if args.iter().any(|arg| arg != "--json") {
+        return Err(usage_error("backends accepts only optional --json"));
+    }
+    let resolver = CliResolver::new()?;
+    let caps = ecky_cad_lib::runtime_capabilities::collect_runtime_capabilities_with_custom(
+        env::var("ECKY_FREECAD_CMD").ok().as_deref(),
+        &[],
+        &resolver,
+    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&caps).map_err(|err| CliError::Write(err.to_string()))?
+        );
+    } else {
+        println!(
+            "native (direct-occt): {} ({})",
+            if caps.direct_occt.available {
+                "available"
+            } else {
+                "unavailable"
+            },
+            caps.direct_occt.detail
+        );
+        println!(
+            "freecad: {} ({})",
+            if caps.freecad.available {
+                "available"
+            } else {
+                "unavailable"
+            },
+            caps.freecad.detail
+        );
+        for ext in &caps.external_backends {
+            println!(
+                "{} [external:{}]: {} ({})",
+                ext.id,
+                ext.source,
+                if ext.available {
+                    "available"
+                } else {
+                    "unavailable"
+                },
+                ext.detail
+            );
+        }
+    }
+    Ok(())
 }
 
 fn print_3mf(args: &[String]) -> Result<(), CliError> {
@@ -516,6 +620,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
             );
             Ok(())
         }
+        [command, rest @ ..] if command == "backends" => backends_cmd(rest),
         [command, rest @ ..] if command == "check" => check(rest),
         [command, rest @ ..] if command == "lower" => lower(rest),
         [command, rest @ ..] if command == "render" => render(rest),

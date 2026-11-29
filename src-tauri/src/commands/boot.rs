@@ -59,11 +59,12 @@ pub async fn get_boot_runtime_projection(
     app: AppHandle,
 ) -> AppResult<BootRuntimeProjection> {
     let configured_freecad_cmd = crate::services::render::configured_freecad_cmd(state.inner());
-    let capabilities = crate::runtime_capabilities::collect_runtime_capabilities(
+    let mut config = state.config.lock().unwrap().clone();
+    let capabilities = crate::runtime_capabilities::collect_runtime_capabilities_with_custom(
         configured_freecad_cmd.as_deref(),
+        &config.custom_backends,
         &app,
     );
-    let mut config = state.config.lock().unwrap().clone();
     if crate::services::boot_projection::repair_default_authoring_context(
         &mut config,
         &capabilities,
@@ -89,8 +90,9 @@ pub async fn save_config_projection(
         "" => None,
         command => Some(command.to_string()),
     };
-    let capabilities = crate::runtime_capabilities::collect_runtime_capabilities(
+    let capabilities = crate::runtime_capabilities::collect_runtime_capabilities_with_custom(
         configured_freecad_cmd.as_deref(),
+        &config.custom_backends,
         &app,
     );
     crate::services::boot_projection::repair_default_authoring_context(&mut config, &capabilities);

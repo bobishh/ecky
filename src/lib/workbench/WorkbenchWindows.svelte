@@ -26,6 +26,9 @@
     canDraw,
     drawUnavailableReason = null,
     terminalDock = null,
+    showSketch = false,
+    showCapture = false,
+    showAnalysis = false,
     overlayActionsEl = $bindable(null),
     onActivateWindow,
     onDrawToggle,
@@ -51,6 +54,9 @@
     canDraw: boolean;
     drawUnavailableReason?: string | null;
     terminalDock?: TerminalDock | null;
+    showSketch?: boolean;
+    showCapture?: boolean;
+    showAnalysis?: boolean;
     overlayActionsEl?: HTMLElement | null;
     onActivateWindow: (id: WindowId, action: DockLauncherAction) => void;
     onDrawToggle: () => void;
@@ -79,7 +85,14 @@
       focused: false,
       zIndex: 0,
     };
-  const renderedControls = $derived(dockControls(Boolean(terminalDock)));
+  const renderedControls = $derived(
+    dockControls({
+      includeTerminal: Boolean(terminalDock),
+      showSketch,
+      showCapture,
+      showAnalysis,
+    }),
+  );
   const persistentControls = $derived(renderedControls.filter((control) => control.group === 'persistent'));
   const utilityControls = $derived(renderedControls.filter((control) => control.group === 'utility'));
   let rovingId = $state<DockControlId>('projects');
@@ -295,10 +308,10 @@
 
 {#if shell('projects').visible}<Window windowId="projects" {...shell('projects')} minWidth={320} minHeight={300} title="Projects" focused={shell('projects').active} hidden={!shell('projects').visible} highlighted={highlightTarget === 'projects'} onclose={() => onCloseWindow('projects')}>{#if projectsContent}{@render projectsContent()}{/if}</Window>{/if}
 {#if shell('library').visible}<Window windowId="library" {...shell('library')} minWidth={320} minHeight={320} title="Library" focused={shell('library').active} hidden={!shell('library').visible} onclose={() => onCloseWindow('library')}>{#if libraryContent}{@render libraryContent()}{/if}</Window>{/if}
-{#if mountedWindows.sketch}<Window windowId="sketch" {...shell('sketch')} minWidth={520} minHeight={360} title="Sketch" focused={shell('sketch').active} hidden={!shell('sketch').visible} maximizedByDefault={currentView === 'workbench'} onclose={() => onCloseWindow('sketch')}>{#if sketchContent}{@render sketchContent()}{/if}</Window>{/if}
+{#if showSketch && mountedWindows.sketch}<Window windowId="sketch" {...shell('sketch')} minWidth={520} minHeight={360} title="Sketch" focused={shell('sketch').active} hidden={!shell('sketch').visible} maximizedByDefault={currentView === 'workbench'} onclose={() => onCloseWindow('sketch')}>{#if sketchContent}{@render sketchContent()}{/if}</Window>{/if}
 {#if mountedWindows.params}<Window windowId="params" {...shell('params')} minWidth={280} minHeight={250} title="Parameters" focused={shell('params').active} hidden={!shell('params').visible} highlighted={highlightTarget === 'params'} onclose={() => onCloseWindow('params')}>{#if paramsContent}{@render paramsContent()}{/if}</Window>{/if}
-{#if mountedWindows.capture}<Window windowId="capture" {...shell('capture')} minWidth={720} minHeight={520} title="External Shapes" focused={shell('capture').active} hidden={!shell('capture').visible} highlighted={highlightTarget === 'capture'} onclose={() => onCloseWindow('capture')}>{#if captureContent}{@render captureContent()}{/if}</Window>{/if}
-{#if mountedWindows.analysis}<Window windowId="analysis" {...shell('analysis')} minWidth={340} minHeight={360} title="Structural Analysis" focused={shell('analysis').active} hidden={!shell('analysis').visible} onclose={() => onCloseWindow('analysis')}>{#if analysisContent}{@render analysisContent()}{/if}</Window>{/if}
+{#if showCapture && mountedWindows.capture}<Window windowId="capture" {...shell('capture')} minWidth={720} minHeight={520} title="External Shapes" focused={shell('capture').active} hidden={!shell('capture').visible} highlighted={highlightTarget === 'capture'} onclose={() => onCloseWindow('capture')}>{#if captureContent}{@render captureContent()}{/if}</Window>{/if}
+{#if showAnalysis && mountedWindows.analysis}<Window windowId="analysis" {...shell('analysis')} minWidth={340} minHeight={360} title="Structural Analysis" focused={shell('analysis').active} hidden={!shell('analysis').visible} onclose={() => onCloseWindow('analysis')}>{#if analysisContent}{@render analysisContent()}{/if}</Window>{/if}
 {#if shell('settings').visible}<Window windowId="settings" {...shell('settings')} minWidth={400} minHeight={350} title="Settings" focused={shell('settings').active} hidden={!shell('settings').visible} highlighted={false} onclose={() => onCloseWindow('settings')}>{#if settingsContent}{@render settingsContent()}{/if}</Window>{/if}
 {#if mountedWindows.activity}<Window windowId="activity" {...shell('activity')} minWidth={440} minHeight={320} title="Session Activity" focused={shell('activity').active} hidden={!shell('activity').visible} highlighted={false} onclose={() => onCloseWindow('activity')}>{#if activityContent}{@render activityContent()}{/if}</Window>{/if}
 {#if mountedWindows.dialogue}<Window windowId="dialogue" {...shell('dialogue')} minWidth={350} minHeight={260} title="Dialogue" focused={shell('dialogue').active} hidden={!shell('dialogue').visible} highlighted={highlightTarget === 'dialogue'} onclose={() => onCloseWindow('dialogue')}>{#if dialogueContent}{@render dialogueContent()}{/if}</Window>{/if}

@@ -1681,6 +1681,7 @@ fn build_manifest_with_stable_node_keys(
         },
 
         assembly_tree: Vec::new(),
+        drag_handles: Vec::new(),
     };
 
     validate_model_manifest(&manifest)?;
@@ -3056,6 +3057,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

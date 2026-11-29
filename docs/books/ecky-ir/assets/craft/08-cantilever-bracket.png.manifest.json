@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/08-cantilever-bracket.ecky",
+  "sourceSha256": "34903a6059c976e87f790d1b03cd3fd5fc1ac8b4b47b2f8aafa5b14aebc18fc9",
+  "eckyContentHash": "5872aeef62b8319fd838ed38330d8526dc1dfd73b3a49ee69aecf4a278c4d00d",
+  "params": [],
+  "partCount": 1,
+  "stlBytes": 107484,
+  "pngPath": "docs/books/ecky-ir/assets/craft/08-cantilever-bracket.png",
+  "pngWidth": 1200,
+  "pngHeight": 780,
+  "azimuth": 40,
+  "elevation": 24,
+  "nonBackgroundCoverage": 0.10844444444444444,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

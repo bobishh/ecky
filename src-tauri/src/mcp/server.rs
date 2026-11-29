@@ -8656,6 +8656,9 @@ mod tests {
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 
@@ -8738,6 +8741,9 @@ mod tests {
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 
@@ -8776,6 +8782,9 @@ mod tests {
                 max_verify_attempts: 0,
                 geometry_cache_gib: None,
                 projects_root: None,
+                experimental_modules: Default::default(),
+                custom_backends: Vec::new(),
+                selected_custom_backend_id: None,
             },
             None,
             Connection::open_in_memory().expect("memory db"),
@@ -8870,6 +8879,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 
@@ -12108,6 +12118,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

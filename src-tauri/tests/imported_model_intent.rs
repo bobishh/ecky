@@ -52,6 +52,9 @@ fn test_config(projects_root: PathBuf) -> Config {
         max_verify_attempts: 0,
         geometry_cache_gib: None,
         projects_root: Some(projects_root.to_string_lossy().to_string()),
+        experimental_modules: Default::default(),
+        custom_backends: Vec::new(),
+        selected_custom_backend_id: None,
     }
 }
 

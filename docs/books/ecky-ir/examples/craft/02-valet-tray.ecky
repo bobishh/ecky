@@ -1,0 +1,73 @@
+; Chapter 2 — Valet Catchall Tray & Lipped Lid
+; 2D profiles, offsets, shelling, fillets, chamfers, and named fit clearances.
+
+(model
+  (meta :title "Valet Catchall Tray & Lid")
+  (params
+    (number tray_width 124mm :label "Tray width" :min 80 :max 180 :step 4)
+    (number tray_depth 82mm :label "Tray depth" :min 56 :max 120 :step 4)
+    (number tray_height 26mm :label "Tray height" :min 16 :max 42 :step 2)
+    (number wall 3mm :label "Wall thickness" :min 2 :max 5 :step 0.5)
+    (number corner_radius 11mm :label "Corner radius" :min 5 :max 20 :step 1)
+    (number lid_clearance 0.35mm :label "Lid radial clearance" :min 0.15 :max 0.65 :step 0.05)
+    (toggle print_layout false :label "Print layout (changes export)"))
+
+  (let* ((floor_t 3mm)
+         (lip_height 4.5mm)
+         (lip_wall 2.4mm)
+         (lid_top_t 3.2mm)
+         (outer_profile (rounded-rect tray_width tray_depth corner_radius))
+         (cavity_profile (offset (- wall) outer_profile))
+         (lip_outer (offset (- lid_clearance) cavity_profile))
+         (lip_inner (offset (- lip_wall) lip_outer))
+         (divider_x (- (* tray_width 0.14))))
+
+    (part tray
+      (let* ((outer_solid
+               (chamfer 1.2mm :edges "bottom"
+                 (extrude outer_profile tray_height)))
+             (cavity
+               (translate 0 0 floor_t
+                 (extrude cavity_profile (+ (- tray_height floor_t) 2mm))))
+             (divider
+               (translate divider_x 0 (- floor_t 0.5mm)
+                 (box 2.6mm (- tray_depth (* wall 2) -1mm) (- tray_height floor_t lip_height 2mm))))
+             (thumb_scoop
+               (translate 0 (- (/ tray_depth 2)) tray_height
+                 (rotate 90deg 0 0
+                   (cylinder 9mm (+ wall 6mm) :align '(center center center))))))
+        (difference (union (difference outer_solid cavity) divider) thumb_scoop)))
+
+    (part lid
+      (let* ((cap
+               (chamfer 1.4mm :edges "top"
+                 (extrude outer_profile lid_top_t)))
+             (recess_groove
+               (translate 0 0 (- lid_top_t 1mm)
+                 (extrude (offset -6mm outer_profile) 2mm)))
+             (cap_with_dish (difference cap recess_groove))
+             (registration_lip
+               (translate 0 0 (- lid_top_t 0.8mm)
+                 (extrude (profile :outer lip_outer :holes lip_inner) (+ lip_height 0.8mm))))
+             (lid_print_pose (union cap_with_dish registration_lip))
+             (lid_assembled_pose
+               (translate 0 0 (+ tray_height lid_top_t)
+                 (rotate 180deg 0 0 lid_print_pose))))
+        (if print_layout
+          (translate 0 (+ tray_depth 14mm) 0 lid_print_pose)
+          lid_assembled_pose))))
+
+  (view inspect_inside
+    (offset-part lid 0 0 34mm))
+
+  (verify
+    (tag two-separate-pieces)
+    (intent "Tray and lid must remain two separate solids")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 2)))
+
+  (verify
+    (tag closed-surfaces)
+    (intent "Both tray and lid must be watertight")
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

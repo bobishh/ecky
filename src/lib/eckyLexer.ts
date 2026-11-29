@@ -1,8 +1,10 @@
 /** Structural authoring forms. */
 const ECKY_FORMS = new Set([
   'model', 'part', 'feature', 'params', 'build', 'shape', 'result', 'verify', 'tag', 'intent', 'severity', 'metric', 'expect',
-  'define', 'define-component', 'define-syntax', 'let', 'let*', 'lambda', 'if', 'cond', 'when', 'unless',
+  'define', 'define-component', 'define-syntax', 'import-component', 'let', 'let*', 'lambda', 'if', 'cond', 'when', 'unless',
   'begin', 'quote', 'meta', 'ports', 'port', 'frame', 'place-component', 'port-ref',
+  'view', 'offset-part', 'tag-face', 'tag-edge', 'tag-edges', 'tag-vertex',
+  'analysis', 'linear-static', 'material', 'volume-mesh', 'fixed', 'surface-force', 'solve',
 ]);
 
 /** Parameter/signature entry kinds. */
@@ -10,13 +12,19 @@ const ECKY_PARAM_KINDS = new Set(['number', 'toggle', 'select', 'image', 'option
 
 /** Geometry operations (mirrors `ecky/cad` exports). */
 const ECKY_CAD_OPS = new Set([
-  'hole', 'compound', 'fuse', 'cut', 'common', 'box', 'sphere', 'cylinder', 'cone', 'circle', 'ring',
-  'rectangle', 'rounded-rect', 'rounded-polygon', 'polygon', 'extrude', 'revolve', 'loft', 'sweep',
-  'helical-ridge', 'shell', 'offset', 'offset-rounded', 'fillet', 'chamfer', 'taper', 'translate', 'rotate',
-  'scale', 'mirror', 'sampled-radial-loft', 'bezier-path', 'bspline', 'path', 'polyline', 'profile',
-  'make-face', 'union', 'difference', 'intersection', 'xor', 'linear-array', 'radial-array', 'grid-array',
-  'arc-array', 'text', 'svg', 'import-stl', 'path-frame', 'plane', 'location', 'place', 'clip-box', 'twist',
-  'repeat', 'repeat-union', 'repeat-compound', 'repeat-pick', 'for-union', 'for-compound', 'wall-pattern',
+  'hole', 'compound', 'fuse', 'cut', 'common', 'box', 'sphere', 'cylinder', 'cone', 'torus', 'wedge',
+  'circle', 'ring', 'ellipse', 'rectangle', 'rounded-rect', 'regular-polygon', 'trapezoid', 'rounded-polygon', 'polygon',
+  'slot-overall', 'slot-center-to-center', 'slot-center-point', 'slot-arc',
+  'extrude', 'revolve', 'loft', 'sweep', 'rib', 'groove', 'taper', 'twist', 'draft',
+  'thread', 'tapped-hole', 'helical-ridge', 'shell', 'offset', 'offset-rounded', 'fillet', 'chamfer',
+  'translate', 'rotate', 'scale', 'mirror', 'hull', 'clip-box', 'clip-plane',
+  'sampled-radial-loft', 'bezier-path', 'bspline', 'path', 'polyline', 'profile', 'make-face',
+  'union', 'difference', 'intersection', 'xor',
+  'linear-array', 'radial-array', 'grid-array', 'arc-array',
+  'text', 'svg', 'import-stl', 'import-step', 'import-profile',
+  'path-frame', 'plane', 'location', 'place',
+  'repeat', 'repeat-union', 'repeat-compound', 'repeat-pick', 'for-union', 'for-compound',
+  'wall-pattern', 'voronoi-cell', 'mesh', 'polyhedron', 'heightfield', 'protrude', 'surface-trim', 'mesh-anchor',
   'instance',
 ]);
 

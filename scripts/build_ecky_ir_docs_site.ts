@@ -1,13 +1,8 @@
 /**
- * Build the Ecky IR Field Guide as a standalone, server-rendered HTML page.
+ * Build the Ecky CAD Documentation Site (Book Chapters + Language Reference + Search Index).
  *
- * Output: target/book/dist/docs-site/index.html
- *
- * Run:  npm run build:docs-site
- *
- * This replaces the old parchment-style field-guide HTML for the web. The
- * EPUB builder (build_ecky_ir_book.ts) still handles the EPUB artifact; this
- * script handles the themed web page served at /docs/.
+ * Output: target/book/dist/docs-site/
+ * Run:    npm run build:docs-site
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,8 +11,10 @@ import { parseDocsDocument } from '../src/lib/docs/eckyIrGuide';
 import {
   buildDocsClientScript,
   buildDocsSitePages,
+  buildReferenceSearchEntries,
 } from '../src/lib/docs/eckyIrDocsSite';
 import {
+  buildChapterSearchEntries,
   buildChaptersSitePages,
 } from '../src/lib/docs/eckyIrChaptersSite';
 import { readPublishedChapters, syncEckyIrContent } from './ecky_ir_content';
@@ -30,19 +27,27 @@ syncEckyIrContent(root);
 const docsMarkdown = fs.readFileSync(docsSourcePath, 'utf8');
 const doc = parseDocsDocument(docsMarkdown, { assetBasePath: '/docs' });
 
-const pages = buildDocsSitePages(doc, {
+const referenceOptions = {
   basePath: '/docs',
   rawMarkdownPath: '/docs/ecky-ir.md',
   epubPath: '/docs/ecky-ir-field-guide.epub',
-});
+};
+
+const pages = buildDocsSitePages(doc, referenceOptions);
 
 const { chapters, exampleFiles, imageFiles } = readPublishedChapters(root);
-const chapterPages = buildChaptersSitePages(chapters, {
+const chapterOptions = {
   basePath: '/docs',
   epubPath: '/docs/ecky-ir-field-guide.epub',
   introductionMarkdown: fs.readFileSync(path.join(root, 'docs/books/ecky-ir/introduction.md'), 'utf8'),
-});
+};
+const chapterPages = buildChaptersSitePages(chapters, chapterOptions);
 for (const [relativePath, html] of chapterPages) pages.set(relativePath, html);
+
+const searchIndex = [
+  ...buildChapterSearchEntries(chapters, chapterOptions),
+  ...buildReferenceSearchEntries(doc, referenceOptions),
+];
 
 fs.rmSync(outputDir, { recursive: true, force: true });
 for (const [relativePath, html] of pages) {
@@ -56,6 +61,7 @@ for (const [relativePath, bytes] of [...exampleFiles, ...imageFiles]) {
   fs.writeFileSync(outputPath, bytes);
 }
 fs.writeFileSync(path.join(outputDir, 'docs.js'), buildDocsClientScript());
+fs.writeFileSync(path.join(outputDir, 'search-index.json'), JSON.stringify(searchIndex));
 
 console.log(`Docs site: ${outputDir}`);
-console.log(`  ${pages.size} reference and chapter pages rendered`);
+console.log(`  ${pages.size} reference and chapter pages rendered (${searchIndex.length} search entries)`);

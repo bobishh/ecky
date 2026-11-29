@@ -372,6 +372,7 @@ mod tests {
             component_placement_evidence: Vec::new(),
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

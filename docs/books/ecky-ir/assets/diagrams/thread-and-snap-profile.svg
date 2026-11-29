@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="Printable trapezoidal thread clearance and split-pin snap-fit barb geometry">
+  <defs>
+    <marker id="t-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e1b766"/>
+    </marker>
+  </defs>
+  <rect width="880" height="340" fill="#101424" stroke="#2c3352" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#e2e6f0">
+    <!-- Left: Printable Trapezoid Thread -->
+    <text x="28" y="34" font-size="12" fill="#e1b766" letter-spacing="1.4">01 / PRINTABLE THREAD FLANK &amp; CLEARANCE</text>
+
+    <!-- Male thread wall -->
+    <path d="M 52 80 L 160 80 L 160 98 L 210 120 L 210 144 L 160 166 L 160 198 L 210 220 L 210 244 L 160 266 L 160 288 L 52 288 Z"
+          fill="rgba(200,146,79,0.28)" stroke="#c8924f" stroke-width="2"/>
+    <text x="72" y="186" font-size="12" fill="#e1b766">male body</text>
+
+    <!-- Female cap thread wall (offset by clearance) -->
+    <path d="M 380 80 L 238 80 L 238 110 L 188 88 L 188 100 L 238 122 L 238 154 L 188 176 L 188 200 L 238 222 L 238 254 L 188 276 L 188 288 L 380 288 Z"
+          fill="rgba(122,164,214,0.24)" stroke="#7aa4d6" stroke-width="2"/>
+    <text x="268" y="186" font-size="12" fill="#9fc1ea">female cap</text>
+
+    <!-- Pitch callout -->
+    <line x1="224" y1="132" x2="224" y2="232" stroke="#e1b766" stroke-width="1.6" marker-start="url(#t-gold)" marker-end="url(#t-gold)"/>
+    <text x="234" y="186" font-size="11" fill="#e1b766">pitch</text>
+
+    <!-- Clearance note -->
+    <text x="28" y="314" font-size="11.5" fill="#8fd1b2">Radial gap = thread_clearance (0.25–0.40 mm FDM).</text>
+
+    <!-- Divider -->
+    <line x1="428" y1="22" x2="428" y2="318" stroke="#242b47" stroke-width="1.5"/>
+
+    <!-- Right: Split-pin Snap Fit -->
+    <text x="454" y="34" font-size="12" fill="#e1b766" letter-spacing="1.4">02 / SPLIT-PIN SNAP CATCH</text>
+
+    <!-- Socket housing -->
+    <path d="M 526 92 L 584 92 L 584 156 L 560 156 L 560 222 L 526 222 Z" fill="rgba(122,164,214,0.22)" stroke="#7aa4d6" stroke-width="2"/>
+    <path d="M 754 92 L 696 92 L 696 156 L 720 156 L 720 222 L 754 222 Z" fill="rgba(122,164,214,0.22)" stroke="#7aa4d6" stroke-width="2"/>
+    <text x="456" y="128" font-size="11" fill="#9fc1ea">mouth</text>
+    <text x="456" y="190" font-size="11" fill="#9fc1ea">pocket</text>
+
+    <!-- Split pin (two flex legs with barbs + solid head) -->
+    <path d="M 570 250 L 710 250 L 710 228 L 674 228 L 674 154 L 696 146 L 664 106 L 650 106 L 650 218 L 630 218 L 630 106 L 616 106 L 584 146 L 606 154 L 606 228 L 570 228 Z"
+          fill="rgba(200,146,79,0.32)" stroke="#c8924f" stroke-width="2"/>
+    <text x="614" y="244" font-size="11" fill="#e1b766">solid head</text>
+
+    <!-- Callouts -->
+    <text x="764" y="148" font-size="11" fill="#e1b766">barb +</text>
+    <text x="764" y="162" font-size="11" fill="#e1b766">shoulder</text>
+    <text x="764" y="198" font-size="11" fill="#8fd1b2">flex slot</text>
+    <text x="764" y="212" font-size="11" fill="#8fd1b2">stops above</text>
+    <text x="764" y="226" font-size="11" fill="#8fd1b2">head</text>
+    <text x="454" y="294" font-size="11.5" fill="#9ea8c4">Legs compress through mouth, then spring</text>
+    <text x="454" y="312" font-size="11.5" fill="#9ea8c4">open behind lip. Tune snap_interference on coupon.</text>
+  </g>
+</svg>

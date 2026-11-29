@@ -2248,38 +2248,48 @@ mod tests {
         }
         let examples = [
             (
-                include_str!("../../../docs/books/ecky-ir/examples/worm-farm/01-worm.ecky"),
-                6,
+                include_str!("../../../docs/books/ecky-ir/examples/craft/01-cable-comb.ecky"),
+                3,
             ),
             (
-                include_str!(
-                    "../../../docs/books/ecky-ir/examples/worm-farm/02-mushroom-house.ecky"
-                ),
-                1,
-            ),
-            (
-                include_str!("../../../docs/books/ecky-ir/examples/worm-farm/03-rake.ecky"),
-                1,
-            ),
-            (
-                include_str!("../../../docs/books/ecky-ir/examples/worm-farm/04-tractor.ecky"),
+                include_str!("../../../docs/books/ecky-ir/examples/craft/02-valet-tray.ecky"),
                 2,
             ),
             (
-                include_str!("../../../docs/books/ecky-ir/examples/worm-farm/06-farm.ecky"),
+                include_str!("../../../docs/books/ecky-ir/examples/craft/03-pour-over-funnel.ecky"),
+                2,
+            ),
+            (
+                include_str!("../../../docs/books/ecky-ir/examples/craft/04-modular-caddy.ecky"),
+                2,
+            ),
+            (
+                include_str!("../../../docs/books/ecky-ir/examples/craft/05-threaded-case.ecky"),
+                2,
+            ),
+            (
+                include_str!("../../../docs/books/ecky-ir/examples/craft/05-fit-coupon.ecky"),
                 2,
             ),
             (
                 include_str!(
-                    "../../../docs/books/ecky-ir/examples/worm-farm/tractor-fit-coupon.ecky"
+                    "../../../docs/books/ecky-ir/examples/craft/06-articulated-chain.ecky"
                 ),
-                1,
+                3,
+            ),
+            (
+                include_str!("../../../docs/books/ecky-ir/examples/craft/06-joint-coupon.ecky"),
+                2,
+            ),
+            (
+                include_str!("../../../docs/books/ecky-ir/examples/craft/07-voronoi-lantern.ecky"),
+                2,
             ),
             (
                 include_str!(
-                    "../../../docs/books/ecky-ir/examples/worm-farm/worm-joint-coupon.ecky"
+                    "../../../docs/books/ecky-ir/examples/craft/08-cantilever-bracket.ecky"
                 ),
-                1,
+                4,
             ),
         ];
         for (source, checks) in examples {
@@ -2432,6 +2442,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

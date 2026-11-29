@@ -5,8 +5,7 @@ with an optional AI connection or write its `.ecky` source yourself. Inspect
 the model alongside its source, change a dimension, and export STEP for CAD or
 STL for slicing.
 
-**Version 0.0.1 is an experimental source preview.** The first build requires
-Rust, Node.js and an installed Open CASCADE SDK. AI setup is optional.
+**Version 0.1.0 ships packaged desktop and CLI releases** built around Core CAD (`.ecky`, Direct OCCT native BRep/STL/STEP/3MF, parametric controls, assembly tree, 3D viewport drag handles, and optional AI/MCP workflows). Experimental modules (FEM, Sketch/Live Paper, External Shapes/Capture, FreeCAD import/backend) are hidden by default and can be toggled on in **Settings → APP → Experimental Modules**, or stripped at compile time with `--no-default-features`. Additional CAD engines can be plugged in via the [`CoreProgram` lowering backend protocol](docs/backend-protocol.md).
 
 [Build the desktop app](#running-from-source) · [Try a small model](#the-model-source) · [See worked examples](https://ecky-cad.com/)
 
@@ -22,7 +21,7 @@ parameter.
 
 [Watch the 31-second command-line walkthrough](docs/screenshots/ecky-cli-demo.mp4).
 
-[Illustrated CAD book](docs/books/ecky-ir/missions/03-rake.md) · [Language reference](public/docs/ecky-ir.md)
+[Illustrated CAD book](docs/books/ecky-ir/chapters/01-first-part.md) · [Language reference](public/docs/ecky-ir.md)
 
 ## Working with a model
 
@@ -196,7 +195,7 @@ Save this as `model.ecky`:
 
 This defines a sphere and exposes its radius as a parameter. More involved models use profiles, extrusions, boolean operations, placements, repeated geometry, and reusable components. Models can also declare `verify` checks for requirements that the application can measure.
 
-The source compiles to an intermediate representation before geometry is built. `.ecky` has a defined modeling vocabulary; it does not expose the entire OCCT API or run arbitrary Python. See the [language reference](public/docs/ecky-ir.md) for supported forms and the [tutorial](public/tutorials/ecky-campaign.md) for worked models.
+The source compiles to an intermediate representation before geometry is built. `.ecky` has a defined modeling vocabulary; it does not expose the entire OCCT API or run arbitrary Python. See the [language reference](public/docs/ecky-ir.md) for supported forms and [Parametric Craft](docs/books/ecky-ir/chapters/01-first-part.md) for eight worked parametric projects.
 
 ## Running from source
 
@@ -257,36 +256,21 @@ STEP availability depends on the geometry path; mesh-based results do not necess
 
 ## Documentation and development
 
-The illustrated **Worm Farm** book builds one small world across six chapters:
-rake, mushroom house, garden, snap-together tractor, articulated worm, then checked assembly.
-Start with [the first chapter](docs/books/ecky-ir/missions/03-rake.md).
-The shared introduction is `docs/books/ecky-ir/introduction.md`; chapter sources
-are `docs/books/ecky-ir/missions/01-worm.md` through `06-farm.md`. Website,
-app Documentation → Chapters, and EPUB read these same Markdown files.
-Complete worked code is inserted from the linked canonical `.ecky` files;
-source-bound native render PNGs live under `docs/books/ecky-ir/assets/worm-farm/`.
+The illustrated **Parametric Craft** book teaches Ecky CAD through eight progressive physical projects: desk cable comb, lipped valet tray, fluted pour-over dripper, port-mated modular caddy, knurled threaded filter case, print-in-place articulated cable chain, Voronoi lantern, and FEM-annotated cantilever shelf bracket. Start with [Chapter 1](docs/books/ecky-ir/chapters/01-first-part.md).
+
+The shared introduction is `docs/books/ecky-ir/introduction.md`; chapter sources live in `docs/books/ecky-ir/chapters/01-first-part.md` through `08-verification-and-production.md`. Website (`/docs/chapters/`), in-app **Docs → Chapters**, and the multi-file EPUB 3 all build from these Markdown files. Complete worked code is inserted from the linked canonical `.ecky` files under `docs/books/ecky-ir/examples/craft/`; source-bound native studio renders live under `docs/books/ecky-ir/assets/craft/` alongside vector diagrams in `docs/books/ecky-ir/assets/diagrams/`.
 
 - [Sources, build graph, and publishing](docs/books/ecky-ir/PUBLISHING.md).
-- [Language reference source](docs/books/ecky-ir/ecky-ir-corpus.md) — precise syntax and extra engineering exercises.
+- [Language reference source](docs/books/ecky-ir/ecky-ir-corpus.md) — organized signatures, selectors, components, and verification grammar.
 - [MCP tool reference](skills/ecky-mcp/reference/tools.md) — external-agent integration.
 - [VS Code extension](editors/vscode/README.md) and [Emacs mode](editors/emacs/README.md).
 - [Contributor protocol](AGENTS.md).
 
-`npm run build:farm-assets` refreshes the six actual CAD illustrations, using a
-current CLI and prepared OCCT runtime. `npm run build:book` synchronizes sources
-and packages the app's book, images, downloads and EPUB. `npm run build:docs-site`
-builds the website. `npm run build` refreshes the book before bundling the app.
-`npm run generate:docs` also rebuilds Rust-generated agent prompts and MCP docs.
+`npm run build:book-assets` refreshes the studio CAD illustrations using a current CLI and native OCCT runtime. `npm run build:book` synchronizes sources and packages the app's book, content-hashed assets, downloads, and multi-file EPUB 3. `npm run build:docs-site` builds the website with unified navigation and client-side search. `npm run build` refreshes the book before bundling the app. `npm run generate:docs` also rebuilds Rust-generated agent prompts, the operation index, and MCP docs.
 
-The older `missions/level-*.md` files retain stable advanced guided workshop
-steps; the corpus's generated `levels/*.md` are extra exercises. They are not
-the beginner book's chapter source.
+The older `missions/level-*.md` files and `missions/manifest.edn` retain the in-app interactive challenge workshop; they are separate from the book chapters.
 
-Ecky's website remains an nginx/Kamal deployment in the sibling infrastructure
-repository. That repository's October 2026 Cloudflare migration explicitly
-excluded Ecky; public routing was checked on 2026-10-13. See the publishing
-runbook for evidence and release instructions. Pushing this repository runs CI;
-it does not publish the website.
+Ecky's website remains an nginx/Kamal deployment in the sibling infrastructure repository. Pushing this repository runs CI; it does not publish the website.
 
 Common checks:
 
@@ -299,5 +283,3 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 Geometry tests need their corresponding native runtimes or FreeCAD installation. `npm run test:rust:clean` runs `cargo check` and Rust tests in a temporary Cargo target, then cleans that target on exit.
-
-The language reference, agent reference, and older standalone exercises live in [the Ecky IR corpus](docs/books/ecky-ir/ecky-ir-corpus.md). `npm run sync:book-source` projects that content into the public reference files; edit the corpus rather than those generated copies. `npm run generate:docs` synchronizes the sources and rebuilds the agent prompts, book, docs site, and MCP skill reference. Tutorials and worked examples also live under `public/tutorials/` and `docs/books/ecky-ir/`.

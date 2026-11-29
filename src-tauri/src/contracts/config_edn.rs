@@ -2,9 +2,10 @@
 
 use super::config::VisionCapability;
 use super::{
-    AppError, AppResult, Asset, AutoAgent, Config, Engine, EngineKind, FemComputeConfig,
-    FemComputeQuality, GeometryBackend, JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig,
-    ProviderModels, SourceLanguage, VoiceConfig,
+    AppError, AppResult, Asset, AutoAgent, Config, CustomCadBackend, Engine, EngineKind,
+    ExperimentalModulesConfig, FemComputeConfig, FemComputeQuality, GeometryBackend,
+    JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig, ProviderModels, SourceLanguage,
+    VoiceConfig,
 };
 use crate::steel_data::{validate_steel_data, SteelDataValue};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,10 @@ pub fn encode_config(config: &Config) -> AppResult<SteelDataValue> {
     unique_ids(
         config.mcp.auto_agents.iter().map(|x| x.label.as_str()),
         "auto-agents.labels",
+    )?;
+    unique_ids(
+        config.custom_backends.iter().map(|x| x.id.as_str()),
+        "custom-backends",
     )?;
     if config.mcp.auto_agents.iter().any(|x| x.start_on_demand) {
         return Err(err("auto-agents", CONFIG_NONCANONICAL_DEPRECATED_FIELD));
@@ -211,7 +216,44 @@ pub fn encode_config(config: &Config) -> AppResult<SteelDataValue> {
                 }),
         ),
         ("projects-root", opt_string(&config.projects_root)),
+        (
+            "experimental-modules",
+            encode_experimental_modules(&config.experimental_modules),
+        ),
+        (
+            "custom-backends",
+            SteelDataValue::Vector(
+                config
+                    .custom_backends
+                    .iter()
+                    .map(encode_custom_backend)
+                    .collect(),
+            ),
+        ),
+        (
+            "selected-custom-backend-id",
+            opt_string(&config.selected_custom_backend_id),
+        ),
     ]))
+}
+
+fn encode_experimental_modules(modules: &ExperimentalModulesConfig) -> SteelDataValue {
+    map(vec![
+        ("fem", SteelDataValue::Bool(modules.fem)),
+        ("sketch", SteelDataValue::Bool(modules.sketch)),
+        ("capture", SteelDataValue::Bool(modules.capture)),
+        ("freecad", SteelDataValue::Bool(modules.freecad)),
+    ])
+}
+
+fn encode_custom_backend(backend: &CustomCadBackend) -> SteelDataValue {
+    map(vec![
+        ("id", SteelDataValue::String(backend.id.clone())),
+        ("label", SteelDataValue::String(backend.label.clone())),
+        ("command", SteelDataValue::String(backend.command.clone())),
+        ("args", strings(&backend.args)),
+        ("enabled", SteelDataValue::Bool(backend.enabled)),
+    ])
 }
 
 fn strings(values: &[String]) -> SteelDataValue {
@@ -413,6 +455,79 @@ fn decode_fem_compute(value: &SteelDataValue) -> AppResult<FemComputeConfig> {
     })
 }
 
+fn decode_experimental_modules(value: &SteelDataValue) -> AppResult<ExperimentalModulesConfig> {
+    let fields = Fields::new(
+        value,
+        "experimental-modules",
+        &["fem", "sketch", "capture", "freecad"],
+    )?;
+    Ok(ExperimentalModulesConfig {
+        fem: fields
+            .optional("fem")
+            .map(|v| boolean(v, "experimental-modules.fem"))
+            .transpose()?
+            .unwrap_or(false),
+        sketch: fields
+            .optional("sketch")
+            .map(|v| boolean(v, "experimental-modules.sketch"))
+            .transpose()?
+            .unwrap_or(false),
+        capture: fields
+            .optional("capture")
+            .map(|v| boolean(v, "experimental-modules.capture"))
+            .transpose()?
+            .unwrap_or(false),
+        freecad: fields
+            .optional("freecad")
+            .map(|v| boolean(v, "experimental-modules.freecad"))
+            .transpose()?
+            .unwrap_or(false),
+    })
+}
+
+fn decode_custom_backends(values: &[SteelDataValue]) -> AppResult<Vec<CustomCadBackend>> {
+    let mut backends = Vec::with_capacity(values.len());
+    for value in values {
+        let fields = Fields::new(
+            value,
+            "custom-backend",
+            &["id", "label", "command", "args", "enabled"],
+        )?;
+        let id = string(fields.required("id")?, "custom-backend.id")?;
+        if id.trim().is_empty() {
+            return Err(err("custom-backend.id", "expected nonempty string"));
+        }
+        let label = fields
+            .optional("label")
+            .map(|v| string(v, "custom-backend.label"))
+            .transpose()?
+            .unwrap_or_else(|| id.clone());
+        let command = string(fields.required("command")?, "custom-backend.command")?;
+        if command.trim().is_empty() {
+            return Err(err("custom-backend.command", "expected nonempty string"));
+        }
+        let args = fields
+            .optional("args")
+            .map(|v| string_vector(v, "custom-backend.args"))
+            .transpose()?
+            .unwrap_or_default();
+        let enabled = fields
+            .optional("enabled")
+            .map(|v| boolean(v, "custom-backend.enabled"))
+            .transpose()?
+            .unwrap_or(true);
+        backends.push(CustomCadBackend {
+            id,
+            label,
+            command,
+            args,
+            enabled,
+        });
+    }
+    unique_ids(backends.iter().map(|x| x.id.as_str()), "custom-backends")?;
+    Ok(backends)
+}
+
 pub fn decode_config(value: &SteelDataValue) -> AppResult<Config> {
     validate_steel_data(value).map_err(|_| err("root", "invalid Steel data value"))?;
     let root = Fields::new(
@@ -443,6 +558,9 @@ pub fn decode_config(value: &SteelDataValue) -> AppResult<Config> {
             "max-verify-attempts",
             "geometry-cache-gib",
             "projects-root",
+            "experimental-modules",
+            "custom-backends",
+            "selected-custom-backend-id",
         ],
     )?;
     expect_keyword(root.required("schema")?, "schema", SCHEMA)?;
@@ -588,6 +706,21 @@ pub fn decode_config(value: &SteelDataValue) -> AppResult<Config> {
         projects_root: root
             .optional("projects-root")
             .map(|v| optional_string(v, "projects-root"))
+            .transpose()?
+            .flatten(),
+        experimental_modules: root
+            .optional("experimental-modules")
+            .map(decode_experimental_modules)
+            .transpose()?
+            .unwrap_or_default(),
+        custom_backends: root
+            .optional("custom-backends")
+            .map(|v| decode_custom_backends(vector(v, "custom-backends")?))
+            .transpose()?
+            .unwrap_or_default(),
+        selected_custom_backend_id: root
+            .optional("selected-custom-backend-id")
+            .map(|v| optional_string(v, "selected-custom-backend-id"))
             .transpose()?
             .flatten(),
     };
@@ -1011,6 +1144,9 @@ mod tests {
             max_verify_attempts: 2,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
     #[test]

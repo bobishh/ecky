@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,7 +11,7 @@ pub use signatures::{verify_core_program, verify_core_program_strict_units};
 
 macro_rules! opaque_id {
     ($name:ident) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub struct $name(u64);
 
         impl $name {
@@ -33,7 +34,7 @@ opaque_id!(ParamId);
 opaque_id!(NodeId);
 opaque_id!(SourceFileId);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceSpan {
     pub file: Option<SourceFileId>,
     pub start: u32,
@@ -46,7 +47,7 @@ impl SourceSpan {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CompilerErrorKind {
     Parse,
     Resolve,
@@ -69,7 +70,7 @@ impl fmt::Display for CompilerErrorKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompilerError {
     pub kind: CompilerErrorKind,
     pub message: Box<str>,
@@ -161,7 +162,7 @@ impl std::error::Error for CompilerError {}
 
 pub type CoreResult<T> = Result<T, CompilerError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreValueKind {
     Any,
     Number,
@@ -178,20 +179,20 @@ pub enum CoreValueKind {
     Solid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreEdgeAxis {
     X,
     Y,
     Z,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreEdgeBound {
     Min,
     Max,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreEdgeSelectorClause {
     Axis(CoreEdgeAxis),
     Boundary {
@@ -200,13 +201,13 @@ pub enum CoreEdgeSelectorClause {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreFaceAreaRank {
     Min,
     Max,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreFaceSelectorClause {
     Boundary {
         axis: CoreEdgeAxis,
@@ -217,7 +218,7 @@ pub enum CoreFaceSelectorClause {
     Area(CoreFaceAreaRank),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreSymbol {
     Start,
     End,
@@ -229,7 +230,7 @@ pub enum CoreSymbol {
     Max,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreParameterKind {
     Number,
     Boolean,
@@ -238,7 +239,7 @@ pub enum CoreParameterKind {
     Image,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreParameterValue {
     Number(f64),
     Boolean(bool),
@@ -258,13 +259,13 @@ impl CoreParameterValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreChoice {
     pub label: String,
     pub value: CoreParameterValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CoreParameterConstraints {
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -274,7 +275,7 @@ pub struct CoreParameterConstraints {
     pub relations: Vec<CoreRelationConstraint>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreRelationOperator {
     LessThan,
     LessThanOrEqual,
@@ -293,26 +294,26 @@ impl CoreRelationOperator {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreRelationOperand {
     Parameter(ParamId),
     Number(f64),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreRelationConstraint {
     pub operator: CoreRelationOperator,
     pub left: CoreRelationOperand,
     pub right: CoreRelationOperand,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CoreProgramConstraints {
     pub relations: Vec<CoreRelationConstraint>,
     pub verify_clauses: Vec<CoreVerifyClause>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreVerifyClause {
     pub tag: CoreVerifySection,
     pub intent: Option<CoreVerifySection>,
@@ -322,12 +323,12 @@ pub struct CoreVerifyClause {
     pub expect: CoreVerifySection,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CoreVerifySection {
     pub items: Vec<CoreVerifyValue>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreVerifyValue {
     Symbol(String),
     Number(f64),
@@ -336,7 +337,7 @@ pub enum CoreVerifyValue {
     List(Vec<CoreVerifyValue>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreParameter {
     pub id: ParamId,
     pub key: String,
@@ -347,7 +348,7 @@ pub struct CoreParameter {
     pub constraints: CoreParameterConstraints,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CorePart {
     pub id: PartId,
     pub key: String,
@@ -355,21 +356,21 @@ pub struct CorePart {
     pub root: CoreNode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFeatureDecl {
     pub feature_id: String,
     pub role: String,
     pub param_keys: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreSelectorTagKind {
     Vertex,
     Face,
     Edge,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreSelectorTagDecl {
     pub name: String,
     pub kind: CoreSelectorTagKind,
@@ -377,7 +378,7 @@ pub struct CoreSelectorTagDecl {
     pub target: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CorePreviewPartOffset {
     pub part_key: String,
     pub dx: f64,
@@ -385,25 +386,25 @@ pub struct CorePreviewPartOffset {
     pub dz: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CorePreviewViewDecl {
     pub name: String,
     pub part_offsets: Vec<CorePreviewPartOffset>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreAnalysisKind {
     LinearStatic,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreAnalysisClause {
     pub id: AnalysisClauseId,
     pub kind: CoreAnalysisClauseKind,
     pub span: Option<SourceSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreAnalysisScalarExpr {
     Literal { value: f64, unit: String },
     Parameter { key: String, scale: f64 },
@@ -435,13 +436,13 @@ impl CoreAnalysisScalarExpr {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreAnalysisLocalRefinement {
     pub face_tag: String,
     pub size: CoreAnalysisScalarExpr,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreAnalysisClauseKind {
     LinearStatic {
         part: String,
@@ -546,7 +547,7 @@ pub enum CoreAnalysisClauseKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreAnalysisDecl {
     pub id: AnalysisId,
     pub name: String,
@@ -557,7 +558,7 @@ pub struct CoreAnalysisDecl {
     pub span: Option<SourceSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreMetadataValue {
     Text(String),
     Symbol(String),
@@ -565,7 +566,7 @@ pub enum CoreMetadataValue {
     Boolean(bool),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreProgram {
     pub id: ProgramId,
     pub metadata: BTreeMap<String, CoreMetadataValue>,
@@ -624,19 +625,19 @@ impl CoreProgram {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreBinding {
     pub name: String,
     pub value: CoreNode,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreShapeBinding {
     pub name: String,
     pub value: CoreNode,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreSelectorPayload {
     EdgeAll,
     EdgeClauses(Vec<CoreEdgeSelectorClause>),
@@ -647,7 +648,7 @@ pub enum CoreSelectorPayload {
     FaceTargetIds(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreKeywordValue {
     Expr(CoreNode),
     Selector {
@@ -656,7 +657,7 @@ pub enum CoreKeywordValue {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreKeywordArg {
     pub name: String,
     pub value: CoreKeywordValue,
@@ -707,14 +708,14 @@ impl CoreKeywordArg {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreStlPreparationPolicy {
     pub target_triangles: CoreNode,
     pub max_error: CoreNode,
     pub preserve_boundaries: CoreNode,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreLiteral {
     Number(f64),
     Boolean(bool),
@@ -737,7 +738,7 @@ impl CoreLiteral {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreReference {
     Parameter(ParamId),
     Part(PartId),
@@ -745,7 +746,7 @@ pub enum CoreReference {
     Local(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CorePrimitive {
     Box,
     Sphere,
@@ -768,7 +769,7 @@ pub enum CorePrimitive {
     Stl,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreBooleanOp {
     Union,
     Difference,
@@ -776,7 +777,7 @@ pub enum CoreBooleanOp {
     Xor,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreTransformOp {
     Translate,
     Rotate,
@@ -784,7 +785,7 @@ pub enum CoreTransformOp {
     Mirror,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreSurfaceOp {
     Extrude,
     Revolve,
@@ -800,14 +801,14 @@ pub enum CoreSurfaceOp {
     Draft,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CorePathOp {
     Polyline,
     BezierPath,
     Bspline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreArrayOp {
     LinearArray,
     RadialArray,
@@ -819,7 +820,7 @@ pub enum CoreArrayOp {
     RepeatPick,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreFrameOp {
     Plane,
     Location,
@@ -829,14 +830,14 @@ pub enum CoreFrameOp {
     ClipPlane,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreMetaOp {
     Group,
     Comment,
     Annotate,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreOperation {
     Primitive(CorePrimitive),
     Boolean(CoreBooleanOp),
@@ -849,7 +850,7 @@ pub enum CoreOperation {
     Custom(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreNodeKind {
     Literal(CoreLiteral),
     Reference(CoreReference),
@@ -889,7 +890,7 @@ pub enum CoreNodeKind {
     Group(Vec<CoreNode>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreNode {
     pub id: NodeId,
     pub kind: CoreNodeKind,

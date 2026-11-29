@@ -1,0 +1,19 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/05-threaded-case.ecky",
+  "sourceSha256": "2b1ee40c0fadda7fc83d32b2c794348f899c065409a3ef3fcf204ab5c701f962",
+  "eckyContentHash": "11789fe94209285e5ebd19b95a704c5b3872a303c1e2dd5d56bc8a92470baaec",
+  "params": [
+    "print_layout=false"
+  ],
+  "partCount": 2,
+  "stlBytes": 1488884,
+  "pngPath": "docs/books/ecky-ir/assets/craft/05-threaded-case-assembled.png",
+  "pngWidth": 1080,
+  "pngHeight": 760,
+  "azimuth": 38,
+  "elevation": 24,
+  "nonBackgroundCoverage": 0.19005116959064328,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

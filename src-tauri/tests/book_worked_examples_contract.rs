@@ -59,8 +59,8 @@ fn worked_book_examples_compile_in_declared_order() {
 }
 
 #[test]
-fn all_worm_farm_downloads_compile_with_declared_checks() {
-    let examples = repository_root().join("docs/books/ecky-ir/examples/worm-farm");
+fn all_parametric_craft_book_models_compile_with_declared_checks() {
+    let examples = repository_root().join("docs/books/ecky-ir/examples/craft");
     let mut count = 0;
     for entry in fs::read_dir(examples).unwrap() {
         let path = entry.unwrap().path();
@@ -68,9 +68,14 @@ fn all_worm_farm_downloads_compile_with_declared_checks() {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();
-        ecky_cad_lib::ecky_scheme::compile_to_core_program(&source)
+        let program = ecky_cad_lib::ecky_scheme::compile_to_core_program(&source)
             .unwrap_or_else(|error| panic!("compile {}: {error}", path.display()));
+        assert!(
+            !program.constraints.verify_clauses.is_empty(),
+            "{} should declare at least one verify clause",
+            path.display()
+        );
         count += 1;
     }
-    assert_eq!(count, 9);
+    assert_eq!(count, 10);
 }

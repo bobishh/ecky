@@ -42,6 +42,30 @@ fn main() {
         .replace(
             "assemblyTree: AssemblyNode[]",
             "assemblyTree?: AssemblyNode[]",
+        )
+        .replace(
+            "dragHandles: ParameterDragHandle[]",
+            "dragHandles?: ParameterDragHandle[]",
+        )
+        .replace(
+            "experimentalModules: ExperimentalModulesConfig",
+            "experimentalModules?: ExperimentalModulesConfig",
+        )
+        .replace(
+            "customBackends: CustomCadBackend[]",
+            "customBackends?: CustomCadBackend[]",
+        )
+        .replace(
+            "selectedCustomBackendId: string | null",
+            "selectedCustomBackendId?: string | null",
+        )
+        .replace(
+            "compiledModules: CompiledModuleCapabilities",
+            "compiledModules?: CompiledModuleCapabilities",
+        )
+        .replace(
+            "externalBackends: ExternalBackendCapability[]",
+            "externalBackends?: ExternalBackendCapability[]",
         );
     if patched != generated {
         fs::write(&output_path, patched).expect("Failed to patch generated contracts");

@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/01-cable-comb.ecky",
+  "sourceSha256": "d91bc9592b9ceaa847687b4b72b17b0589d26c8dac0d8b09815eb000a1807bb1",
+  "eckyContentHash": "1979b9612ccadf3c64d80093e88bff70282af9fb1590260e5992ecd767fe3e08",
+  "params": [],
+  "partCount": 1,
+  "stlBytes": 223284,
+  "pngPath": "docs/books/ecky-ir/assets/craft/01-cable-comb.png",
+  "pngWidth": 1200,
+  "pngHeight": 760,
+  "azimuth": 34,
+  "elevation": 30,
+  "nonBackgroundCoverage": 0.22075328947368422,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

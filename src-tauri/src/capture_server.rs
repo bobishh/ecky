@@ -847,6 +847,9 @@ mod tests {
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         };
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::capture_runs::ensure_schema(&conn).expect("capture schema");

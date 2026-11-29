@@ -262,12 +262,32 @@ export interface RuntimeAuthoringContext {
   geometryBackend: GeometryBackend;
 }
 
+export interface CompiledModuleCapabilities {
+  fem: boolean;
+  sketch: boolean;
+  capture: boolean;
+  freecad: boolean;
+}
+
+export interface ExternalBackendCapability {
+  id: string;
+  label: string;
+  command: string;
+  available: boolean;
+  detail: string;
+  supportsDisplayTier: boolean;
+  supportsStep: boolean;
+  source: string;
+}
+
 export interface RuntimeCapabilities {
   freecad: RuntimeBackendCapability;
   build123d: RuntimeBackendCapability;
   directOcct: RuntimeBackendCapability;
   mesh: RuntimeBackendCapability;
   recommendedAuthoringContext: RuntimeAuthoringContext;
+  compiledModules?: CompiledModuleCapabilities;
+  externalBackends?: ExternalBackendCapability[];
 }
 
 export interface MicrowaveConfig {
@@ -312,6 +332,21 @@ export interface FemComputeConfig {
   threadCount: number;
 }
 
+export interface ExperimentalModulesConfig {
+  fem: boolean;
+  sketch: boolean;
+  capture: boolean;
+  freecad: boolean;
+}
+
+export interface CustomCadBackend {
+  id: string;
+  label: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+}
+
 export interface AppConfig {
   engines: EngineConfig[];
   selectedEngineId: string;
@@ -339,6 +374,9 @@ export interface AppConfig {
   defaultGeometryBackend: GeometryBackend;
   maxGenerationAttempts: number;
   maxVerifyAttempts: number;
+  experimentalModules?: ExperimentalModulesConfig;
+  customBackends?: CustomCadBackend[];
+  selectedCustomBackendId?: string | null;
 }
 
 export type ModelSourceKind = Contract.ModelSourceKind;
@@ -1165,6 +1203,24 @@ export function normalizeRuntimeCapabilities(
           recommended?.engineKind,
         ) ?? "mesh",
     },
+    compiledModules: {
+      fem: raw.compiledModules?.fem !== false,
+      sketch: raw.compiledModules?.sketch !== false,
+      capture: raw.compiledModules?.capture !== false,
+      freecad: raw.compiledModules?.freecad !== false,
+    },
+    externalBackends: Array.isArray(raw.externalBackends)
+      ? raw.externalBackends.map((entry) => ({
+          id: String(entry?.id ?? ""),
+          label: String(entry?.label ?? entry?.id ?? ""),
+          command: String(entry?.command ?? ""),
+          available: Boolean(entry?.available),
+          detail: String(entry?.detail ?? ""),
+          supportsDisplayTier: Boolean(entry?.supportsDisplayTier),
+          supportsStep: Boolean(entry?.supportsStep),
+          source: String(entry?.source ?? "configured"),
+        }))
+      : [],
   };
 }
 
@@ -1261,7 +1317,7 @@ export function normalizeConfig(
       typeof (config as AppConfig).cadTextFontPath === "string"
         ? (config as AppConfig).cadTextFontPath
         : "",
-    geometryCacheGib: config.geometryCacheGib ?? 8,
+    geometryCacheGib: (config as AppConfig).geometryCacheGib ?? 8,
     projectsRoot:
       typeof (config as AppConfig).projectsRoot === "string"
         ? (config as AppConfig).projectsRoot
@@ -1389,6 +1445,26 @@ export function normalizeConfig(
       0,
       Number((config as AppConfig).maxVerifyAttempts ?? 2) || 2,
     ),
+    experimentalModules: {
+      fem: (config as AppConfig).experimentalModules?.fem === true,
+      sketch: (config as AppConfig).experimentalModules?.sketch === true,
+      capture: (config as AppConfig).experimentalModules?.capture === true,
+      freecad: (config as AppConfig).experimentalModules?.freecad === true,
+    },
+    customBackends: Array.isArray((config as AppConfig).customBackends)
+      ? ((config as AppConfig).customBackends ?? []).map((entry) => ({
+          id: String(entry?.id ?? ""),
+          label: String(entry?.label ?? entry?.id ?? ""),
+          command: String(entry?.command ?? ""),
+          args: Array.isArray(entry?.args) ? entry.args.map(String) : [],
+          enabled: entry?.enabled !== false,
+        }))
+      : [],
+    selectedCustomBackendId:
+      typeof (config as AppConfig).selectedCustomBackendId === "string" &&
+      (config as AppConfig).selectedCustomBackendId?.trim()
+        ? (config as AppConfig).selectedCustomBackendId!.trim()
+        : null,
   };
 }
 
@@ -1517,6 +1593,9 @@ export function normalizeModelManifest(
     parts: Array.isArray(manifest.parts) ? [...manifest.parts] : [],
     assemblyTree: Array.isArray((manifest as Partial<ModelManifest>).assemblyTree)
       ? [...((manifest as Partial<ModelManifest>).assemblyTree || [])]
+      : [],
+    dragHandles: Array.isArray((manifest as Partial<ModelManifest>).dragHandles)
+      ? [...((manifest as Partial<ModelManifest>).dragHandles || [])]
       : [],
     parameterGroups: Array.isArray(manifest.parameterGroups)
       ? [...manifest.parameterGroups]

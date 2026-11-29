@@ -1,0 +1,77 @@
+; Chapter 7 — Sculpted Fluted Vessel & Voronoi Lantern Screen
+; Sampled radial lofts, Voronoi cellular cutouts, deterministic seeds, and embossed text.
+
+(model
+  (meta :title "Voronoi Lantern & Fluted Diffuser")
+  (params
+    (number height 78mm :label "Lantern height" :min 54 :max 110 :step 4)
+    (number base_radius 26mm :label "Base radius" :min 20 :max 36 :step 2)
+    (number flute_count 10 :label "Helical flutes" :min 6 :max 16 :step 2)
+    (number pattern_seed 19 :label "Voronoi seed" :min 1 :max 99 :step 1))
+
+  (let* ((wall 2.6mm)
+         (plinth_h 7mm)
+         (panel_w 46mm)
+         (panel_h (- height plinth_h 12mm))
+         (sites (voronoi-cells 4 4 10mm 11mm 2.0mm pattern_seed)))
+
+    (part fluted_diffuser
+      (let* ((outer_vessel
+               (sampled-radial-loft (theta z fz)
+                 :height height
+                 :z-steps 20
+                 :theta-steps 64
+                 :radius (+ base_radius
+                   (* 4.5mm (sin (* fz 3.14159265)))
+                   (* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6)))))))
+             (inner_cavity
+               (translate 0 0 3.5mm
+                 (sampled-radial-loft (theta z fz)
+                   :height (+ height 2mm)
+                   :z-steps 16
+                   :theta-steps 48
+                   :radius (+ (- base_radius wall)
+                     (* 4.5mm (sin (* fz 3.14159265)))
+                     (* 1.1mm (sin (+ (* theta flute_count) (* fz 2.6)))))))))
+        (difference outer_vessel inner_cavity)))
+
+    (part voronoi_screen
+      (let* ((panel_blank
+               (translate (+ base_radius 38mm) 0 0
+                 (extrude (rounded-rect panel_w panel_h 4mm) 3.2mm)))
+             (cell_cutters
+               (for-compound (idx 16)
+                 (let* ((col (- idx (* 4 (floor (/ idx 4)))))
+                        (row (floor (/ idx 4)))
+                        (cx (* (- col 1.5) 10mm))
+                        (cy (* (- row 1.5) 11mm))
+                        (jx (+ cx (* 2.0mm (hash-signed col row pattern_seed))))
+                        (jy (+ cy (* 2.0mm (hash-signed (+ col 17.3) (+ row 9.1) pattern_seed)))))
+                   (translate (+ base_radius 38mm jx) jy -1mm
+                     (extrude
+                       (voronoi-cell sites idx (- panel_w 8mm) (- panel_h 8mm) 1.35mm)
+                       5.2mm))))))
+        (difference panel_blank cell_cutters)))
+
+    (part base_plinth
+      (let* ((disc
+               (chamfer 1.2mm :edges "top"
+                 (cylinder (+ base_radius 5mm) plinth_h)))
+             (seat_pocket
+               (translate 0 0 (- plinth_h 2.5mm)
+                 (cylinder (+ base_radius 0.5mm) 4mm)))
+             (maker_stamp
+               (translate 0 (- (+ base_radius 1mm)) (- plinth_h 0.6mm)
+                 (extrude (text "ECKY" 4.5mm) 1.4mm))))
+        (difference (union disc maker_stamp) seat_pocket))))
+
+  (verify
+    (tag three-lantern-parts)
+    (intent "Fluted diffuser, Voronoi screen panel, and base plinth stay three separate solids")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 3)))
+
+  (verify
+    (tag watertight-lantern)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

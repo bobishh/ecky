@@ -697,6 +697,24 @@ mod assembly_tree_tests {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ParameterDragHandle {
+    pub handle_id: String,
+    pub part_id: String,
+    pub parameter_key: String,
+    pub label: String,
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+    pub value_per_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelManifest {
     #[serde(default = "default_model_runtime_schema_version")]
     pub schema_version: u32,
@@ -759,6 +777,10 @@ pub struct ModelManifest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub assembly_tree: Vec<AssemblyNode>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub drag_handles: Vec<ParameterDragHandle>,
 }
 
 impl ModelManifest {

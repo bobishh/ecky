@@ -69,11 +69,7 @@ fn committed_prompt_artifacts_are_fresh() {
 #[test]
 fn human_reference_operation_index_links_only_registered_documented_forms() {
     let mut registered = BTreeSet::new();
-    for backend in [
-        GeometryBackend::EckyRust,
-        GeometryBackend::Build123d,
-        GeometryBackend::Freecad,
-    ] {
+    for backend in [GeometryBackend::EckyRust, GeometryBackend::Freecad] {
         for entry in supported_surface_reference(backend).entries {
             registered.insert(entry.name);
         }
@@ -127,11 +123,7 @@ fn human_reference_covers_runtime_registry() {
         })
         .collect::<BTreeSet<_>>();
 
-    for backend in [
-        GeometryBackend::EckyRust,
-        GeometryBackend::Build123d,
-        GeometryBackend::Freecad,
-    ] {
+    for backend in [GeometryBackend::EckyRust, GeometryBackend::Freecad] {
         for entry in supported_surface_reference(backend).entries {
             assert!(
                 documented_details.contains(&entry.name) || generated_table.contains(&entry.name),

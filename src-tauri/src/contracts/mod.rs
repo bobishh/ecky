@@ -15,9 +15,10 @@ pub use boot_projection::*;
 mod config;
 mod config_edn;
 pub use config::{
-    AppLogEntry, Asset, AutoAgent, Config, Engine, FemComputeConfig, FemComputeQuality,
-    FreecadLibraryImportRequest, FreecadLibraryItem, FreecadLibrarySearchRequest,
-    JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig, ProviderModels, VoiceConfig,
+    AppLogEntry, Asset, AutoAgent, Config, CustomCadBackend, Engine, ExperimentalModulesConfig,
+    FemComputeConfig, FemComputeQuality, FreecadLibraryImportRequest, FreecadLibraryItem,
+    FreecadLibrarySearchRequest, JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig,
+    ProviderModels, VoiceConfig,
 };
 pub use config_edn::{
     decode_config, encode_config, normalize_legacy_config_for_edn, ConfigNormalizationWarning,
@@ -27,8 +28,9 @@ pub mod exploration_cycle;
 pub mod exploration_run;
 mod geometry;
 pub use geometry::{
-    EngineKind, GeometryBackend, MacroDialect, RuntimeAuthoringContext, RuntimeBackendCapability,
-    RuntimeCapabilities, SourceLanguage,
+    CompiledModuleCapabilities, EngineKind, ExternalBackendCapability, GeometryBackend,
+    MacroDialect, RuntimeAuthoringContext, RuntimeBackendCapability, RuntimeCapabilities,
+    SourceLanguage,
 };
 mod verify;
 pub use verify::{
@@ -3557,6 +3559,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 
@@ -3726,6 +3729,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 
@@ -4945,6 +4949,8 @@ mod tests {
                 source_language: SourceLanguage::EckyIrV0,
                 geometry_backend: GeometryBackend::EckyRust,
             },
+            compiled_modules: CompiledModuleCapabilities::default(),
+            external_backends: Vec::new(),
         };
 
         let json = serde_json::to_value(&capabilities).expect("serialize capabilities");

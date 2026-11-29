@@ -1,0 +1,56 @@
+; Chapter 5 Fit Coupon — Fast Thread Calibration Ring Pair
+; Print this 8 mm tall pair first to dial in thread_clearance on your filament.
+
+(model
+  (meta :title "Thread Calibration Fit Coupon")
+  (params
+    (number inner_radius 22mm :label "Inner radius" :min 15 :max 34 :step 1)
+    (number thread_clearance 0.35mm :label "Thread radial clearance" :min 0.2 :max 0.55 :step 0.05))
+
+  (let* ((outer_r (+ inner_radius 3mm))
+         (pitch 3mm)
+         (depth 1.15mm)
+         (ring_h 8mm)
+         (spacing (+ (* (+ outer_r 6mm) 2) 8mm)))
+
+    (part male_ring
+      (difference
+        (union
+          (cylinder (+ outer_r 1.2mm) 2.2mm)
+          (translate 0 0 1.4mm
+            (thread
+              :radius outer_r
+              :pitch pitch
+              :length (- ring_h 1.4mm)
+              :depth depth
+              :base-width 1.65mm
+              :crest-width 0.55mm)))
+        (translate 0 0 -1mm
+          (cylinder inner_radius (+ ring_h 2mm)))))
+
+    (part female_ring
+      (translate spacing 0 0
+        (difference
+          (cylinder (+ outer_r depth 3.2mm) ring_h)
+          (translate 0 0 -1mm
+            (union
+              (cylinder (+ outer_r thread_clearance) (+ ring_h 2mm))
+              (thread
+                :radius outer_r
+                :pitch pitch
+                :length (+ ring_h 2mm)
+                :depth depth
+                :base-width 1.65mm
+                :crest-width 0.55mm
+                :female #t
+                :clearance thread_clearance)))))))
+
+  (verify
+    (tag two-coupon-rings)
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 2)))
+
+  (verify
+    (tag watertight-coupon)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

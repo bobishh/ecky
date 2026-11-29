@@ -8,5 +8,15 @@ if [ -z "${RUST_RELEASE_DIR:-}" ]; then
 fi
 
 bundle_dir="$CARGO_TARGET_DIR/release/bundle/macos"
-ECKY_TAURI_DMG_BUNDLE_DIR="$bundle_dir" npm run tauri build -- --bundles app
+tauri_extra_args=""
+for arg in "$@"; do
+    if [ "$arg" = "--core" ]; then
+        tauri_extra_args="--no-default-features"
+    fi
+done
+# shellcheck disable=SC2086
+ECKY_TAURI_DMG_BUNDLE_DIR="$bundle_dir" npm run tauri build -- --bundles app $tauri_extra_args
+if ! codesign --verify --strict "$bundle_dir/Ecky CAD.app" >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$bundle_dir/Ecky CAD.app"
+fi
 rust-release install-app "$bundle_dir/Ecky CAD.app" "/Applications/Ecky CAD.app"

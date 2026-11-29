@@ -6,6 +6,7 @@ pub mod agy_voice;
 pub(crate) mod author_verification_foundation;
 pub mod authoring_graph;
 pub mod boot_projection;
+pub mod cad_backend;
 pub mod campaign_project_open;
 pub mod campaign_transition;
 pub mod capture_guide_edit;

@@ -1,4 +1,15 @@
-import { docsHeadingSlug, parseDocsDocument, renderMarkdownFragment } from './eckyIrGuide';
+import {
+  docsHeadingSlug,
+  escapeHtml,
+  parseDocsDocument,
+  renderMarkdownFragment,
+} from './eckyIrGuide';
+import {
+  normalizeDocsBasePath,
+  renderDocsDocumentShell,
+  type DocsNavItem,
+  type DocsSearchEntry,
+} from './docsTheme';
 
 export type StaticChapterCheckpoint = {
   id: string;
@@ -40,20 +51,43 @@ export function buildChaptersIndexHtml(
   chapters: StaticChapter[],
   options: ChaptersSiteOptions,
 ): string {
-  const cards = chapters.map((chapter, index) => `<a class="docs-pager__link" href="${chapterRoute(chapter, options)}">
-    <span>Chapter ${String(index + 1).padStart(2, '0')}</span>
-    <strong>${escapeHtml(chapter.title)}</strong>
-  </a>`).join('');
-  const introduction = parseDocsDocument(options.introductionMarkdown ?? '# Ecky CAD Chapters');
-  return documentHtml('Chapters · Ecky CAD', options, `
-    <main class="docs-main docs-main--chapters">
-      <section class="docs-main__section">
-        <p class="docs-main__eyebrow">ECKY CAD / CHAPTERS</p>
-        <h1 class="docs-main__heading">${escapeHtml(introduction.title)}</h1>
-        <div class="docs-main__body">${introduction.summaryHtml}</div>
-        <nav class="docs-pager docs-pager--chapters" aria-label="Chapters">${cards}</nav>
-      </section>
-    </main>`);
+  const base = normalizeDocsBasePath(options.basePath);
+  const cards = chapters
+    .map(
+      (chapter, index) => `<a class="docs-pager__link" href="${chapterRoute(chapter, options)}">
+        <span>Chapter ${String(index + 1).padStart(2, '0')}</span>
+        <strong>${escapeHtml(stripChapterPrefix(chapter.title))}</strong>
+      </a>`,
+    )
+    .join('');
+  const introduction = parseDocsDocument(options.introductionMarkdown ?? '# Parametric Craft');
+
+  const mainHtml = `
+    <section class="docs-main__section">
+      <p class="docs-main__eyebrow">ECKY CAD / BOOK</p>
+      <h1 class="docs-main__heading">${escapeHtml(introduction.title)}</h1>
+      <div class="docs-main__body">${introduction.summaryHtml}</div>
+      <nav class="docs-pager docs-pager--chapters" aria-label="Chapters">${cards}</nav>
+    </section>
+  `;
+
+  return renderDocsDocumentShell({
+    pageTitle: `${introduction.title} · Ecky CAD`,
+    metaDescription: 'Learn parametric CAD in Ecky through eight real printable and mechanical objects.',
+    basePath: options.basePath,
+    epubPath: options.epubPath,
+    activeNav: 'chapters',
+    headerTitle: 'Parametric Craft',
+    headerTitleHref: `${base}/chapters/`,
+    tocHeading: 'Parametric Craft',
+    tocAriaLabel: 'Book chapters',
+    tocItems: buildChapterToc(chapters, options, null),
+    mainHtml,
+    footerLabel: 'Ecky CAD · Parametric Craft',
+    footerLinkHref: `${base}/`,
+    footerLinkText: 'Language Reference',
+    includeAnalytics: true,
+  });
 }
 
 function buildChapterHtml(
@@ -61,52 +95,104 @@ function buildChapterHtml(
   chapters: StaticChapter[],
   options: ChaptersSiteOptions,
 ): string {
+  const base = normalizeDocsBasePath(options.basePath);
   const index = chapters.findIndex((candidate) => candidate.id === chapter.id);
   const previous = index > 0 ? chapters[index - 1] : null;
   const next = index < chapters.length - 1 ? chapters[index + 1] : null;
+  const totalStr = String(chapters.length).padStart(2, '0');
   const sourceBlocks = uniqueSources(chapter.checkpoints).map((checkpoint) => renderSource(checkpoint)).join('');
-  return documentHtml(`${escapeHtml(chapter.title)} · Ecky chapters`, options, `
-    <main class="docs-main docs-main--chapters">
-      <section class="docs-main__section">
-        <p class="docs-main__eyebrow">CHAPTER ${String(index + 1).padStart(2, '0')} / 06</p>
-        <h1 class="docs-main__heading">${escapeHtml(chapter.title)}</h1>
-        <div class="docs-main__body">${renderChapterContents(chapter.markdown)}${renderChapterMarkdown(chapter.markdown)}</div>
-        ${sourceBlocks ? `<section class="docs-chapter-sources" aria-label="Ecky sources"><h2>Complete examples</h2>${sourceBlocks}</section>` : ''}
-      </section>
-      ${renderPager(previous, next, options)}
-    </main>`);
+
+  const mainHtml = `
+    <section class="docs-main__section">
+      <p class="docs-main__eyebrow">CHAPTER ${String(index + 1).padStart(2, '0')} / ${totalStr}</p>
+      <h1 class="docs-main__heading">${escapeHtml(chapter.title)}</h1>
+      <div class="docs-main__body">${renderChapterContents(chapter.markdown)}${renderChapterMarkdown(chapter.markdown)}</div>
+      ${sourceBlocks ? `<section class="docs-chapter-sources" aria-label="Ecky sources"><h2>Complete examples</h2>${sourceBlocks}</section>` : ''}
+    </section>
+    ${renderPager(previous, next, options)}
+  `;
+
+  return renderDocsDocumentShell({
+    pageTitle: `${chapter.title} · Parametric Craft`,
+    metaDescription: 'Learn parametric CAD in Ecky with studio renders, technical diagrams, and downloadable .ecky models.',
+    basePath: options.basePath,
+    epubPath: options.epubPath,
+    activeNav: 'chapters',
+    headerTitle: 'Parametric Craft',
+    headerTitleHref: `${base}/chapters/`,
+    tocHeading: 'Parametric Craft',
+    tocAriaLabel: 'Book chapters',
+    tocItems: buildChapterToc(chapters, options, chapter.id),
+    mainHtml,
+    footerLabel: 'Ecky CAD · Parametric Craft',
+    footerLinkHref: `${base}/`,
+    footerLinkText: 'Language Reference',
+    includeAnalytics: true,
+  });
 }
 
-function documentHtml(title: string, options: ChaptersSiteOptions, main: string): string {
-  const base = normalizeBasePath(options.basePath);
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>${title}</title>
-    <meta name="description" content="Learn Ecky CAD with explained examples and downloadable model source." />
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-    <script defer src="/analytics-bootstrap.js"></script>
-    <style>${renderChapterStylesheet()}</style>
-  </head>
-  <body>
-    <header class="docs-header"><div class="docs-header__inner">
-      <a class="docs-header__home" href="/">← Ecky CAD</a><span class="docs-header__sep">/</span>
-      <a class="docs-header__title" href="${base}/chapters/">Chapters</a>
-      <nav class="docs-header__actions" aria-label="Documentation">
-        <a class="docs-action" href="${base}/chapters/">Chapters</a>
-        <a class="docs-action" href="${base}/">Reference</a>
-        <a class="docs-action docs-action--primary" href="${escapeHtml(options.epubPath)}">EPUB</a>
-      </nav>
-    </div></header>
-    <div class="docs-shell"><div class="docs-layout docs-layout--chapters">${main}</div></div>
-    <footer class="docs-footer"><span>Ecky CAD</span><a href="${base}/">Function reference</a></footer>
-  </body>
-</html>`;
+export function buildChapterSearchEntries(
+  chapters: StaticChapter[],
+  options: ChaptersSiteOptions,
+): DocsSearchEntry[] {
+  const entries: DocsSearchEntry[] = [];
+  for (const chapter of chapters) {
+    const route = chapterRoute(chapter, options);
+    const body = chapter.markdown
+      .replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '')
+      .replace(/^#\s+.+\n+/, '');
+    const firstPara = body
+      .replace(/```[\s\S]*?```/g, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith('#') && !line.startsWith('!'));
+
+    entries.push({
+      title: chapter.title,
+      section: 'Book',
+      kind: 'chapter',
+      url: route,
+      excerpt: (firstPara ?? '').replace(/[`*_]/g, '').slice(0, 120),
+    });
+
+    for (const match of body.matchAll(/^##\s+(.+?)(?:\s*\{#([a-z0-9-]+)\})?$/gm)) {
+      const title = (match[1] ?? '').trim();
+      const id = match[2] || docsHeadingSlug(title);
+      entries.push({
+        title: title.replaceAll('`', ''),
+        section: chapter.title,
+        kind: 'chapter',
+        url: `${route}#${id}`,
+        excerpt: `Section in ${chapter.title}`,
+      });
+    }
+  }
+  return entries;
+}
+
+function buildChapterToc(
+  chapters: StaticChapter[],
+  options: ChaptersSiteOptions,
+  activeId: string | null,
+): DocsNavItem[] {
+  const base = normalizeDocsBasePath(options.basePath);
+  return [
+    {
+      href: `${base}/chapters/`,
+      label: 'Introduction',
+      current: activeId === null,
+    },
+    ...chapters.map((chapter) => ({
+      href: chapterRoute(chapter, options),
+      label: chapter.title,
+      current: chapter.id === activeId,
+      slug: chapter.sectionSlug,
+    })),
+  ];
+}
+
+function stripChapterPrefix(title: string): string {
+  return title.replace(/^Chapter\s+\d+:\s*/i, '');
 }
 
 function renderChapterMarkdown(markdown: string): string {
@@ -121,7 +207,9 @@ function renderChapterMarkdown(markdown: string): string {
 function renderChapterContents(markdown: string): string {
   const headings = [...markdown.matchAll(/^## (.+?)(?: \{#([a-z0-9-]+)\})?$/gm)];
   if (!headings.length) return '';
-  return `<nav class="chapter-contents" aria-label="On this page"><span>On this page</span>${headings.map(([, title, id]) => `<a href="#${id || docsHeadingSlug(title)}">${escapeHtml(title)}</a>`).join('')}</nav>`;
+  return `<nav class="chapter-contents" aria-label="On this page"><span>On this page</span>${headings
+    .map(([, title, id]) => `<a href="#${id || docsHeadingSlug(title)}">${escapeHtml(title.replaceAll('`', ''))}</a>`)
+    .join('')}</nav>`;
 }
 
 function uniqueSources(checkpoints: StaticChapterCheckpoint[]): StaticChapterCheckpoint[] {
@@ -147,38 +235,20 @@ function renderSource(checkpoint: StaticChapterCheckpoint): string {
   </article>`;
 }
 
-function renderPager(previous: StaticChapter | null, next: StaticChapter | null, options: ChaptersSiteOptions): string {
-  const previousLink = previous ? `<a class="docs-pager__link docs-pager__link--previous" href="${chapterRoute(previous, options)}"><span>Previous</span><strong>← ${escapeHtml(previous.title)}</strong></a>` : '<span></span>';
-  const nextLink = next ? `<a class="docs-pager__link docs-pager__link--next" href="${chapterRoute(next, options)}"><span>Next</span><strong>${escapeHtml(next.title)} →</strong></a>` : '<span></span>';
+function renderPager(
+  previous: StaticChapter | null,
+  next: StaticChapter | null,
+  options: ChaptersSiteOptions,
+): string {
+  const previousLink = previous
+    ? `<a class="docs-pager__link docs-pager__link--previous" href="${chapterRoute(previous, options)}"><span>Previous</span><strong>← ${escapeHtml(previous.title)}</strong></a>`
+    : '<span></span>';
+  const nextLink = next
+    ? `<a class="docs-pager__link docs-pager__link--next" href="${chapterRoute(next, options)}"><span>Next</span><strong>${escapeHtml(next.title)} →</strong></a>`
+    : '<span></span>';
   return `<nav class="docs-pager" aria-label="Chapter navigation">${previousLink}${nextLink}</nav>`;
 }
 
 function chapterRoute(chapter: StaticChapter, options: ChaptersSiteOptions): string {
-  return `${normalizeBasePath(options.basePath)}/chapters/${chapter.sectionSlug}/`;
-}
-
-function normalizeBasePath(basePath: string): string {
-  return `/${basePath.replace(/^\/+|\/+$/g, '')}`;
-}
-
-function renderChapterStylesheet(): string {
-  return `
-  :root { --bg:#1a1a2e; --bg-100:#16213e; --bg-200:#111524; --bg-300:#2a2a4a; --text:#e0e0e0; --text-dim:#8a8aa8; --primary:#c8924f; --secondary:#e1b766; --border:#2a2a4a; --border-bright:#3a3a5a; --header-h:58px; --font-mono:'Fira Code','SF Mono',ui-monospace,monospace; --font-display:'Space Grotesk','Fira Code',sans-serif; }
-  * { box-sizing:border-box; border-radius:0; margin:0; } html { scroll-behavior:smooth; scroll-padding-top:84px; } body { min-height:100vh; overflow-x:hidden; background:var(--bg); color:var(--text); font:18px/1.75 system-ui,-apple-system,sans-serif; background-image:linear-gradient(rgba(74,140,92,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(74,140,92,.025) 1px,transparent 1px); background-size:24px 24px; } a { color:var(--primary); text-decoration:none; } a:hover { text-decoration:underline; } code { padding:.08em .32em; background:rgba(200,166,32,.1); color:var(--secondary); font-family:var(--font-mono); }
-  .docs-header { position:sticky; top:0; z-index:50; height:var(--header-h); overflow:hidden; border-bottom:1px solid var(--border); background:rgba(26,26,46,.96); } .docs-header__inner { width:min(1180px,100%); height:100%; margin:0 auto; padding:0 1.25rem; display:flex; align-items:center; gap:.6rem; overflow:hidden; font-size:.8rem; } .docs-header__home { color:var(--text-dim); white-space:nowrap; } .docs-header__sep { color:var(--bg-300); } .docs-header__title { overflow:hidden; color:var(--text); font-family:var(--font-display); font-weight:600; text-overflow:ellipsis; white-space:nowrap; } .docs-header__actions { margin-left:auto; display:flex; gap:.5rem; } .docs-action { padding:.3rem .6rem; border:1px solid var(--border-bright); color:var(--text); font-size:.68rem; letter-spacing:.04em; text-transform:uppercase; white-space:nowrap; } .docs-action--primary { border-color:var(--primary); color:var(--primary); }
-  .docs-shell,.docs-layout { overflow:hidden; } .docs-layout { width:min(900px,100%); min-height:calc(100vh - var(--header-h)); margin:0 auto; padding:0 1.25rem 4rem; } .docs-main { min-width:0; max-width:760px; overflow:hidden; padding:3rem 0 1rem; } .docs-main--chapters { max-width:720px; margin-inline:auto; } .docs-main__section { overflow:hidden; } .docs-main__eyebrow { margin-bottom:.5rem; color:var(--secondary); font-size:.66rem; letter-spacing:.12em; } .docs-main__heading { margin-bottom:1.7rem; padding-bottom:.8rem; border-bottom:1px solid var(--border-bright); font:700 clamp(1.75rem,5vw,2.45rem)/1.1 var(--font-display); letter-spacing:-.03em; } .docs-main__body p { margin-bottom:1rem; } .docs-main__body ul { margin:0 0 1.2rem; padding-left:1.4rem; } .docs-main__body li { margin-bottom:.4rem; } .docs-main__body h3,.docs-main__body h4 { scroll-margin-top:82px; } .docs-main__body h3 { margin:2rem 0 .8rem; color:var(--primary); font:600 1.08rem var(--font-display); } .docs-main__body h4 { margin:1.5rem 0 .65rem; color:var(--secondary); font:600 .95rem var(--font-display); } .docs-main__body pre,.docs-chapter-source pre { max-width:100%; overflow-x:auto; margin:1rem 0 1.4rem; padding:1rem 1.1rem; border:1px solid var(--border); background:var(--bg-200); color:#c8d8c8; font-size:.83rem; line-height:1.55; } .docs-main__body pre code,.docs-chapter-source pre code { padding:0; background:none; color:inherit; } .docs-main__body table { width:100%; margin:1rem 0 1.4rem; border-collapse:collapse; font-size:.82rem; } .docs-main__body th,.docs-main__body td { padding:.52rem .68rem; border:1px solid var(--border); text-align:left; vertical-align:top; } .docs-main__body th { background:rgba(200,166,32,.08); color:var(--secondary); } .docs-main__body figure,.docs-chapter-source figure { margin:1.2rem 0 1.6rem; overflow:hidden; } .docs-main__body figure img,.docs-chapter-source figure img { display:block; width:100%; height:auto; border:1px solid var(--border); }
-  .docs-chapter-sources { margin-top:3rem; overflow:hidden; border-top:1px solid var(--border); padding-top:1.4rem; } .docs-chapter-sources > h2 { margin-bottom:.7rem; color:var(--primary); font:600 1.2rem var(--font-display); } .docs-chapter-sources > p { margin-bottom:1.5rem; color:var(--text-dim); } .docs-chapter-source { margin-bottom:2.25rem; overflow:hidden; } .docs-chapter-source h3 { color:var(--secondary); font:500 .78rem var(--font-mono); overflow-wrap:anywhere; } .docs-chapter-source h3 code { overflow-wrap:anywhere; }
-  .docs-pager { margin-top:3rem; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.8rem; overflow:hidden; border-top:1px solid var(--border); padding-top:1rem; } .docs-pager--chapters { grid-template-columns:repeat(2,minmax(0,1fr)); } .docs-pager__link { min-width:0; padding:.8rem; overflow:hidden; border:1px solid var(--border); background:var(--bg-100); } .docs-pager__link:hover { border-color:var(--primary); text-decoration:none; } .docs-pager__link span { display:block; color:var(--text-dim); font-size:.65rem; text-transform:uppercase; } .docs-pager__link strong { display:block; overflow:hidden; color:var(--text); font-size:.78rem; text-overflow:ellipsis; white-space:normal; } .docs-pager__link--next { text-align:right; } .docs-footer { max-width:900px; margin:0 auto; padding:1.4rem 1.25rem; display:flex; justify-content:space-between; overflow:hidden; border-top:1px solid var(--border); color:var(--text-dim); font-size:.72rem; }
-  .chapter-contents { display:grid; gap:.4rem; margin:0 0 2.5rem; padding:1.2rem 0; border-bottom:1px solid var(--border); font-size:.9rem; overflow:hidden; }
-  .chapter-contents span { color:var(--text-dim); font: .7rem var(--font-mono); text-transform:uppercase; letter-spacing:.08em; }
-  .docs-main__body h3 { font-size:1.35rem; margin-top:2.8rem; color:var(--text); }
-  .docs-main__body p code { font-size:.82em; overflow-wrap:anywhere; }
-  .docs-main__body a { text-decoration:underline; text-underline-offset:3px; }
-  .docs-pager__link strong { font:500 1rem/1.5 var(--font-display); }
-  @media (max-width:860px) { .docs-header__inner { padding:0 .7rem; gap:.45rem; } .docs-header__home,.docs-header__sep { display:none; } .docs-header__title { font-size:.78rem; } .docs-action { padding:.28rem .42rem; font-size:.62rem; } .docs-layout,.docs-main,.docs-main__section { overflow:visible; } .docs-layout { min-height:0; padding:0 1rem 3rem; } .docs-main { max-width:none; padding-top:1.8rem; } .docs-pager,.docs-pager--chapters { grid-template-columns:1fr; } }
-  `;
-}
-
-function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  return `${normalizeDocsBasePath(options.basePath)}/chapters/${chapter.sectionSlug}/`;
 }

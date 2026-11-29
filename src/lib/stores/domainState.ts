@@ -47,6 +47,14 @@ export const config = writable<AppConfig>({
   defaultGeometryBackend: 'mesh',
   maxGenerationAttempts: 3,
   maxVerifyAttempts: 2,
+  experimentalModules: {
+    fem: false,
+    sketch: false,
+    capture: false,
+    freecad: false,
+  },
+  customBackends: [],
+  selectedCustomBackendId: null,
 });
 // The app must not infer first-run state from the in-memory defaults while the
 // canonical config is still loading (notably during a Vite/HMR remount).

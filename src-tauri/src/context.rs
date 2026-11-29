@@ -1130,6 +1130,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

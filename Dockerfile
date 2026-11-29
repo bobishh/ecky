@@ -37,17 +37,16 @@ FROM node:22-alpine AS docs-builder
 WORKDIR /repo
 RUN apk add --no-cache zip
 
-# Install tsx (the only runtime dep the book builder needs).
-RUN npm init -y && npm install tsx
+# Install tsx and marked (the only runtime deps the book/docs builders need).
+RUN npm init -y && npm install tsx marked
 
 # Copy the book builders + projection pipeline + pure-TS dependencies.
-COPY scripts/build_ecky_ir_book.ts scripts/build_ecky_ir_docs_site.ts scripts/ecky_ir_content.ts scripts/ecky_ir_source.ts scripts/worm_farm_sources.ts ./scripts/
+COPY scripts/build_ecky_ir_book.ts scripts/build_ecky_ir_docs_site.ts scripts/ecky_ir_content.ts ./scripts/
 COPY src/lib/docs/ ./src/lib/docs/
+COPY src/lib/eckyLexer.ts ./src/lib/eckyLexer.ts
 
-# Copy the canonical corpus, six static chapter sources, exact Ecky
-# checkpoints, and committed rendered images. Chapter pages read source
-# files directly; copying only the manifest would make the production build
-# depend on files absent from the image.
+# Copy the canonical reference corpus, book chapters, exact .ecky examples,
+# and committed studio renders + SVG technical diagrams.
 COPY docs/books/ecky-ir/ ./docs/books/ecky-ir/
 COPY sites/landing/src/models/ ./sites/landing/src/models/
 COPY docs/books/ecky-ir/assets/ ./target/book/public/docs/assets/

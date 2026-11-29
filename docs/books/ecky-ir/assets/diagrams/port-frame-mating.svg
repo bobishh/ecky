@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="Component port frames and place-component normal opposed mating">
+  <defs>
+    <marker id="m-x" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97a54"/>
+    </marker>
+    <marker id="m-z" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#72b596"/>
+    </marker>
+    <marker id="m-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e1b766"/>
+    </marker>
+  </defs>
+  <rect width="880" height="340" fill="#101424" stroke="#2c3352" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#e2e6f0">
+    <text x="28" y="34" font-size="12" fill="#e1b766" letter-spacing="1.4">COMPONENT PORTS / MATING WITHOUT EULER ANGLES</text>
+
+    <!-- Left panel: Unmated parts with port frames -->
+    <text x="28" y="64" font-size="11.5" fill="#9ea8c4">1. Declare outward-facing port frames on each part</text>
+
+    <!-- Host bin -->
+    <rect x="44" y="114" width="150" height="128" fill="rgba(200,146,79,0.22)" stroke="#c8924f" stroke-width="2"/>
+    <text x="72" y="182" font-size="13" fill="#e1b766">bin-base</text>
+    <!-- Host port at right wall -->
+    <circle cx="194" cy="178" r="5" fill="#e1b766"/>
+    <line x1="194" y1="178" x2="254" y2="178" stroke="#72b596" stroke-width="2.4" marker-end="url(#m-z)"/>
+    <text x="208" y="168" font-size="11" fill="#72b596">+z (normal)</text>
+    <line x1="194" y1="178" x2="194" y2="128" stroke="#d97a54" stroke-width="2" marker-end="url(#m-x)"/>
+    <text x="200" y="132" font-size="11" fill="#d97a54">+x</text>
+    <text x="58" y="264" font-size="11" fill="#9ea8c4">port :east-rail</text>
+    <text x="58" y="280" font-size="11" fill="#7aa4d6">:type "rail.v1"</text>
+
+    <!-- Clip component -->
+    <rect x="330" y="142" width="84" height="72" fill="rgba(122,164,214,0.22)" stroke="#7aa4d6" stroke-width="2"/>
+    <text x="348" y="182" font-size="12" fill="#9fc1ea">clip</text>
+    <!-- Clip port at left face -->
+    <circle cx="330" cy="178" r="5" fill="#e1b766"/>
+    <line x1="330" y1="178" x2="274" y2="178" stroke="#72b596" stroke-width="2.4" marker-end="url(#m-z)"/>
+    <text x="278" y="198" font-size="11" fill="#72b596">+z</text>
+    <line x1="330" y1="178" x2="330" y2="132" stroke="#d97a54" stroke-width="2" marker-end="url(#m-x)"/>
+    <text x="338" y="132" font-size="11" fill="#d97a54">+x</text>
+    <text x="322" y="264" font-size="11" fill="#9ea8c4">port :mount</text>
+    <text x="322" y="280" font-size="11" fill="#7aa4d6">:type "rail.v1"</text>
+
+    <!-- Transition arrow -->
+    <line x1="436" y1="178" x2="496" y2="178" stroke="#e1b766" stroke-width="2" marker-end="url(#m-gold)"/>
+    <text x="434" y="160" font-size="10.5" fill="#e1b766">place-</text>
+    <text x="430" y="172" font-size="10.5" fill="#e1b766">component</text>
+
+    <!-- Right panel: Mated result -->
+    <text x="524" y="64" font-size="11.5" fill="#9ea8c4">2. :normal opposed locks faces head-to-head</text>
+    <rect x="536" y="114" width="150" height="128" fill="rgba(200,146,79,0.22)" stroke="#c8924f" stroke-width="2"/>
+    <rect x="686" y="142" width="84" height="72" fill="rgba(122,164,214,0.22)" stroke="#7aa4d6" stroke-width="2"/>
+    <line x1="686" y1="102" x2="686" y2="254" stroke="#e1b766" stroke-width="1.6" stroke-dasharray="4,3"/>
+    <circle cx="686" cy="178" r="5.5" fill="#e1b766"/>
+    <text x="564" y="182" font-size="13" fill="#e1b766">bin-base</text>
+    <text x="706" y="182" font-size="12" fill="#9fc1ea">clip</text>
+
+    <rect x="524" y="262" width="328" height="58" fill="#171d34" stroke="#364166" stroke-width="1.2"/>
+    <text x="538" y="282" font-size="11" fill="#8fd1b2">y-axis is derived as z × x (right-handed).</text>
+    <text x="538" y="300" font-size="11" fill="#9ea8c4">Compiler rejects incompatible port :type</text>
+    <text x="538" y="312" font-size="11" fill="#9ea8c4">and non-orthogonal :x-axis / :z-axis.</text>
+  </g>
+</svg>

@@ -1,0 +1,64 @@
+; Chapter 1 — Weighted Desk Cable Comb
+; Solids, axes, alignment, boolean overlap, and repeated cutters.
+
+(model
+  (meta :title "Weighted Desk Cable Comb")
+  (params
+    (number slot_count 5 :label "Cable slots" :min 3 :max 8 :step 1)
+    (number cable_diameter 5.5mm :label "Cable diameter" :min 3.5 :max 8.5 :step 0.5)
+    (number slot_pitch 15mm :label "Slot pitch" :min 11 :max 22 :step 1)
+    (number body_height 18mm :label "Body height" :min 12 :max 26 :step 1))
+
+  (part cable_comb
+    (let* ((end_margin 10mm)
+           (body_width (+ (* (- slot_count 1) slot_pitch) (* end_margin 2)))
+           (body_depth 34mm)
+           (base_height 5mm)
+           (mouth_gap (* cable_diameter 0.78))
+           (channel_r (/ (+ cable_diameter 0.6mm) 2))
+           (channel_y 3mm)
+           (base_plinth
+             (extrude (rounded-rect body_width body_depth 4mm) base_height))
+           (upper_block
+             (translate 0 1mm (- base_height 1mm)
+               (extrude (rounded-rect (- body_width 4mm) (- body_depth 4mm) 3mm)
+                 (+ (- body_height base_height) 1mm))))
+           (rear_lip
+             (translate 0 (- (/ body_depth 2) 4mm) (- body_height 1mm)
+               (extrude (rounded-rect (- body_width 8mm) 5mm 2mm) 4mm)))
+           (body
+             (chamfer 1.2mm :edges "bottom"
+               (union base_plinth upper_block rear_lip)))
+           (cable_channels
+             (repeat-union i slot_count
+               (let* ((x (* (- i (/ (- slot_count 1) 2)) slot_pitch))
+                      (entry_slot
+                        (translate x (- channel_y 12mm) base_height
+                          (box mouth_gap 24mm (+ body_height 6mm))))
+                      (cable_bore
+                        (translate x channel_y base_height
+                          (cylinder channel_r (+ body_height 6mm))))
+                      (lead_in
+                        (translate x (- (- (/ body_depth 2)) 1mm) base_height
+                          (rotate 0 0 45deg
+                            (box (* mouth_gap 1.35) (* mouth_gap 1.35) (+ body_height 6mm))))))
+                 (union entry_slot cable_bore lead_in)))))
+      (difference body cable_channels)))
+
+  (verify
+    (tag single-connected-body)
+    (intent "Plinth, upper block, and rear lip must fuse into one solid")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 1)))
+
+  (verify
+    (tag watertight-mesh)
+    (intent "Exported STL must have zero non-manifold edges")
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0)))
+
+  (verify
+    (tag grounded-base)
+    (intent "Flat bottom must sit cleanly on the print bed")
+    (metric contact (stl bed-contact-area-ratio cable_comb))
+    (expect contact (>= 0.25))))

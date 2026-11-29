@@ -1,0 +1,117 @@
+; Chapter 4 — Modular Grid Caddy with Typed Port Mating
+; Closed components, typed ports, right-handed frames, and place-component.
+
+(define-component storage-bin
+  ((number width 76mm) (number depth 64mm) (number height 54mm) (number wall 2.8mm))
+  (ports
+    (port east-rail
+      :type "caddy-rail.v1"
+      :frame (frame
+        :origin (list (/ width 2) 0 (/ height 2))
+        :x-axis '(0 1 0)
+        :z-axis '(1 0 0)))
+    (port west-rail
+      :type "caddy-rail.v1"
+      :frame (frame
+        :origin (list (- (/ width 2)) 0 (/ height 2))
+        :x-axis '(0 -1 0)
+        :z-axis '(-1 0 0))))
+  (let* ((outer (rounded-rect width depth 7mm))
+         (inner (offset (- wall) outer))
+         (shell_body
+           (difference
+             (chamfer 1mm :edges "bottom" (extrude outer height))
+             (translate 0 0 wall (extrude inner (+ (- height wall) 2mm)))))
+         (rail_socket
+           (box 2.4mm 26mm 16mm :align '(center center center)))
+         (east_boss (translate (- (/ width 2) 0.8mm) 0 (/ height 2) rail_socket))
+         (west_boss (translate (+ (- (/ width 2)) 0.8mm) 0 (/ height 2) rail_socket)))
+    (union shell_body east_boss west_boss)))
+
+(define-component side-tray
+  ((number width 48mm) (number depth 54mm) (number height 24mm) (number wall 2.6mm))
+  (ports
+    (port mount
+      :type "caddy-rail.v1"
+      :frame (frame
+        :origin '(0 0 0)
+        :x-axis '(0 1 0)
+        :z-axis '(-1 0 0))))
+  (let* ((outer (rounded-rect width depth 6mm))
+         (inner (offset (- wall) outer))
+         (body
+           (translate (/ width 2) 0 (- (/ height 2))
+             (difference
+               (extrude outer height)
+               (translate 0 0 wall (extrude inner (+ (- height wall) 2mm))))))
+         (hanger_tab
+           (box 4mm 22mm 12mm :align '(min center center))))
+    (union body hanger_tab)))
+
+(define-component tool-hook
+  ((number reach 22mm) (number width 16mm) (number thickness 4mm))
+  (ports
+    (port mount
+      :type "caddy-rail.v1"
+      :frame (frame
+        :origin '(0 0 0)
+        :x-axis '(0 1 0)
+        :z-axis '(-1 0 0))))
+  (let* ((plate (box thickness width 20mm :align '(min center center)))
+         (arm (translate (- thickness 0.6mm) 0 -6mm
+           (box reach width thickness :align '(min center min))))
+         (upturn (translate (+ thickness reach -4.6mm) 0 -6mm
+           (box thickness width 14mm :align '(min center min)))))
+    (union plate arm upturn)))
+
+(model
+  (meta :title "Modular Desk Caddy")
+  (params
+    (number tray_width 48mm :label "Side tray width" :min 34 :max 72 :step 2)
+    (number hook_reach 22mm :label "Tool hook reach" :min 14 :max 36 :step 2)
+    (number hook_width 16mm :label "Tool hook width" :min 10 :max 26 :step 2))
+
+  (part main_bin
+    (ports
+      (port east-rail
+        :type "caddy-rail.v1"
+        :frame (frame
+          :origin '(38 0 27)
+          :x-axis '(0 1 0)
+          :z-axis '(1 0 0)))
+      (port west-rail
+        :type "caddy-rail.v1"
+        :frame (frame
+          :origin '(-38 0 27)
+          :x-axis '(0 -1 0)
+          :z-axis '(-1 0 0))))
+    (storage-bin :width 76mm :height 54mm))
+
+  (part east_tray
+    (place-component (side-tray :width tray_width)
+      :from mount
+      :to (port-ref main_bin east-rail)
+      :normal opposed
+      :offset '(0 0 0.35)))
+
+  (part west_hook
+    (place-component (tool-hook :reach hook_reach :width hook_width)
+      :from mount
+      :to (port-ref main_bin west-rail)
+      :normal opposed
+      :offset '(0 0 0.35)))
+
+  (view exploded_assembly
+    (offset-part east_tray 18mm 0 0)
+    (offset-part west_hook -18mm 0 0))
+
+  (verify
+    (tag three-mated-modules)
+    (intent "Main bin, side tray, and cable hook stay three distinct modules")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 3)))
+
+  (verify
+    (tag watertight-modules)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

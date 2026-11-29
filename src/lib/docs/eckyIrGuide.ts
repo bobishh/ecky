@@ -1,3 +1,6 @@
+import { Marked, type Tokens } from 'marked';
+import { highlightEckyHtml, isEckyLanguage } from './eckyHighlight';
+
 export type DocsSectionStatus = 'ready' | 'pending';
 
 export type DocsSection = {
@@ -45,7 +48,7 @@ export function parseDocsDocument(markdown: string, options: DocsRenderOptions =
   const normalized = stripAgentReferenceProjection(markdown).replace(/\r\n/g, '\n').trim();
   const sections = splitSections(normalized, options);
   const titleMatch = normalized.match(/^#\s+(.+)$/m);
-  const title = titleMatch?.[1]?.trim() || 'Ecky IR Field Guide';
+  const title = titleMatch?.[1]?.trim() || 'Parametric Craft: Ecky CAD';
   const summaryMarkdown = extractSummary(normalized);
 
   return {
@@ -70,16 +73,27 @@ export function resolveSection(
 
 /** Resolve against the whole document before mounting a section. */
 export function resolveDocsAnchor(
-  sections: DocsSection[], hash: string, activeSlug?: string | null,
+  sections: DocsSection[],
+  hash: string,
+  activeSlug?: string | null,
 ): { section: DocsSection; id: string } | null {
   if (!hash.startsWith('#')) return null;
   let id: string;
-  try { id = decodeURIComponent(hash.slice(1)); } catch { return null; }
+  try {
+    id = decodeURIComponent(hash.slice(1));
+  } catch {
+    return null;
+  }
   if (!id) return null;
-  const candidates = [...sections.filter(section => section.slug === activeSlug),
-    ...sections.filter(section => section.slug !== activeSlug)];
+  const candidates = [
+    ...sections.filter((section) => section.slug === activeSlug),
+    ...sections.filter((section) => section.slug !== activeSlug),
+  ];
   for (const section of candidates) {
-    if (section.slug === id || [...section.bodyHtml.matchAll(/\bid="([^"]+)"/g)].some(match => match[1] === id)) {
+    if (
+      section.slug === id
+      || [...section.bodyHtml.matchAll(/\bid="([^"]+)"/g)].some((match) => match[1] === id)
+    ) {
       return { section, id };
     }
   }
@@ -87,115 +101,78 @@ export function resolveDocsAnchor(
 }
 
 export function renderMarkdownFragment(markdown: string, options: DocsRenderOptions = {}): string {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  const chunks: string[] = [];
-  const paragraph: string[] = [];
+  const cleaned = markdown
+    .replace(/\r\n/g, '\n')
+    .replace(/^\s*<!--[\s\S]*?-->\s*$/gm, '');
 
-  function flushParagraph() {
-    if (!paragraph.length) return;
-    chunks.push(`<p>${renderInline(paragraph.join(' ').trim())}</p>`);
-    paragraph.length = 0;
-  }
+  const instance = new Marked({
+    gfm: true,
+    breaks: false,
+  });
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? '';
-    const trimmed = line.trim();
+  instance.use({
+    renderer: {
+      heading(token: Tokens.Heading) {
+        const rawText = token.text.trim();
+        const anchored = parseAnchoredHeading(rawText);
+        const inner = anchored.hasExplicitId
+          ? this.parser.parseInline(instance.lexer(anchored.title)[0]?.type === 'paragraph'
+            ? (instance.lexer(anchored.title)[0] as Tokens.Paragraph).tokens
+            : token.tokens)
+          : this.parser.parseInline(token.tokens);
+        return `<h${token.depth} id="${escapeHtml(anchored.id)}">${inner}</h${token.depth}>\n`;
+      },
 
-    if (!trimmed) {
-      flushParagraph();
-      continue;
-    }
+      code(token: Tokens.Code) {
+        const lang = (token.lang ?? '').trim();
+        const code = token.text.replace(/\s+$/, '');
+        const className = lang ? ` class="language-${escapeHtml(lang)}"` : '';
+        const highlighted = isEckyLanguage(lang) ? highlightEckyHtml(code) : escapeHtml(code);
+        return `<pre data-lang="${escapeHtml(lang || 'text')}"><code${className}>${highlighted}</code></pre>\n`;
+      },
 
-    if (trimmed.startsWith('<!--') && trimmed.endsWith('-->')) {
-      flushParagraph();
-      continue;
-    }
+      paragraph(token: Tokens.Paragraph) {
+        // Standalone image paragraph becomes a semantic <figure> with caption.
+        if (token.tokens.length === 1 && token.tokens[0]?.type === 'image') {
+          const img = token.tokens[0] as Tokens.Image;
+          const src = resolveAssetSrc(img.href.trim(), options);
+          const alt = img.text.trim();
+          return `<figure><img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" /><figcaption>${escapeHtml(alt)}</figcaption></figure>\n`;
+        }
+        return `<p>${this.parser.parseInline(token.tokens)}</p>\n`;
+      },
 
-    if (trimmed.startsWith('```')) {
-      flushParagraph();
-      const language = trimmed.slice(3).trim();
-      const codeLines: string[] = [];
-      index += 1;
-      while (index < lines.length && !(lines[index] ?? '').trim().startsWith('```')) {
-        codeLines.push(lines[index] ?? '');
-        index += 1;
-      }
-      const className = language ? ` class="language-${escapeHtml(language)}"` : '';
-      chunks.push(
-        `<pre><code${className}>${escapeHtml(codeLines.join('\n').trimEnd())}</code></pre>`,
-      );
-      continue;
-    }
+      image(token: Tokens.Image) {
+        const src = resolveAssetSrc(token.href.trim(), options);
+        const alt = token.text.trim();
+        return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" />`;
+      },
 
-    const nextTrimmed = (lines[index + 1] ?? '').trim();
-    if (isTableRow(trimmed) && isTableDivider(nextTrimmed)) {
-      flushParagraph();
-      const headers = parseTableCells(trimmed);
-      const rows: string[][] = [];
-      let tableIndex = index + 2;
-      while (tableIndex < lines.length) {
-        const candidate = (lines[tableIndex] ?? '').trim();
-        if (!isTableRow(candidate)) break;
-        rows.push(parseTableCells(candidate));
-        tableIndex += 1;
-      }
-      chunks.push(
-        `<table><thead><tr>${headers.map((cell) => `<th>${renderInline(cell)}</th>`).join('')}</tr></thead>`
-          + `<tbody>${rows
-            .map((row) => `<tr>${row.map((cell) => `<td>${renderInline(cell)}</td>`).join('')}</tr>`)
-            .join('')}</tbody></table>`,
-      );
-      index = tableIndex - 1;
-      continue;
-    }
+      link(token: Tokens.Link) {
+        const href = token.href.trim();
+        const label = this.parser.parseInline(token.tokens);
+        if (!isSafeHref(href)) return label;
+        const filename = docsDownloadFilename(href);
+        const downloadAttr = filename ? ` download="${escapeHtml(filename)}"` : '';
+        return `<a href="${escapeHtml(href)}"${downloadAttr}>${label}</a>`;
+      },
 
-    const image = parseImageBlock(trimmed);
-    if (image) {
-      flushParagraph();
-      const src = resolveAssetSrc(image.src, options);
-      chunks.push(
-        `<figure><img src="${escapeHtml(src)}" alt="${escapeHtml(image.alt)}" /><figcaption>${renderInline(image.alt)}</figcaption></figure>`,
-      );
-      continue;
-    }
+      blockquote(token: Tokens.Blockquote) {
+        const body = this.parser.parse(token.tokens);
+        return `<blockquote class="docs-callout">${body}</blockquote>\n`;
+      },
 
-    if (trimmed.startsWith('### ')) {
-      flushParagraph();
-      const heading = parseAnchoredHeading(trimmed.slice(4).trim());
-      chunks.push(`<h3 id="${heading.id}">${renderInline(heading.title)}</h3>`);
-      continue;
-    }
+      hr() {
+        return '<hr />\n';
+      },
 
-    if (trimmed.startsWith('#### ')) {
-      flushParagraph();
-      const heading = parseAnchoredHeading(trimmed.slice(5).trim());
-      chunks.push(`<h4 id="${heading.id}">${renderInline(heading.title)}</h4>`);
-      continue;
-    }
+      br() {
+        return '<br />';
+      },
+    },
+  });
 
-    if (trimmed.startsWith('- ') || /^\d+\. /.test(trimmed)) {
-      const ordered = /^\d+\. /.test(trimmed);
-      const marker = ordered ? /^\d+\. / : /^- /;
-      flushParagraph();
-      const items: string[] = [];
-      let listIndex = index;
-      while (listIndex < lines.length) {
-        const candidate = (lines[listIndex] ?? '').trim();
-        if (!marker.test(candidate)) break;
-        items.push(`<li>${renderInline(candidate.replace(marker, '').trim())}</li>`);
-        listIndex += 1;
-      }
-      const tag = ordered ? 'ol' : 'ul';
-      chunks.push(`<${tag}>${items.join('')}</${tag}>`);
-      index = listIndex - 1;
-      continue;
-    }
-
-    paragraph.push(trimmed);
-  }
-
-  flushParagraph();
-  return chunks.join('');
+  return (instance.parse(cleaned) as string).trim();
 }
 
 function splitSections(markdown: string, options: DocsRenderOptions): DocsSection[] {
@@ -260,52 +237,24 @@ function extractFirstSnippet(markdown: string): string | null {
   return matched?.[1]?.trim() || null;
 }
 
-function renderInline(text: string): string {
-  let output = escapeHtml(text);
-  output = output.replace(
-    /\[([^\]]+)\]\(((?:https?:\/\/|\/(?!\/)|#)[^\s)]+)\)/g,
-    (_match, label: string, href: string) => {
-      const filename = docsDownloadFilename(href);
-      return `<a href="${href}"${filename ? ` download="${filename}"` : ''}>${label}</a>`;
-    },
-  );
-  output = output.replace(/`([^`]+)`/g, (_match, code) => `<code>${code}</code>`);
-  output = output.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  return output;
-}
-
-function parseAnchoredHeading(value: string): { title: string; id: string } {
-  const match = value.match(/^(.*?) \{#([a-z0-9-]+)\}$/);
-  return match ? { title: match[1], id: match[2] } : { title: value, id: docsHeadingSlug(value) };
+function parseAnchoredHeading(value: string): { title: string; id: string; hasExplicitId: boolean } {
+  const match = value.match(/^(.*?)\s*\{#([a-z0-9-]+)\}$/);
+  if (match) {
+    return { title: match[1].trim(), id: match[2], hasExplicitId: true };
+  }
+  return { title: value, id: docsHeadingSlug(value), hasExplicitId: false };
 }
 
 export function docsHeadingSlug(value: string): string {
   return slugify(value.replace(/[`*_]/g, ''));
 }
 
-function parseImageBlock(text: string): { alt: string; src: string } | null {
-  const matched = text.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-  if (!matched) return null;
-  return {
-    alt: matched[1].trim(),
-    src: matched[2].trim(),
-  };
-}
-
-function isTableRow(text: string): boolean {
-  return text.startsWith('|') && text.endsWith('|') && parseTableCells(text).length > 1;
-}
-
-function isTableDivider(text: string): boolean {
-  return isTableRow(text)
-    && parseTableCells(text).every((cell) => /^:?-{3,}:?$/.test(cell));
-}
-
-function parseTableCells(text: string): string[] {
-  return text
-    .slice(1, -1)
-    .split(/(?<!\\)\|/)
-    .map((cell) => cell.trim().replaceAll('\\|', '|'));
+function isSafeHref(href: string): boolean {
+  if (!href) return false;
+  if (href.startsWith('#') || (href.startsWith('/') && !href.startsWith('//'))) return true;
+  if (/^https?:\/\//i.test(href)) return true;
+  // Relative file links (e.g. "../cairn.md", "chapters/01.md") must not carry an unknown scheme.
+  return !/^[a-z][a-z0-9+.-]*:/i.test(href);
 }
 
 function resolveAssetSrc(src: string, options: DocsRenderOptions): string {
@@ -313,7 +262,7 @@ function resolveAssetSrc(src: string, options: DocsRenderOptions): string {
   return `${options.assetBasePath.replace(/\/?$/, '/')}${src.replace(/^\/+/, '')}`;
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')

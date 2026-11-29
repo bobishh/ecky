@@ -7,18 +7,16 @@ import {
   resolveLauncherAction,
 } from './dock';
 
-test('dock metadata preserves work sequence, groups, stable names, short labels, and icon ids', () => {
+test('dock metadata defaults to core CAD controls and hides experimental modules until opted in', () => {
   const controls = dockControls(false);
 
   assert.deepEqual(
     controls.map(({ id }) => id),
-    ['projects', 'params', 'dialogue', 'sketch', 'code', 'docs', 'library', 'capture', 'draw', 'settings'],
+    ['projects', 'params', 'dialogue', 'code', 'docs', 'library', 'draw', 'settings'],
   );
   assert.deepEqual(
     controls.map(({ group }) => group),
     [
-      'persistent',
-      'persistent',
       'persistent',
       'persistent',
       'persistent',
@@ -35,18 +33,29 @@ test('dock metadata preserves work sequence, groups, stable names, short labels,
       'Projects',
       'Parameters',
       'Dialogue',
-      'Sketch',
       'Code inspector',
       'Ecky IR docs',
       'Reusable component library',
-      'Work with external shapes',
       'Draw annotations',
       'Settings',
     ],
   );
   assert.ok(controls.some(({ id }) => id === 'docs'), 'documentation entry remains available');
-  assert.ok(!controls.some(({ id }) => id === 'analysis'), 'FEM entry stays hidden from the main panel');
+  assert.ok(!controls.some(({ id }) => id === 'analysis'), 'FEM entry stays hidden by default');
+  assert.ok(!controls.some(({ id }) => id === 'sketch'), 'Sketch entry stays hidden by default');
+  assert.ok(!controls.some(({ id }) => id === 'capture'), 'External shapes entry stays hidden by default');
   assert.ok(controls.every(({ shortLabel, iconId }) => shortLabel.length > 0 && iconId.length > 0));
+
+  const withExperimental = dockControls({
+    includeTerminal: false,
+    showSketch: true,
+    showCapture: true,
+    showAnalysis: true,
+  });
+  assert.deepEqual(
+    withExperimental.map(({ id }) => id),
+    ['projects', 'params', 'dialogue', 'sketch', 'code', 'docs', 'library', 'capture', 'analysis', 'draw', 'settings'],
+  );
 });
 
 test('conditional terminal joins utility order without invalidating roving focus', () => {

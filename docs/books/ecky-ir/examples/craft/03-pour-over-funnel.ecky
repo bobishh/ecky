@@ -1,0 +1,78 @@
+; Chapter 3 — Fluted Pour-Over Coffee Dripper & Collar
+; Revolve, loft, bezier-path sweep, torus rim, and radial extraction ribs.
+
+(model
+  (meta :title "Fluted Pour-Over Dripper")
+  (params
+    (number top_radius 52mm :label "Cone top radius" :min 40 :max 62 :step 2)
+    (number cone_height 68mm :label "Cone height" :min 50 :max 82 :step 2)
+    (number wall 3mm :label "Wall thickness" :min 2.2 :max 4.5 :step 0.2)
+    (number rib_count 12 :label "Extraction ribs" :min 6 :max 18 :step 2))
+
+  (let* ((bottom_radius 15mm)
+         (collar_height 14mm)
+         (flange_outer 48mm)
+         (flange_thickness 4mm)
+         (cone_angle (rad->deg (atan2 (- top_radius bottom_radius) cone_height)))
+         (delta_r (- top_radius bottom_radius))
+         (slant_length (sqrt (+ (* delta_r delta_r) (* cone_height cone_height)))))
+
+    (part dripper
+      (let* ((cone_profile
+               (polygon
+                 (list
+                   (list bottom_radius 0)
+                   (list (+ bottom_radius wall) 0)
+                   (list (+ top_radius wall) cone_height)
+                   (list top_radius cone_height))))
+             (cone_wall (revolve cone_profile 360deg))
+             (rim_lip
+               (translate 0 0 cone_height
+                 (torus (+ top_radius (/ wall 2)) 2.4mm)))
+             (base_flange
+               (extrude
+                 (profile
+                   :outer (circle flange_outer)
+                   :holes (circle bottom_radius))
+                 flange_thickness))
+             (single_rib
+               (translate (+ bottom_radius 0.8mm) 0 4mm
+                 (rotate 0 cone_angle 0
+                   (cylinder 1.4mm (- slant_length 8mm)))))
+             (ribs
+               (repeat-union i rib_count
+                 (rotate 0 0 (* i (/ 360deg rib_count)) single_rib)))
+             (handle_path
+               (bezier-path
+                 (list
+                   (list (+ top_radius 1mm) 0 (- cone_height 8mm))
+                   (list (+ top_radius 34mm) 0 (- cone_height 4mm))
+                   (list (+ flange_outer 22mm) 0 18mm)
+                   (list (- flange_outer 3mm) 0 4mm))))
+             (handle (sweep (circle 4.2mm) handle_path)))
+        (union cone_wall rim_lip base_flange ribs handle)))
+
+    (part carafe_collar
+      (let* ((collar_outer
+               (loft collar_height
+                 (regular-polygon 6 (+ bottom_radius 15mm))
+                 (circle (+ bottom_radius 10mm))))
+             (collar_bore
+               (translate 0 0 -1mm
+                 (cylinder (+ bottom_radius 0.4mm) (+ collar_height 2mm)))))
+        (translate -84mm 0 0
+          (difference collar_outer collar_bore)))))
+
+  (view seated_on_collar
+    (offset-part carafe_collar 84mm 0 -14mm))
+
+  (verify
+    (tag dripper-and-collar)
+    (intent "Dripper body and carafe collar remain two watertight parts")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 2)))
+
+  (verify
+    (tag closed-mesh)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

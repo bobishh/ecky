@@ -122,7 +122,10 @@ fn render_operation_index(source: &str, surface_names: &BTreeSet<String>) -> Str
             section = title.trim().to_owned();
             continue;
         }
-        let Some(raw_heading) = line.strip_prefix("### ") else {
+        let Some(raw_heading) = line
+            .strip_prefix("### ")
+            .or_else(|| line.strip_prefix("#### "))
+        else {
             continue;
         };
         let Some(name) = raw_heading

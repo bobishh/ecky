@@ -2657,6 +2657,9 @@ mod tests {
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: Some(projects_root.to_string_lossy().into_owned()),
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 

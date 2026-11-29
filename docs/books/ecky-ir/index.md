@@ -1,27 +1,21 @@
-# Ecky CAD Books
+# Ecky CAD Documentation
 
-## Worm Farm: start here
+## Parametric Craft: Building Physical Parts in Ecky
 
-Build one little farm, learning one new idea at a time. Website, app Chapters,
-and EPUB share the following Markdown sources and their complete examples.
+Read the eight progressive chapters in order. The website (`/docs/chapters/`), in-app **Docs → Chapters** reader, and downloadable multi-file EPUB 3 all build directly from these Markdown sources and their canonical `.ecky` files.
 
-- [Chapter 1: A rake with teeth pointing down](missions/03-rake.md)
-- [Chapter 2: A mushroom with a front door](missions/02-mushroom-house.md)
-- [Chapter 3: A fence, a carrot, and a reusable recipe](missions/05-garden.md)
-- [Chapter 4: Wheels, axles, and snap-on rivets](missions/04-tractor.md)
-- [Chapter 5: A worm that really bends](missions/01-worm.md)
-- [Chapter 6: Open the gates, check the farm](missions/06-farm.md)
+- [Introduction](introduction.md)
+- [Chapter 1: Solids, Axes, and Overlap](chapters/01-first-part.md) — Weighted Desk Cable Comb
+- [Chapter 2: Sketches, Profiles, and Hollowing](chapters/02-sketches-and-shells.md) — Valet Catchall Tray & Lipped Lid
+- [Chapter 3: Curves, Profiles, and Swept Form](chapters/03-revolve-sweep-loft.md) — Fluted Pour-Over Dripper & Collar
+- [Chapter 4: Components, Ports, and Assemblies](chapters/04-components-and-ports.md) — Modular Desk Caddy
+- [Chapter 5: Moving Fits, Threads, and Calibration Coupons](chapters/05-mechanisms-and-fit.md) — Knurled Threaded Filter Case & Coupon
+- [Chapter 6: Print-in-Place Articulation](chapters/06-print-in-place.md) — Print-in-Place Articulated Cable Chain & Coupon
+- [Chapter 7: Procedural Geometry and Textured Walls](chapters/07-procedural-surfaces.md) — Voronoi Lantern & Fluted Diffuser
+- [Chapter 8: Verification, Analysis, and Production Export](chapters/08-verification-and-production.md) — Gusseted Cantilever Shelf Bracket with FEM Analysis
 
-[Source/build/publishing runbook](PUBLISHING.md) explains all serving paths.
+## Language Reference & Publishing
 
-## Extra engineering practice
-
-The following levels are generated views of the corpus's older exercises.
-Edit `ecky-ir-corpus.md`, then run `npm run sync:book-source`.
-
-- [Level 01: Corner Bracket](levels/01-corner-bracket.md)
-- [Level 02: Mounting Plate](levels/02-mounting-plate.md)
-- [Level 03: Dovetail Fit](levels/03-dovetail-fit.md)
-- [Level 04: Procedural Workshop](levels/04-procedural-workshop.md)
-- [Level 05: Perforated Toothbrush Holder](levels/05-toothbrush-holder.md)
-- [Level 06: Film Adapter](levels/06-film-adapter.md)
+- [Language Reference source](ecky-ir-corpus.md) — canonical source for `/docs/`, `public/docs/ecky-ir.md`, and `public/docs/ecky-agent-reference.md`.
+- [Sources, build graph, and publishing](PUBLISHING.md) — build commands, studio render pipeline, and production deployment.
+- [In-app guided workshop](missions/manifest.edn) — interactive challenge-mode workbench exercises (`missions/level-*.md`).

@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/06-joint-coupon.ecky",
+  "sourceSha256": "ba1aeaabe1a54983d46fcbbf433fc9a18e2cbf11ff5d9a82df54820453352db9",
+  "eckyContentHash": "f3b6e8f7bf8a3955e87494f04c7f565f3a6dc50897e1c43391a9e6b2b44482fd",
+  "params": [],
+  "partCount": 2,
+  "stlBytes": 676384,
+  "pngPath": "docs/books/ecky-ir/assets/craft/06-joint-coupon.png",
+  "pngWidth": 1120,
+  "pngHeight": 700,
+  "azimuth": 34,
+  "elevation": 32,
+  "nonBackgroundCoverage": 0.2129030612244898,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

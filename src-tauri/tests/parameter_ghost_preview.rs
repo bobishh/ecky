@@ -232,6 +232,31 @@ async fn draft_renders_only_affected_geometry_at_the_saved_placement_and_apply_e
     assert!(right_bounds.x_min > 70.0 && right_bounds.x_max < 90.0);
     assert!(stand_bounds.x_min < -35.0 && stand_bounds.x_max < -30.0);
 
+    // Display-tier manifest exposes deterministic radial drag handles on left and right bulbs,
+    // and no handle on the fixed stand.
+    let left_handle = display_manifest
+        .drag_handles
+        .iter()
+        .find(|handle| handle.part_id == "left" && handle.parameter_key == "radius")
+        .expect("left bulb radius drag handle");
+    let right_handle = display_manifest
+        .drag_handles
+        .iter()
+        .find(|handle| handle.part_id == "right" && handle.parameter_key == "radius")
+        .expect("right bulb radius drag handle");
+    assert!(
+        !display_manifest
+            .drag_handles
+            .iter()
+            .any(|handle| handle.part_id == "stand"),
+        "fixed stand must not synthesize guessed drag handles"
+    );
+    assert_eq!(left_handle.axis, [1.0, 0.0, 0.0]);
+    assert!((left_handle.origin[0] - left_bounds.x_max).abs() < 0.01);
+    assert!((right_handle.origin[0] - right_bounds.x_max).abs() < 0.01);
+    assert_eq!(left_handle.min, Some(1.0));
+    assert_eq!(left_handle.max, Some(20.0));
+
     // Rust-owned lazy materialization upgrades a pending display model by model_id (used by FEM).
     let ensured_model_id = ecky_cad_lib::services::render::ensure_production_bundle_for_model(
         &display_bundle.model_id,

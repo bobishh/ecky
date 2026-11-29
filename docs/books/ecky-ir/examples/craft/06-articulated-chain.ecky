@@ -1,0 +1,161 @@
+; Chapter 6 — Print-in-Place Articulated Cable Chain
+; Captive ball-and-socket links, swept yaw windows, clip-plane flats, and bed-contact verification.
+
+(define-component chain-link
+  ((number joint_clearance 0.55mm)
+   (number yaw_limit 32deg)
+   (number pitch_limit 18deg)
+   (toggle has_socket true)
+   (toggle has_ball true))
+  (let* ((ball_r 4.2mm)
+         (joint_z 5.4mm)
+         (socket_wall 2.2mm)
+         (cavity_r (+ ball_r joint_clearance))
+         (socket_outer_r (+ cavity_r socket_wall))
+         (socket_h 12.8mm)
+         (throat_r 3.1mm)
+         (socket_top_lever (- socket_h joint_z))
+         (body_relief_r (+ joint_clearance
+           (* socket_outer_r (cos (deg->rad pitch_limit)))
+           (* socket_top_lever (sin (deg->rad pitch_limit)))))
+         (ball_x 11.5mm)
+         (socket_x -12.5mm)
+         (neck_start 1.5mm)
+         (neck_len (- ball_x neck_start))
+         (neck_w 4.8mm)
+         (neck_h 3.0mm)
+         (win_bot 1.8mm)
+         (win_top (- socket_h win_bot))
+         (win_h (- win_top win_bot))
+         (win_center (/ (+ win_top win_bot) 2))
+         (passage_half_w (+ (/ neck_w 2) 1.2mm))
+         (pedestal_r 1.5mm)
+         (pedestal_h 1.4mm)
+         (ball_flat_z 0.7mm)
+         (bottom_throat_r (+ 0.35mm
+           (* pedestal_r (cos (deg->rad pitch_limit)))
+           (* joint_z (sin (deg->rad pitch_limit)))))
+         (cutter_len 16mm))
+    (build
+      (shape housing
+        (clip-plane
+          (translate 0 0 5.4mm
+            (chamfer 1.1mm :edges "top"
+              (box 13mm 15mm 12.8mm :align '(center center center))))
+          :origin '(0 0 0) :normal '(0 0 1) :keep "positive"))
+      (shape saddle_cut
+        (translate 0 0 9.6mm
+          (rotate 0 90deg 0
+            (cylinder 3.4mm 16mm :align '(center center center)))))
+      (shape body_sculpted
+        (difference housing saddle_cut))
+      (shape body_relieved
+        (if has_ball
+          (difference body_sculpted
+            (translate ball_x 0 -1mm (cylinder body_relief_r 16mm)))
+          body_sculpted))
+      (shape socket_shell
+        (if has_socket
+          (union body_relieved
+            (translate socket_x 0 0 (cylinder socket_outer_r socket_h)))
+          body_relieved))
+      (shape socket_cavity
+        (union
+          (translate socket_x 0 joint_z (sphere cavity_r))
+          (translate socket_x 0 joint_z (cylinder throat_r socket_h))
+          (translate socket_x 0 -1mm (cylinder bottom_throat_r (+ win_bot 1mm)))))
+      (shape neck_cutter_base
+        (translate (- cutter_len) 0 win_center
+          (rotate 90deg 0 90deg
+            (extrude
+              (rounded-rect (* passage_half_w 2) win_h 1mm)
+              cutter_len))))
+      (shape neck_window
+        (translate socket_x 0 0
+          (apply union
+            (map (lambda (yaw) (rotate 0 0 yaw neck_cutter_base))
+              (linspace (- yaw_limit) yaw_limit 7)))))
+      (shape captive_socket
+        (if has_socket
+          (difference socket_shell socket_cavity neck_window)
+          socket_shell))
+      (shape grounded_ball
+        (union
+          (clip-plane
+            (translate ball_x 0 joint_z (sphere ball_r))
+            :origin (list 0 0 ball_flat_z) :normal '(0 0 1) :keep "positive")
+          (translate ball_x 0 0 (cylinder pedestal_r pedestal_h))))
+      (shape neck_bridge
+        (translate neck_start 0 win_center
+          (rotate 90deg 0 90deg
+            (extrude (slot-overall neck_w neck_h) neck_len))))
+      (result
+        (if has_ball
+          (union captive_socket neck_bridge grounded_ball)
+          captive_socket)))))
+
+(model
+  (meta :title "Print-in-Place Articulated Cable Chain")
+  (params
+    (number link_count 5 :label "Middle links" :min 2 :max 8 :step 1 :frozen true)
+    (number joint_clearance 0.55mm :label "Joint radial clearance" :min 0.35 :max 0.8 :step 0.05)
+    (number yaw_limit 32deg :label "Side sweep angle" :min 20 :max 40 :step 4)
+    (number pitch_limit 18deg :label "Vertical sweep angle" :min 12 :max 24 :step 3))
+
+  (let* ((link_pitch 24mm))
+    (part anchor_head
+      (build
+        (shape root
+          (chain-link
+            :joint_clearance joint_clearance
+            :yaw_limit yaw_limit
+            :pitch_limit pitch_limit
+            :has_socket false
+            :has_ball true))
+        (shape mount_tab
+          (difference
+            (translate -13mm 0 0 (extrude (rounded-rect 16mm 18mm 4mm) 4.2mm))
+            (translate -15mm 0 -1mm (cylinder 2.2mm 7mm))))
+        (result (union root mount_tab))))
+
+    (part middle_links
+      (translate link_pitch 0 0
+        (linear-array link_count link_pitch 0 0
+          (chain-link
+            :joint_clearance joint_clearance
+            :yaw_limit yaw_limit
+            :pitch_limit pitch_limit))))
+
+    (part tail_end
+      (translate (* (+ link_count 1) link_pitch) 0 0
+        (build
+          (shape root
+            (chain-link
+              :joint_clearance joint_clearance
+              :yaw_limit yaw_limit
+              :pitch_limit pitch_limit
+              :has_ball false))
+          (shape tapered_nose
+            (clip-plane
+              (hull
+                (translate 5mm 0 5.4mm (sphere 5.5mm))
+                (translate 14mm 0 4.0mm (sphere 3.4mm)))
+              :origin '(0 0 0) :normal '(0 0 1) :keep "positive"))
+          (result (union root tapered_nose))))))
+
+  (verify
+    (tag seven-moving-links)
+    (intent "Anchor head, 5 middle links, and tail end must stay 7 separate moving solids")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 7)))
+
+  (verify
+    (tag closed-chain-surfaces)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0)))
+
+  (verify
+    (tag grounded-links)
+    (intent "Every link must maintain flat bed contact for reliable printing")
+    (metric contact (stl bed-contact-area-ratio middle_links))
+    (expect contact (>= 0.12))))

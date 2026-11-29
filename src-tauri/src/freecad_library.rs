@@ -239,6 +239,7 @@ fn persist_mesh_runtime(
         },
 
         assembly_tree: Vec::new(),
+        drag_handles: Vec::new(),
     };
     let viewer_asset = ViewerAsset {
         part_id: part_id.clone(),

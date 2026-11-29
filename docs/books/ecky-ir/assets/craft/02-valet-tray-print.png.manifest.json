@@ -1,0 +1,19 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/02-valet-tray.ecky",
+  "sourceSha256": "2c4a5d1f6b7c30c30d18fbda0127a1b008686b68a2b421be024f2d23c2851454",
+  "eckyContentHash": "51615748f459a766a4ffef6cd4142265945f4702312f2fb3842edb8a47ae7081",
+  "params": [
+    "print_layout=true"
+  ],
+  "partCount": 2,
+  "stlBytes": 210084,
+  "pngPath": "docs/books/ecky-ir/assets/craft/02-valet-tray-print.png",
+  "pngWidth": 1200,
+  "pngHeight": 720,
+  "azimuth": 28,
+  "elevation": 38,
+  "nonBackgroundCoverage": 0.15186226851851853,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

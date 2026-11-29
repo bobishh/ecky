@@ -1,0 +1,253 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and attach artifacts to (leave blank to run Release Please on main)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      upload_url: ${{ steps.release.outputs.upload_url }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  resolve-release:
+    needs: [release-please]
+    if: >-
+      always() && (
+        needs.release-please.outputs.release_created == 'true' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+      )
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.resolve.outputs.tag_name }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        env:
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$RP_TAG" ]; then
+            tag="$RP_TAG"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          echo "tag_name=${tag}" >> "$GITHUB_OUTPUT"
+
+  desktop-release:
+    name: Desktop (${{ matrix.platform }})
+    needs: [resolve-release]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+            bundles: dmg,app
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            bundles: deb,appimage
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.tag_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential lld cmake rsync curl python3 file patchelf \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            libssl-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: command -v cmake >/dev/null || brew install cmake
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: desktop-release-${{ matrix.platform }}
+
+      - name: Cache pinned native runtime
+        id: runtime
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/runtime/occt
+            .dist/runtime/manifold
+          key: desktop-native-${{ matrix.platform }}-${{ hashFiles('scripts/prepare_cli_occt_sdk.sh', 'scripts/prepare_occt_runtime.sh', 'scripts/prepare_manifold_runtime.sh', 'scripts/build_direct_occt_runner.sh', 'src-tauri/native/**', 'src-tauri/src/ecky_cad_host/direct_occt_sdk.rs') }}
+
+      - name: Prepare native runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/prepare_cli_occt_sdk.sh
+          bash scripts/prepare_manifold_runtime.sh
+          ECKY_OCCT_SOURCE_ROOT="$PWD/.dist/build/cli-occt/sdk" bash scripts/prepare_occt_runtime.sh
+
+      - name: Install Node dependencies and prepare speech runtime
+        run: |
+          npm ci
+          mkdir -p .dist/speech-runtime
+          bash scripts/prepare_speech_runtime.sh || true
+
+      - name: Build Tauri desktop bundles
+        run: |
+          npm run tauri build -- --bundles ${{ matrix.bundles }}
+
+      - name: Stage release artifacts
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            for dmg in src-tauri/target/release/bundle/dmg/*.dmg; do
+              [ -f "$dmg" ] && cp "$dmg" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.dmg"
+            done
+            if [ -d "src-tauri/target/release/bundle/macos/Ecky CAD.app" ]; then
+              tar -C src-tauri/target/release/bundle/macos -czf "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.app.tar.gz" "Ecky CAD.app"
+            fi
+          else
+            for deb in src-tauri/target/release/bundle/deb/*.deb; do
+              [ -f "$deb" ] && cp "$deb" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.deb"
+            done
+            for appimage in src-tauri/target/release/bundle/appimage/*.AppImage; do
+              [ -f "$appimage" ] && cp "$appimage" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.AppImage"
+            done
+          fi
+          ls -lh "$RUNNER_TEMP/release-assets"
+
+      - name: Upload desktop bundles to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release-assets/"* --clobber
+
+  cli-release:
+    name: CLI (${{ matrix.platform }})
+    needs: [resolve-release]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.tag_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build compile-time frontend resources
+        run: npm ci && npm run build
+
+      - uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential lld cmake rsync curl python3 libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: command -v cmake >/dev/null || brew install cmake
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: cli-release-${{ matrix.platform }}
+
+      - name: Cache pinned native runtime
+        id: runtime
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/runtime/occt
+            .dist/runtime/manifold
+          key: cli-native-${{ matrix.platform }}-${{ hashFiles('scripts/prepare_cli_occt_sdk.sh', 'scripts/prepare_occt_runtime.sh', 'scripts/prepare_manifold_runtime.sh', 'scripts/build_direct_occt_runner.sh', 'src-tauri/native/**', 'src-tauri/src/ecky_cad_host/direct_occt_sdk.rs') }}
+
+      - name: Prepare native runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/prepare_cli_occt_sdk.sh
+          bash scripts/prepare_manifold_runtime.sh
+          ECKY_OCCT_SOURCE_ROOT="$PWD/.dist/build/cli-occt/sdk" bash scripts/prepare_occt_runtime.sh
+
+      - name: Build CLI binaries
+        run: |
+          mkdir -p .dist/speech-runtime
+          if [ "$RUNNER_OS" = Linux ]; then
+            for client in ecky cairn; do
+              cargo rustc --locked --manifest-path src-tauri/Cargo.toml --release --features cli --bin "$client" -- -C link-arg=-fuse-ld=lld
+            done
+          else
+            cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features cli --bin ecky --bin cairn
+          fi
+
+      - name: Package and upload CLI archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+          ECKY_CLI_VERSION: ${{ needs.resolve-release.outputs.tag_name }}
+        run: |
+          scripts/package_cli.sh "$RUNNER_TEMP/cli-release"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/cli-release/"* --clobber

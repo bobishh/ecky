@@ -4,7 +4,7 @@
 
   const repoUrl = 'https://github.com/bobishh/ecky';
   const chaptersUrl = '/docs/chapters/';
-  const firstChapterUrl = '/docs/chapters/03-rake/';
+  const firstChapterUrl = '/docs/chapters/01-first-part/';
   const referenceUrl = '/docs/';
   const sourceExample = `(model
   (params
@@ -63,7 +63,7 @@
       <h2>A model is a text file.</h2>
       <p>This is a complete <code>.ecky</code> model: a plate with a 6 mm hole. The box adds material; the cylinder cuts it away.</p>
       <p><code>width</code> and <code>thickness</code> become controls in the app. Change the width and the plate grows around the centered hole. The cutter follows the thickness, so the hole stays open.</p>
-      <a class="text-link" href="/docs/primitive-signatures/#box">Read the geometry functions →</a>
+      <a class="text-link" href="/docs/primitive-solids-and-sketches/#box">Read the geometry functions →</a>
     </div>
     <div class="source-example"><div class="source-filename">plate.ecky</div><pre><code>{sourceExample}</code></pre></div>
   </div>
@@ -87,7 +87,7 @@
       <p>Ecky currently runs from source. Setup needs Node.js, Rust, Tauri prerequisites, and the native geometry runtime. The repository has the installation steps.</p>
       <a class="text-link" href={repoUrl + '#running-from-source'} target="_blank" rel="noreferrer">Build instructions ↗</a>
       <div class="reading-links">
-        <a href={firstChapterUrl}><strong>Start the Worm Farm</strong><span>Begin with a rake. Build a mushroom house, garden, snap-together tractor, and articulated worm.</span></a>
+        <a href={firstChapterUrl}><strong>Read Parametric Craft</strong><span>Build eight functional parts: cable comb, lipped valet tray, fluted dripper, port-mated caddy, threaded case, articulated chain, Voronoi lantern, and FEM-verified shelf bracket.</span></a>
         <a href={referenceUrl}><strong>Function reference</strong><span>Look up arguments, return types, selectors, and examples while writing a model.</span></a>
       </div>
       <p class="project-note">The language and app are under development. A successful render does not prove a part will fit or hold a load. Print small fit samples before a full assembly.</p>

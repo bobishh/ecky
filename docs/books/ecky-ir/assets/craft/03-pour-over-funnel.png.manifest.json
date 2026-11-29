@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/03-pour-over-funnel.ecky",
+  "sourceSha256": "8c26dda085d2273a39fa31051286b09cded5fdfba8580730fcc4cb31c879995d",
+  "eckyContentHash": "f15050a647336619f71966a3a35ea1a2b520fc3a2c2c929104d959ee704e00d5",
+  "params": [],
+  "partCount": 2,
+  "stlBytes": 2172584,
+  "pngPath": "docs/books/ecky-ir/assets/craft/03-pour-over-funnel.png",
+  "pngWidth": 1200,
+  "pngHeight": 780,
+  "azimuth": 42,
+  "elevation": 24,
+  "nonBackgroundCoverage": 0.11961217948717949,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

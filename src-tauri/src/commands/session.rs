@@ -1571,6 +1571,9 @@ mod tests {
             max_verify_attempts: 0,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 

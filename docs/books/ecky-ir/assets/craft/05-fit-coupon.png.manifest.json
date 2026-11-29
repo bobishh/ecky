@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/05-fit-coupon.ecky",
+  "sourceSha256": "8820b7b1bf73959a773e5fb6559494f67034a9670d2b45031db30ca40b9b466b",
+  "eckyContentHash": "99f78772a6f3125ea50c08cf9be1e7645aef510bc44d692e165484f54f8e885c",
+  "params": [],
+  "partCount": 2,
+  "stlBytes": 605184,
+  "pngPath": "docs/books/ecky-ir/assets/craft/05-fit-coupon.png",
+  "pngWidth": 1200,
+  "pngHeight": 680,
+  "azimuth": 30,
+  "elevation": 34,
+  "nonBackgroundCoverage": 0.07470465686274509,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

@@ -627,13 +627,16 @@ pub fn run() {
         connection_type: None,
         provider_models: crate::contracts::ProviderModels::default(),
         jev_classifier: Default::default(),
-        default_engine_kind: crate::contracts::EngineKind::Freecad,
-        default_source_language: crate::contracts::SourceLanguage::LegacyPython,
-        default_geometry_backend: crate::contracts::GeometryBackend::Freecad,
+        default_engine_kind: crate::contracts::EngineKind::EckyIrV0,
+        default_source_language: crate::contracts::SourceLanguage::EckyIrV0,
+        default_geometry_backend: crate::contracts::GeometryBackend::EckyRust,
         max_generation_attempts: 3,
         max_verify_attempts: 2,
         geometry_cache_gib: None,
         projects_root: None,
+        experimental_modules: crate::contracts::ExperimentalModulesConfig::default(),
+        custom_backends: Vec::new(),
+        selected_custom_backend_id: None,
     };
 
     let app = tauri::Builder::default()
@@ -966,6 +969,9 @@ mod tests {
             max_verify_attempts: 2,
             geometry_cache_gib: None,
             projects_root: None,
+            experimental_modules: Default::default(),
+            custom_backends: Vec::new(),
+            selected_custom_backend_id: None,
         }
     }
 

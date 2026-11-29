@@ -176,6 +176,39 @@ pub struct RuntimeAuthoringContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CompiledModuleCapabilities {
+    pub fem: bool,
+    pub sketch: bool,
+    pub capture: bool,
+    pub freecad: bool,
+}
+
+impl Default for CompiledModuleCapabilities {
+    fn default() -> Self {
+        Self {
+            fem: cfg!(feature = "module-fem"),
+            sketch: cfg!(feature = "module-sketch"),
+            capture: cfg!(feature = "module-capture"),
+            freecad: cfg!(feature = "backend-freecad"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalBackendCapability {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    pub available: bool,
+    pub detail: String,
+    pub supports_display_tier: bool,
+    pub supports_step: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeCapabilities {
     pub freecad: RuntimeBackendCapability,
     pub build123d: RuntimeBackendCapability,
@@ -184,6 +217,10 @@ pub struct RuntimeCapabilities {
     #[specta(rename = "mesh")]
     pub ecky_rust: RuntimeBackendCapability,
     pub recommended_authoring_context: RuntimeAuthoringContext,
+    #[serde(default)]
+    pub compiled_modules: CompiledModuleCapabilities,
+    #[serde(default)]
+    pub external_backends: Vec<ExternalBackendCapability>,
 }
 
 impl ToSql for EngineKind {

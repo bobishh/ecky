@@ -35,18 +35,47 @@ export type DockControl = {
   iconId: DockIconId;
 };
 
-const BASE_CONTROLS: readonly DockControl[] = [
+export type DockVisibilityOptions = {
+  includeTerminal?: boolean;
+  showSketch?: boolean;
+  showCapture?: boolean;
+  showAnalysis?: boolean;
+};
+
+const CORE_CONTROLS: readonly DockControl[] = [
   { id: 'projects', group: 'persistent', accessibleName: 'Projects', shortLabel: 'PROJ', iconId: 'projects' },
   { id: 'params', group: 'persistent', accessibleName: 'Parameters', shortLabel: 'PARAMS', iconId: 'params' },
   { id: 'dialogue', group: 'persistent', accessibleName: 'Dialogue', shortLabel: 'TALK', iconId: 'dialogue' },
-  { id: 'sketch', group: 'persistent', accessibleName: 'Sketch', shortLabel: 'SKETCH', iconId: 'sketch' },
   { id: 'code', group: 'persistent', accessibleName: 'Code inspector', shortLabel: 'CODE', iconId: 'code' },
   { id: 'docs', group: 'persistent', accessibleName: 'Ecky IR docs', shortLabel: 'DOCS', iconId: 'docs' },
   { id: 'library', group: 'persistent', accessibleName: 'Reusable component library', shortLabel: 'LIB', iconId: 'library' },
-  { id: 'capture', group: 'persistent', accessibleName: 'Work with external shapes', shortLabel: 'EXT', iconId: 'capture' },
   { id: 'draw', group: 'utility', accessibleName: 'Draw annotations', shortLabel: 'DRAW', iconId: 'draw' },
   { id: 'settings', group: 'utility', accessibleName: 'Settings', shortLabel: 'SET', iconId: 'settings' },
 ];
+
+const SKETCH_CONTROL: DockControl = {
+  id: 'sketch',
+  group: 'persistent',
+  accessibleName: 'Sketch',
+  shortLabel: 'SKETCH',
+  iconId: 'sketch',
+};
+
+const CAPTURE_CONTROL: DockControl = {
+  id: 'capture',
+  group: 'persistent',
+  accessibleName: 'Work with external shapes',
+  shortLabel: 'EXT',
+  iconId: 'capture',
+};
+
+const ANALYSIS_CONTROL: DockControl = {
+  id: 'analysis',
+  group: 'persistent',
+  accessibleName: 'Structural analysis',
+  shortLabel: 'FEM',
+  iconId: 'analysis',
+};
 
 const TERMINAL_CONTROL: DockControl = {
   id: 'terminal',
@@ -56,10 +85,25 @@ const TERMINAL_CONTROL: DockControl = {
   iconId: 'terminal',
 };
 
-export function dockControls(includeTerminal: boolean): DockControl[] {
-  const controls = BASE_CONTROLS.map((control) => ({ ...control }));
-  if (!includeTerminal) return controls;
-  controls.splice(controls.length - 1, 0, { ...TERMINAL_CONTROL });
+export function dockControls(input: boolean | DockVisibilityOptions): DockControl[] {
+  const options: DockVisibilityOptions =
+    typeof input === 'boolean' ? { includeTerminal: input } : input;
+  const controls = CORE_CONTROLS.map((control) => ({ ...control }));
+  if (options.showSketch) {
+    const dialogueIdx = controls.findIndex(({ id }) => id === 'dialogue');
+    controls.splice(dialogueIdx + 1, 0, { ...SKETCH_CONTROL });
+  }
+  if (options.showCapture) {
+    const libraryIdx = controls.findIndex(({ id }) => id === 'library');
+    controls.splice(libraryIdx + 1, 0, { ...CAPTURE_CONTROL });
+  }
+  if (options.showAnalysis) {
+    const drawIdx = controls.findIndex(({ id }) => id === 'draw');
+    controls.splice(drawIdx, 0, { ...ANALYSIS_CONTROL });
+  }
+  if (options.includeTerminal) {
+    controls.splice(controls.length - 1, 0, { ...TERMINAL_CONTROL });
+  }
   return controls;
 }
 

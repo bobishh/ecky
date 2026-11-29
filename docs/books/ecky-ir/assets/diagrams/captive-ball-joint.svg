@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="Print-in-place captive ball joint cross-section showing clearance shell, retaining throat, and flat print-bed clip">
+  <defs>
+    <marker id="j-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e1b766"/>
+    </marker>
+  </defs>
+  <rect width="880" height="340" fill="#101424" stroke="#2c3352" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#e2e6f0">
+    <text x="28" y="34" font-size="12" fill="#e1b766" letter-spacing="1.4">CAPTIVE BALL-AND-SOCKET / PRINT-IN-PLACE CLEARANCE</text>
+
+    <!-- Print bed -->
+    <line x1="40" y1="264" x2="540" y2="264" stroke="#3c476b" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <text x="44" y="284" font-size="11" fill="#7c87a8">Z = 0 print bed (clip-plane flat)</text>
+
+    <!-- Left link body + neck + ball -->
+    <rect x="64" y="132" width="110" height="132" rx="14" fill="rgba(200,146,79,0.24)" stroke="#c8924f" stroke-width="2"/>
+    <rect x="174" y="174" width="74" height="36" fill="rgba(200,146,79,0.28)" stroke="#c8924f" stroke-width="2"/>
+    <circle cx="286" cy="192" r="46" fill="rgba(200,146,79,0.34)" stroke="#c8924f" stroke-width="2.2"/>
+    <!-- Ball pedestal -->
+    <rect x="272" y="236" width="28" height="28" fill="rgba(200,146,79,0.34)" stroke="#c8924f" stroke-width="1.8"/>
+    <text x="90" y="200" font-size="12" fill="#e1b766">link N</text>
+
+    <!-- Socket cavity ring (empty clearance) -->
+    <circle cx="286" cy="192" r="60" fill="none" stroke="#72b596" stroke-width="2" stroke-dasharray="5,4"/>
+
+    <!-- Right link socket cage housing (upper & lower retaining lips) -->
+    <path d="M 244 108 L 352 108 A 14 14 0 0 1 366 122 L 366 264 L 324 264 L 324 240 A 60 60 0 0 0 346 192 A 60 60 0 0 0 318 140 L 254 140 L 254 122 Z"
+          fill="rgba(122,164,214,0.24)" stroke="#7aa4d6" stroke-width="2"/>
+    <!-- Left-side retaining lips above & below neck window -->
+    <rect x="220" y="108" width="38" height="34" fill="rgba(122,164,214,0.24)" stroke="#7aa4d6" stroke-width="2"/>
+    <rect x="220" y="238" width="38" height="26" fill="rgba(122,164,214,0.24)" stroke="#7aa4d6" stroke-width="2"/>
+    <rect x="366" y="132" width="110" height="132" rx="14" fill="rgba(122,164,214,0.22)" stroke="#7aa4d6" stroke-width="2"/>
+    <text x="390" y="200" font-size="12" fill="#9fc1ea">link N+1</text>
+
+    <!-- Callouts -->
+    <text x="242" y="96" font-size="11" fill="#e1b766">throat &lt; ball_r (captive)</text>
+    <line x1="286" y1="192" x2="286" y2="146" stroke="#e1b766" stroke-width="1.6" marker-end="url(#j-gold)"/>
+    <text x="292" y="176" font-size="10.5" fill="#e1b766">ball_r</text>
+    <text x="172" y="164" font-size="10.5" fill="#8fd1b2">neck window</text>
+
+    <!-- Right-side specification box -->
+    <line x1="560" y1="24" x2="560" y2="316" stroke="#242b47" stroke-width="1.5"/>
+    <text x="584" y="64" font-size="12" fill="#e1b766" letter-spacing="1.2">THREE INVARIANTS</text>
+
+    <text x="584" y="100" font-size="12" fill="#8fd1b2">1. Separate solids</text>
+    <text x="584" y="118" font-size="11" fill="#9ea8c4">cavity_r = ball_r + clearance</text>
+    <text x="584" y="134" font-size="11" fill="#9ea8c4">connected-component-count = N</text>
+
+    <text x="584" y="170" font-size="12" fill="#e1b766">2. Unbroken retaining lips</text>
+    <text x="584" y="188" font-size="11" fill="#9ea8c4">top &amp; bottom lips stay narrower</text>
+    <text x="584" y="204" font-size="11" fill="#9ea8c4">than ball diameter so links lock.</text>
+
+    <text x="584" y="240" font-size="12" fill="#9fc1ea">3. Bed adhesion</text>
+    <text x="584" y="258" font-size="11" fill="#9ea8c4">clip-plane flats + ball pedestal</text>
+    <text x="584" y="274" font-size="11" fill="#9ea8c4">keep bed-contact-area-ratio ≥ 0.12</text>
+  </g>
+</svg>

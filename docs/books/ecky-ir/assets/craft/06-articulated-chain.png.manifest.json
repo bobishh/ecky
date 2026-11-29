@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/06-articulated-chain.ecky",
+  "sourceSha256": "be0aae8cf5ae188b9e2ea7d889fb85d0fd6289ab89c01bd5a169925a49302224",
+  "eckyContentHash": "16fa6fce418765553a04eb113ed828ea7e16d28969aefe3379c92d393be2a096",
+  "params": [],
+  "partCount": 3,
+  "stlBytes": 4261284,
+  "pngPath": "docs/books/ecky-ir/assets/craft/06-articulated-chain.png",
+  "pngWidth": 1280,
+  "pngHeight": 640,
+  "azimuth": 26,
+  "elevation": 34,
+  "nonBackgroundCoverage": 0.041282958984375,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

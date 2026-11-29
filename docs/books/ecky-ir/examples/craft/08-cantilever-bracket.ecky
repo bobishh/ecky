@@ -1,0 +1,102 @@
+; Chapter 8 — Gusseted Cantilever Shelf Bracket with FEM Analysis
+; Semantic features, adjustable mounting slots, topology tags, verify contracts, and linear-static analysis.
+
+(model
+  (meta :title "Gusseted Cantilever Shelf Bracket")
+  (params
+    (number arm_length 115mm :label "Shelf arm length" :min 80 :max 160 :step 5)
+    (number back_height 95mm :label "Wall plate height" :min 70 :max 135 :step 5)
+    (number width 34mm :label "Bracket width" :min 24 :max 48 :step 2)
+    (number plate_t 7mm :label "Plate thickness" :min 5 :max 12 :step 0.5)
+    (number rib_t 4.5mm :label "Side gusset thickness" :min 3 :max 8 :step 0.5)
+    (number load_n 60 :label "Design shelf load (N)" :min 20 :max 200 :step 10 :unit "N"))
+
+  (tag-face mounting_back :faces "x-min" bracket)
+  (tag-face load_shelf :faces "top" bracket)
+
+  (feature bracket
+    :role "structural-support"
+    :params (arm_length back_height width plate_t rib_t)
+    (let* ((wall_plate
+             (box plate_t width back_height :align '(min center min)))
+           (shelf_arm
+             (translate 0 0 (- back_height plate_t)
+               (box arm_length width plate_t :align '(min center min))))
+           (gusset_outer
+             (let* ((half_y (- (/ width 2) (/ rib_t 2)))
+                    (one_rib
+                      (rotate 90deg 0 0
+                        (extrude
+                          (polygon
+                            (list
+                              (list (- plate_t 1mm) 6mm)
+                              (list (- arm_length 8mm) (- back_height plate_t -1mm))
+                              (list (- plate_t 1mm) (- back_height plate_t -1mm))))
+                          rib_t
+                          :symmetric #t))))
+               (union
+                 (translate 0 (- half_y) 0 one_rib)
+                 (translate 0 half_y 0 one_rib))))
+           (relief_cut
+             (rotate 90deg 0 0
+               (extrude
+                 (polygon
+                   (list
+                     (list (+ plate_t 12mm) 32mm)
+                     (list (- arm_length 34mm) (- back_height plate_t 11mm))
+                     (list (+ plate_t 12mm) (- back_height plate_t 11mm))))
+                 (+ width 6mm)
+                 :symmetric #t)))
+           (raw_bracket
+             (difference (union wall_plate shelf_arm gusset_outer) relief_cut))
+           (wall_slots
+             (repeat-union i 2
+               (let* ((z (+ 22mm (* i 44mm))))
+                 (translate -1mm 0 z
+                   (rotate 0 90deg 0
+                     (extrude (slot-center-to-center 8mm 5.4mm) (+ plate_t 3mm)))))))
+           (shelf_holes
+             (repeat-union i 2
+               (let* ((x (+ 34mm (* i (- arm_length 54mm)))))
+                 (translate x 0 (- back_height plate_t 1mm)
+                   (cylinder 2.6mm (+ plate_t 3mm)))))))
+      (difference raw_bracket wall_slots shelf_holes)))
+
+  (analysis bracket-static
+    (linear-static :part bracket)
+    (material petg-printed
+      :young-modulus 2100MPa
+      :poisson-ratio 0.35
+      :density 1270kg-per-m3
+      :yield-strength 45MPa)
+    (volume-mesh :element tet4 :size 4mm)
+    (fixed :faces (tag mounting_back))
+    (surface-force :faces (tag load_shelf) :total [0N 0N (- load_n)])
+    (solve :method sparse-direct))
+
+  (verify
+    (tag single-structural-part)
+    (intent "Wall plate, shelf arm, and gusset must form one continuous solid")
+    (severity error)
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 1)))
+
+  (verify
+    (tag watertight-bracket)
+    (severity error)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0)))
+
+  (verify
+    (tag step-export-ready)
+    (intent "Analytic B-Rep bracket retains exact STEP surfaces for engineering export")
+    (severity error)
+    (metric has_step (manifest has-step))
+    (expect has_step (= true)))
+
+  (verify
+    (tag stable-print-foot)
+    (intent "Wall plate edge or print orientation maintains clean bed contact")
+    (severity warning)
+    (metric contact (stl bed-contact-area-ratio bracket))
+    (expect contact (>= 0.08))))

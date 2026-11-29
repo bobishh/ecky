@@ -1,0 +1,111 @@
+; Chapter 6 Fit Coupon — Two-Link Captive Joint Test
+; Print two links first to verify smooth articulation without fusing.
+
+(define-component coupon-link
+  ((number joint_clearance 0.55mm)
+   (number yaw_limit 32deg)
+   (number pitch_limit 18deg)
+   (toggle has_socket true)
+   (toggle has_ball true))
+  (let* ((ball_r 4.2mm)
+         (joint_z 5.4mm)
+         (socket_wall 2.2mm)
+         (cavity_r (+ ball_r joint_clearance))
+         (socket_outer_r (+ cavity_r socket_wall))
+         (socket_h 12.8mm)
+         (throat_r 3.1mm)
+         (socket_top_lever (- socket_h joint_z))
+         (body_relief_r (+ joint_clearance
+           (* socket_outer_r (cos (deg->rad pitch_limit)))
+           (* socket_top_lever (sin (deg->rad pitch_limit)))))
+         (ball_x 11.5mm)
+         (socket_x -12.5mm)
+         (neck_start 1.5mm)
+         (neck_len (- ball_x neck_start))
+         (neck_w 4.8mm)
+         (neck_h 3.0mm)
+         (win_bot 1.8mm)
+         (win_top (- socket_h win_bot))
+         (win_h (- win_top win_bot))
+         (win_center (/ (+ win_top win_bot) 2))
+         (passage_half_w (+ (/ neck_w 2) 1.2mm))
+         (pedestal_r 1.5mm)
+         (pedestal_h 1.4mm)
+         (ball_flat_z 0.7mm)
+         (bottom_throat_r (+ 0.35mm
+           (* pedestal_r (cos (deg->rad pitch_limit)))
+           (* joint_z (sin (deg->rad pitch_limit)))))
+         (cutter_len 16mm))
+    (build
+      (shape housing
+        (clip-plane
+          (translate 0 0 5.4mm
+            (chamfer 1.1mm :edges "top"
+              (box 13mm 15mm 12.8mm :align '(center center center))))
+          :origin '(0 0 0) :normal '(0 0 1) :keep "positive"))
+      (shape body_relieved
+        (if has_ball
+          (difference housing
+            (translate ball_x 0 -1mm (cylinder body_relief_r 16mm)))
+          housing))
+      (shape socket_shell
+        (if has_socket
+          (union body_relieved
+            (translate socket_x 0 0 (cylinder socket_outer_r socket_h)))
+          body_relieved))
+      (shape socket_cavity
+        (union
+          (translate socket_x 0 joint_z (sphere cavity_r))
+          (translate socket_x 0 joint_z (cylinder throat_r socket_h))
+          (translate socket_x 0 -1mm (cylinder bottom_throat_r (+ win_bot 1mm)))))
+      (shape neck_cutter_base
+        (translate (- cutter_len) 0 win_center
+          (rotate 90deg 0 90deg
+            (extrude
+              (rounded-rect (* passage_half_w 2) win_h 1mm)
+              cutter_len))))
+      (shape neck_window
+        (translate socket_x 0 0
+          (apply union
+            (map (lambda (yaw) (rotate 0 0 yaw neck_cutter_base))
+              (linspace (- yaw_limit) yaw_limit 7)))))
+      (shape captive_socket
+        (if has_socket
+          (difference socket_shell socket_cavity neck_window)
+          socket_shell))
+      (shape grounded_ball
+        (union
+          (clip-plane
+            (translate ball_x 0 joint_z (sphere ball_r))
+            :origin (list 0 0 ball_flat_z) :normal '(0 0 1) :keep "positive")
+          (translate ball_x 0 0 (cylinder pedestal_r pedestal_h))))
+      (shape neck_bridge
+        (translate neck_start 0 win_center
+          (rotate 90deg 0 90deg
+            (extrude (slot-overall neck_w neck_h) neck_len))))
+      (result
+        (if has_ball
+          (union captive_socket neck_bridge grounded_ball)
+          captive_socket)))))
+
+(model
+  (meta :title "Two-Link Captive Joint Coupon")
+  (params
+    (number joint_clearance 0.55mm :label "Joint radial clearance" :min 0.35 :max 0.8 :step 0.05))
+
+  (part ball_link
+    (coupon-link :joint_clearance joint_clearance :has_socket false))
+
+  (part socket_link
+    (translate 24mm 0 0
+      (coupon-link :joint_clearance joint_clearance :has_ball false)))
+
+  (verify
+    (tag two-free-links)
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 2)))
+
+  (verify
+    (tag closed-coupon)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

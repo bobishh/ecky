@@ -45,23 +45,20 @@ test('worked example manifest names an ordered, runnable toothbrush-holder progr
   }
 });
 
-test('field guide links every toothbrush-holder checkpoint and teaches one final n-ary cut', () => {
-  const book = fs.readFileSync(path.join(root, 'public', 'tutorials', 'ecky-campaign.md'), 'utf8');
+test('Parametric Craft chapter 7 teaches one n-ary subtraction for Voronoi cell cutters', () => {
+  const book = fs.readFileSync(path.join(root, 'public', 'tutorials', 'ecky-book.md'), 'utf8');
 
-  assert.match(book, /^## Level 05: Perforated Toothbrush Holder$/m);
-  assert.match(book, /toothbrush-holder\/01-shell\.ecky/);
-  assert.match(book, /toothbrush-holder\/02-drained-base\.ecky/);
-  assert.match(book, /toothbrush-holder\/03-single-cutter\.ecky/);
-  assert.match(book, /fixtures\/cad\/perf\/toothbrush_holder_versions\.ecky/);
-  assert.match(book, /one n-ary `difference`/i);
+  assert.match(book, /^## Chapter 7: Procedural Geometry and Textured Walls$/m);
+  assert.match(book, /one n-ary subtraction/i);
+  assert.match(book, /\(voronoi-cell\b/);
 });
 
-test('placement lesson uses the mirror signature accepted by the runtime', () => {
-  const book = fs.readFileSync(
+test('reference uses the mirror signature accepted by the runtime', () => {
+  const corpus = fs.readFileSync(
     path.join(root, 'docs', 'books', 'ecky-ir', 'ecky-ir-corpus.md'),
     'utf8',
   );
 
-  assert.match(book, /\(mirror 'x 0 \(box 10 10 10\)\)/);
-  assert.doesNotMatch(book, /\(mirror :normal \(1 0 0\)/);
+  assert.match(corpus, /\(mirror "x" 0 /);
+  assert.doesNotMatch(corpus, /\(mirror :normal \(1 0 0\)/);
 });

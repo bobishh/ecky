@@ -1,6 +1,6 @@
 {
   "name": "ecky-cad",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -38,7 +38,7 @@
     "prepare": "git config core.hooksPath .githooks",
     "build:docs-site": "tsx scripts/build_ecky_ir_docs_site.ts",
     "prebuild": "npm run build:book",
-    "build:farm-assets": "node scripts/render_farm_assets.mjs",
+    "build:book-assets": "node scripts/render_book_assets.mjs",
     "build:hub": "vite build --config sites/hub/vite.config.ts",
     "test:hub": "playwright test --config sites/hub/playwright.config.ts",
     "check:hub": "svelte-check --workspace sites/hub --tsconfig ./tsconfig.json"

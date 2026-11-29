@@ -36,8 +36,8 @@ Read [README.md](README.md). Global working agreements cover BDD, browser consen
 
 ## Documentation sources
 
-- Illustrated book: `docs/books/ecky-ir/introduction.md` plus `missions/01-worm.md` through `missions/06-farm.md`. Older `missions/level-*.md` preserve advanced guided workshop steps; reference source: `docs/books/ecky-ir/ecky-ir-corpus.md`. Edit sources rather than generated copies under `public/`.
-- `npm run sync:book-source` projects reference content and the shared app book; `npm run check:book-source` verifies synchronization. `npm run build:docs-site` packages web docs/examples; `npm run build:book` builds EPUB.
+- Illustrated book (*Parametric Craft*): `docs/books/ecky-ir/introduction.md` plus `chapters/01-first-part.md` through `chapters/08-verification-and-production.md`, with canonical models in `docs/books/ecky-ir/examples/craft/`, studio renders in `assets/craft/`, and SVG diagrams in `assets/diagrams/`. Older `missions/level-*.md` + `missions/manifest.edn` preserve the in-app interactive workshop; reference source: `docs/books/ecky-ir/ecky-ir-corpus.md`. Edit sources rather than generated copies under `public/`.
+- `npm run sync:book-source` projects reference content and the shared app book; `npm run check:book-source` verifies synchronization. `npm run build:docs-site` packages web docs/examples/search index; `npm run build:book` builds multi-file EPUB 3; `npm run build:book-assets` re-renders studio PNGs.
 - Components own shell/navigation/search/loading; substantive docs remain file-backed. Verify content, linked examples, and serving path before adding interactive extras.
 
 ## Requested commits

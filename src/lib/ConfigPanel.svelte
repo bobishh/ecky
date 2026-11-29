@@ -89,6 +89,53 @@
   if (!config.jevClassifier) {
     config.jevClassifier = { enabled: false, apiKey: '' };
   }
+  if (!config.experimentalModules) {
+    config.experimentalModules = { fem: false, sketch: false, capture: false, freecad: false };
+  }
+  if (!Array.isArray(config.customBackends)) {
+    config.customBackends = [];
+  }
+  if (config.selectedCustomBackendId === undefined) {
+    config.selectedCustomBackendId = null;
+  }
+
+  const compiledModules = $derived({
+    fem: runtimeCapabilities?.compiledModules?.fem !== false,
+    sketch: runtimeCapabilities?.compiledModules?.sketch !== false,
+    capture: runtimeCapabilities?.compiledModules?.capture !== false,
+    freecad: runtimeCapabilities?.compiledModules?.freecad !== false,
+  });
+  const experimentalModules = $derived(
+    config.experimentalModules ?? { fem: false, sketch: false, capture: false, freecad: false },
+  );
+  const effectiveFemEnabled = $derived(compiledModules.fem && experimentalModules.fem);
+  const effectiveFreecadEnabled = $derived(compiledModules.freecad && experimentalModules.freecad);
+  const discoveredExternalBackends = $derived(runtimeCapabilities?.externalBackends ?? []);
+  const visibleSection = $derived<ActiveSection>(
+    activeSection === 'compute' && !effectiveFemEnabled ? 'app' : activeSection,
+  );
+
+  function addCustomBackend() {
+    const existing = config.customBackends ?? [];
+    const index = existing.length + 1;
+    config.customBackends = [
+      ...existing,
+      {
+        id: `custom-${index}`,
+        label: `Custom Backend ${index}`,
+        command: '',
+        args: [],
+        enabled: true,
+      },
+    ];
+  }
+
+  function removeCustomBackend(id: string) {
+    config.customBackends = (config.customBackends ?? []).filter((entry) => entry.id !== id);
+    if (config.selectedCustomBackendId === id) {
+      config.selectedCustomBackendId = null;
+    }
+  }
 
   function deriveConnectionType(): ConnectionType {
     if (config.connectionType?.startsWith('provider:')) return 'provider';
@@ -983,15 +1030,17 @@
 
 <div class="config-container">
   <aside class="config-sidebar">
-    <button class="nav-item {activeSection === 'app' ? 'active' : ''}" onclick={() => activeSection = 'app'}>APP</button>
-    <button class="nav-item {activeSection === 'compute' ? 'active' : ''}" onclick={() => activeSection = 'compute'}>COMPUTE</button>
-    <button class="nav-item {activeSection === 'agents' || activeSection === 'engines' ? 'active' : ''}" onclick={() => activeSection = 'agents'}>AGENTS</button>
+    <button class="nav-item {visibleSection === 'app' ? 'active' : ''}" onclick={() => activeSection = 'app'}>APP</button>
+    {#if effectiveFemEnabled}
+      <button class="nav-item {visibleSection === 'compute' ? 'active' : ''}" onclick={() => activeSection = 'compute'}>COMPUTE</button>
+    {/if}
+    <button class="nav-item {visibleSection === 'agents' || visibleSection === 'engines' ? 'active' : ''}" onclick={() => activeSection = 'agents'}>AGENTS</button>
   </aside>
 
   <main class="engine-details">
     <div class="details-scrollable">
       <div class="details-content">
-      {#if activeSection === 'app'}
+      {#if visibleSection === 'app'}
         <section class="ecky-settings-card" aria-label="Ecky settings preview">
           <div class="ecky-settings-card__copy">
             <div class="field-title">ECKY PREVIEW</div>
@@ -1014,27 +1063,110 @@
         {#if runtimeCapabilities}
           <div class="field">
             <div class="field-title">RUNTIME STATUS</div>
-            <div class="field-help">FREECAD: {runtimeCapabilities.freecad.detail}</div>
-            <div class="field-help">NATIVE: {runtimeCapabilities.mesh.detail}</div>
+            <div class="field-help">NATIVE OCCT: {runtimeCapabilities.directOcct.detail}</div>
+            {#if effectiveFreecadEnabled}
+              <div class="field-help">FREECAD: {runtimeCapabilities.freecad.detail}</div>
+            {/if}
+            {#each discoveredExternalBackends as backend (backend.id)}
+              <div class="field-help">
+                BACKEND {backend.id.toUpperCase()} ({backend.source}): {backend.available ? backend.detail : `unavailable — ${backend.detail}`}
+              </div>
+            {/each}
           </div>
         {/if}
 
         <div class="field">
-          <div class="prompt-header">
-            <label for="freecad-cmd">FREECAD COMMAND / APP</label>
-            <button class="btn btn-xs btn-ghost" onclick={() => config.freecadCmd = ''}>AUTO DISCOVER</button>
-          </div>
-          <input
-            id="freecad-cmd"
-            type="text"
-            class="input-mono"
-            placeholder="/Applications/FreeCAD.app or /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"
-            bind:value={config.freecadCmd}
-          />
+          <div class="field-title">EXPERIMENTAL MODULES</div>
           <div class="field-help">
-            Leave blank to auto-detect via `FREECAD_CMD`, PATH, or standard macOS FreeCAD locations.
+            Core CAD stays lean by default. Enable optional modules below and save to show them in the workbench.
           </div>
+          {#if config.experimentalModules}
+            <label class="checkbox-label">
+              <input type="checkbox" bind:checked={config.experimentalModules.sketch} disabled={!compiledModules.sketch} />
+              Sketch &amp; Live Paper {!compiledModules.sketch ? '(not in this build)' : ''}
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" bind:checked={config.experimentalModules.capture} disabled={!compiledModules.capture} />
+              External Shapes &amp; Capture {!compiledModules.capture ? '(not in this build)' : ''}
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" bind:checked={config.experimentalModules.fem} disabled={!compiledModules.fem} />
+              FEM / Structural Analysis {!compiledModules.fem ? '(not in this build)' : ''}
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" bind:checked={config.experimentalModules.freecad} disabled={!compiledModules.freecad} />
+              FreeCAD Backend &amp; FCStd Import {!compiledModules.freecad ? '(not in this build)' : ''}
+            </label>
+          {/if}
         </div>
+
+        <div class="field">
+          <div class="prompt-header">
+            <div class="field-title">EXTERNAL LOWERING BACKENDS</div>
+            <button class="btn btn-xs" type="button" onclick={addCustomBackend}>+ ADD BACKEND</button>
+          </div>
+          <div class="field-help">
+            Add executables implementing the <code>CoreProgram</code> JSON lowering protocol (or place <code>ecky-backend-&lt;id&gt;</code> on PATH).
+          </div>
+          {#if (config.customBackends ?? []).length > 0}
+            <div class="asset-list">
+              {#each config.customBackends ?? [] as backend (backend.id)}
+                <div class="asset-row" style="flex-wrap: wrap; gap: 6px;">
+                  <input
+                    type="text"
+                    class="input-mono"
+                    style="width: 110px;"
+                    placeholder="id"
+                    aria-label="Backend id"
+                    bind:value={backend.id}
+                  />
+                  <input
+                    type="text"
+                    class="input-mono"
+                    style="width: 130px;"
+                    placeholder="Label"
+                    aria-label="Backend label"
+                    bind:value={backend.label}
+                  />
+                  <input
+                    type="text"
+                    class="input-mono"
+                    style="flex: 1; min-width: 160px;"
+                    placeholder="/path/to/ecky-backend-openscad"
+                    aria-label="Backend command"
+                    bind:value={backend.command}
+                  />
+                  <label class="checkbox-label" style="margin: 0;">
+                    <input type="checkbox" bind:checked={backend.enabled} />
+                    ON
+                  </label>
+                  <button class="btn btn-xs btn-ghost" type="button" onclick={() => removeCustomBackend(backend.id)} title="Remove">✕</button>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="field-help">No custom backends configured. PATH plugins (<code>ecky-backend-*</code>) are discovered automatically.</div>
+          {/if}
+        </div>
+
+        {#if effectiveFreecadEnabled}
+          <div class="field">
+            <div class="prompt-header">
+              <label for="freecad-cmd">FREECAD COMMAND / APP</label>
+              <button class="btn btn-xs btn-ghost" onclick={() => config.freecadCmd = ''}>AUTO DISCOVER</button>
+            </div>
+            <input
+              id="freecad-cmd"
+              type="text"
+              class="input-mono"
+              placeholder="/Applications/FreeCAD.app or /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"
+              bind:value={config.freecadCmd}
+            />
+            <div class="field-help">
+              Leave blank to auto-detect via `FREECAD_CMD`, PATH, or standard macOS FreeCAD locations.
+            </div>
+          </div>
+        {/if}
 
         <div class="field">
           <div class="prompt-header">
@@ -1248,7 +1380,7 @@
           {/if}
         </div>
 
-      {:else if activeSection === 'compute'}
+      {:else if visibleSection === 'compute'}
         <div class="field">
           <div class="field-title">FEM / TOPOLOGY COMPUTE</div>
           <div class="field-help">Global execution policy. Solver derives internal solve limits; tasks never supply them.</div>
@@ -1280,7 +1412,7 @@
         </div>
         <div class="field-help">Threads: 0 = automatic. Limits stop work safely and preserve resumable state.</div>
 
-      {:else if activeSection === 'agents'}
+      {:else if visibleSection === 'agents'}
         <div class="field">
           <div class="field-title">CONNECTION TYPE</div>
           <div class="conn-type-row">
@@ -1301,36 +1433,48 @@
 
         <div class="field">
           <div class="field-title">DEFAULT AUTHORING CONTEXT</div>
-          <div class="field-help" style="margin-bottom: 6px;">SOURCE</div>
-          <div class="conn-type-row">
-            <button
-              class="conn-type-btn {config.defaultSourceLanguage === 'legacyPython' ? 'active' : ''}"
-              onclick={setDefaultFreecadContext}
-              disabled={runtimeCapabilities ? !runtimeCapabilities.freecad.available : false}
-              title={runtimeCapabilities && !runtimeCapabilities.freecad.available ? runtimeCapabilities.freecad.detail : undefined}
-            >FREECAD PYTHON</button>
-            <button
-              class="conn-type-btn {config.defaultSourceLanguage === 'ecky' ? 'active' : ''}"
-              onclick={setDefaultEckyIrContext}
-            >ECKY</button>
-          </div>
-          {#if config.defaultSourceLanguage === 'ecky'}
-            <div class="field-help" style="margin-top: 8px; margin-bottom: 6px;">BACKEND FOR ECKY</div>
-            <div class="conn-type-row" style="margin-top: 6px;">
+          {#if effectiveFreecadEnabled}
+            <div class="field-help" style="margin-bottom: 6px;">SOURCE</div>
+            <div class="conn-type-row">
               <button
-                class="conn-type-btn {config.defaultGeometryBackend === 'freecad' ? 'active' : ''}"
-                onclick={() => { config.defaultGeometryBackend = 'freecad'; }}
+                class="conn-type-btn {config.defaultSourceLanguage === 'legacyPython' ? 'active' : ''}"
+                onclick={() => { config.selectedCustomBackendId = null; setDefaultFreecadContext(); }}
                 disabled={runtimeCapabilities ? !runtimeCapabilities.freecad.available : false}
                 title={runtimeCapabilities && !runtimeCapabilities.freecad.available ? runtimeCapabilities.freecad.detail : undefined}
-              >FREECAD</button>
+              >FREECAD PYTHON</button>
               <button
-                class="conn-type-btn {config.defaultGeometryBackend === 'mesh' ? 'active' : ''}"
-                onclick={() => { config.defaultGeometryBackend = 'mesh'; }}
-              >NATIVE</button>
+                class="conn-type-btn {config.defaultSourceLanguage === 'ecky' ? 'active' : ''}"
+                onclick={setDefaultEckyIrContext}
+              >ECKY</button>
+            </div>
+          {/if}
+          {#if config.defaultSourceLanguage === 'ecky'}
+            <div class="field-help" style="margin-top: 8px; margin-bottom: 6px;">BACKEND FOR ECKY</div>
+            <div class="conn-type-row" style="margin-top: 6px; flex-wrap: wrap;">
+              <button
+                class="conn-type-btn {config.defaultGeometryBackend === 'mesh' && !config.selectedCustomBackendId ? 'active' : ''}"
+                onclick={() => { config.defaultGeometryBackend = 'mesh'; config.selectedCustomBackendId = null; }}
+              >NATIVE (OCCT)</button>
+              {#if effectiveFreecadEnabled}
+                <button
+                  class="conn-type-btn {config.defaultGeometryBackend === 'freecad' && !config.selectedCustomBackendId ? 'active' : ''}"
+                  onclick={() => { config.defaultGeometryBackend = 'freecad'; config.selectedCustomBackendId = null; }}
+                  disabled={runtimeCapabilities ? !runtimeCapabilities.freecad.available : false}
+                  title={runtimeCapabilities && !runtimeCapabilities.freecad.available ? runtimeCapabilities.freecad.detail : undefined}
+                >FREECAD</button>
+              {/if}
+              {#each discoveredExternalBackends as backend (backend.id)}
+                <button
+                  class="conn-type-btn {config.selectedCustomBackendId === backend.id ? 'active' : ''}"
+                  onclick={() => { config.defaultGeometryBackend = 'mesh'; config.selectedCustomBackendId = backend.id; }}
+                  disabled={!backend.available}
+                  title={backend.detail}
+                >{backend.label.toUpperCase()}</button>
+              {/each}
             </div>
           {/if}
           <div class="field-help">
-            New generated threads inherit this source and backend by default. Imported FCStd threads stay FreeCAD Python.
+            New generated threads inherit this source and backend by default. External backends lower the canonical <code>CoreProgram</code> JSON IR.
           </div>
         </div>
 
@@ -1650,7 +1794,7 @@
           </div>
         {/if}
 
-      {:else if activeSection === 'engines' && selectedEngine}
+      {:else if visibleSection === 'engines' && selectedEngine}
           <button class="back-link" onclick={() => activeSection = 'agents'}>← AGENTS</button>
           <div class="field-row">
             <div class="field flex-2">
@@ -1771,7 +1915,7 @@
           <div class="danger-zone">
             <button class="btn btn-xs btn-ghost" onclick={() => removeEngine(selectedEngine.id)}>REMOVE ENGINE</button>
           </div>
-      {:else if activeSection === 'engines'}
+      {:else if visibleSection === 'engines'}
         <div class="no-engine">
           <p>No engine selected. Add one to begin.</p>
           <button class="btn btn-primary" onclick={addEngine}>ADD FIRST ENGINE</button>

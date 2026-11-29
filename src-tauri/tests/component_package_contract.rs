@@ -372,6 +372,9 @@ fn test_config() -> Config {
         max_verify_attempts: 0,
         geometry_cache_gib: None,
         projects_root: None,
+        experimental_modules: Default::default(),
+        custom_backends: Vec::new(),
+        selected_custom_backend_id: None,
         fem_compute: Default::default(),
     }
 }
@@ -2082,6 +2085,7 @@ async fn runtime_bundle_component_package_project_preserves_explicit_ui_contract
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         })
         .expect("serialize manifest"),
     )
@@ -2371,6 +2375,7 @@ async fn runtime_bundle_component_package_project_rejects_unknown_runtime_target
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         })
         .expect("serialize manifest"),
     )

@@ -2092,6 +2092,7 @@ export type CodexTakeoverSnapshot = { binding: CodexTakeoverBinding; messages: C
 export type CodexVoiceConnection = { threadId: string; sessionId: string; sdp: string }
 export type CodexVoiceStartInput = { eckyThreadId: string; sessionId: string; sdp: string }
 export type CodexVoiceStopInput = { eckyThreadId: string; sessionId: string }
+export type CompiledModuleCapabilities = { fem: boolean; sketch: boolean; capture: boolean; freecad: boolean }
 export type ComponentDefinition = { componentId: string; version: string; displayName: string; sourceRef?: string | null;
 /**
  * Optional live-reference export symbol selecting the top-level
@@ -2193,14 +2194,22 @@ export type ComponentPort = { portId: string; typeId: string; targetIds?: string
 export type ComponentStoreGcReport = { deletedPackageDigests: string[]; retainedPackageDigests: string[] }
 export type Config = { cairn?: CairnConfig | null; engines: Engine[]; selectedEngineId: string; freecadCmd?: string; cadTextFontPath?: string; freecadLibraryRoots?: string[]; assets?: Asset[]; microwave?: MicrowaveConfig | null; voice?: VoiceConfig; mcp?: McpConfig; femCompute?: FemComputeConfig; hasSeenOnboarding?: boolean; connectionType?: string | null; providerModels?: ProviderModels; jevClassifier?: JevClassifierConfig; defaultEngineKind?: EngineKind; defaultSourceLanguage?: SourceLanguage; defaultGeometryBackend?: GeometryBackend; maxGenerationAttempts?: number; maxVerifyAttempts?: number;
 /**
- * Budget for rebuildable historical geometry. Missing uses the default.
- */
-geometryCacheGib?: number | null;
-/**
  * Filesystem root for exported project folders. Blank/None uses the
  * default `<app_data>/projects`. See `filesystem-project-mirror`.
  */
-projectsRoot?: string | null }
+projectsRoot?: string | null;
+/**
+ * Opt-in visibility for experimental / non-core modules (FEM, Sketch/Live Paper, Capture, FreeCAD).
+ */
+experimentalModules?: ExperimentalModulesConfig;
+/**
+ * Configured external `CoreProgram` lowering backend plugins.
+ */
+customBackends?: CustomCadBackend[];
+/**
+ * Active external lowering backend id when rendering `.ecky` via a plugin instead of built-in Native/FreeCAD.
+ */
+selectedCustomBackendId?: string | null }
 export type ControlPrimitive = { primitiveId: string; label: string; kind: ControlPrimitiveKind; source?: ControlViewSource; partIds?: string[]; bindings?: PrimitiveBinding[]; editable: boolean; order?: number }
 export type ControlPrimitiveKind = "number" | "toggle" | "choice"
 export type ControlRelation = { relationId: string; sourcePrimitiveId: string; targetPrimitiveId: string; mode: ControlRelationMode; scale?: number; offset?: number; enabled?: boolean }
@@ -2214,6 +2223,7 @@ export type CorrespondenceGraph = { edges: CorrespondenceEdge[] }
 export type CreateDesignThreadIntent = { mode: DesignThreadCreationMode; title?: string | null; source?: string | null; baseThreadId?: string | null; baseMessageId?: string | null }
 export type CreateDesignThreadResponse = { threadId: string; sourceDocument: CreatedThreadSourceDocument; initialVersionId?: string | null; snapshotId?: string | null; parserMatched?: boolean | null; initialVersionError?: AppError | null; workspace: WorkspaceProjection }
 export type CreatedThreadSourceDocument = { folder: string; file: string; source: string }
+export type CustomCadBackend = { id: string; label: string; command: string; args?: string[]; enabled?: boolean }
 export type CycleDefinition = { objective: string; acceptanceCriteria?: string[]; hardConstraints?: string[]; softPreferences?: string[] }
 export type CycleEvent = { eventId: string; cycleId: string; sequence: number; eventType: CycleEventType; phase: CyclePhase; sourceVersionId?: string | null; resultVersionId?: string | null; evidenceRef?: string | null; rawError?: string | null; renderSnapshotId?: string | null; artifactDigest?: string | null; route?: CycleRouteMetadata | null; plan?: PlanProposal | null; question?: string | null; blockedDecision?: string | null; answer?: string | null; timestamp: number }
 export type CycleEventType = "started" | "planAccepted" | "buildStarted" | "buildUnchanged" | "versionAppended" | "verificationRecorded" | "decisionRecorded" | "providerFailed" | "modelCallRecorded" | "answered" | "stopped" | "interrupted"
@@ -2283,12 +2293,14 @@ export type ErrorLayer =
  */
 "backend"
 export type ExistingCaptureTarget = { threadId: string; messageId?: string | null; source: string; sourceLanguage: string }
+export type ExperimentalModulesConfig = { fem?: boolean; sketch?: boolean; capture?: boolean; freecad?: boolean }
 export type ExplorationRunKind = "interactive" | "controller"
 export type ExplorationRunOutput = { requestId: string; threadId: string; cycleId?: string | null; phase: ExplorationRunPhase; messageId: string; design?: DesignOutput | null; artifactBundle?: ArtifactBundle | null; modelManifest?: ModelManifest | null; structuralVerification?: StructuralVerificationResult | null; usage?: UsageSummary | null; responseText?: string | null; rawError?: string | null; publicationAllowed: boolean }
 export type ExplorationRunPhase = "queued" | "planning" | "building" | "verifying" | "deciding" | "awaitingInput" | "completed" | "stopped" | "interrupted" | "superseded" | "failed"
 export type ExplorationRunProjection = { run: ExplorationRunOutput; message?: Message | null; snapshotId?: string | null }
 export type ExportArtifact = { label: string; format: string; path: string; role: string; geometryProvenance?: GeometryProvenance | null }
 export type ExportPartInput = { label: string; path: string; objectName?: string | null; partId?: string | null; displayColor?: string | null; placementFrame?: PortFrame | null }
+export type ExternalBackendCapability = { id: string; label: string; command: string; available: boolean; detail: string; supportsDisplayTier: boolean; supportsStep: boolean; source: string }
 export type ExternalShapeEditIntent = { action: "applyPlaneCrop"; nodeId: number; expectedMeshContentDigest: string; anchors: CaptureSurfaceAnchor[]; keepPositive: boolean; replaceCropNodeId?: number | null } | { action: "removePlaneCrop"; nodeId: number; cropNodeId: number } | { action: "applySurfaceTrim"; schemaVersion: number; nodeId: number; expectedMeshContentDigest: string; loopAnchors: CaptureSurfaceAnchor[]; keepSeed: CaptureSurfaceAnchor; pathMode: SurfaceTrimPathMode; capMode: SurfaceTrimCapMode; replaceTrimNodeId?: number | null } | { action: "removeSurfaceTrim"; nodeId: number; trimNodeId: number }
 export type ExternalShapePlaneCrop = { nodeId: number; origin: [number, number, number]; normal: [number, number, number]; keepPositive: boolean }
 export type ExternalShapeSource = { nodeId: number; partKey: string; path: string; displayName: string; sourceDigest: string; contentDigest: string | null; byteLength: number | null; exists: boolean; planeCrops: ExternalShapePlaneCrop[]; surfaceTrims: ExternalShapeSurfaceTrim[] }
@@ -2462,7 +2474,7 @@ export type MessageVisualKind = "conceptPreview"
 export type MicrowaveConfig = { humId?: string | null; dingId?: string | null; muted?: boolean }
 export type MissionCoreIrEvaluation = { matched: boolean }
 export type ModelCatalogProjection = { config: Config; models: string[] }
-export type ModelManifest = { schemaVersion?: number; modelId: string; sourceKind: ModelSourceKind; sourceDigest?: string | null; coreDigest?: string | null; astSchemaVersion?: number | null; engineKind?: EngineKind; sourceLanguage?: SourceLanguage; geometryBackend?: GeometryBackend; document: DocumentMetadata; parts?: PartBinding[]; parameterGroups?: ParameterGroup[]; controlPrimitives?: ControlPrimitive[]; controlRelations?: ControlRelation[]; controlViews?: ControlView[]; previewViews?: PreviewView[]; advisories?: Advisory[]; selectionTargets?: SelectionTarget[]; measurementAnnotations?: MeasurementAnnotation[]; taggedAnchors: Partial<{ [key in string]: TaggedAnchorBinding }>; featureGraph?: FeatureGraph | null; correspondenceGraph?: CorrespondenceGraph | null; analysisDeclarations: AnalysisDeclarationBinding[]; warnings?: string[]; enrichmentState?: ManifestEnrichmentState; geometryProvenance?: GeometryProvenance | null; componentImportOrigins?: ComponentImportOrigin[]; componentPlacementEvidence?: ComponentPlacementEvidence[]; assemblyTree?: AssemblyNode[] }
+export type ModelManifest = { schemaVersion?: number; modelId: string; sourceKind: ModelSourceKind; sourceDigest?: string | null; coreDigest?: string | null; astSchemaVersion?: number | null; engineKind?: EngineKind; sourceLanguage?: SourceLanguage; geometryBackend?: GeometryBackend; document: DocumentMetadata; parts?: PartBinding[]; parameterGroups?: ParameterGroup[]; controlPrimitives?: ControlPrimitive[]; controlRelations?: ControlRelation[]; controlViews?: ControlView[]; previewViews?: PreviewView[]; advisories?: Advisory[]; selectionTargets?: SelectionTarget[]; measurementAnnotations?: MeasurementAnnotation[]; taggedAnchors: Partial<{ [key in string]: TaggedAnchorBinding }>; featureGraph?: FeatureGraph | null; correspondenceGraph?: CorrespondenceGraph | null; analysisDeclarations: AnalysisDeclarationBinding[]; warnings?: string[]; enrichmentState?: ManifestEnrichmentState; geometryProvenance?: GeometryProvenance | null; componentImportOrigins?: ComponentImportOrigin[]; componentPlacementEvidence?: ComponentPlacementEvidence[]; assemblyTree?: AssemblyNode[]; dragHandles?: ParameterDragHandle[] }
 export type ModelSourceKind = "generated" | "importedFcstd" | "importedStep" | "importedMesh"
 export type OpenCampaignProjectIntent = { kind: "start"; definitionId: string } | { kind: "resume"; runId: string }
 export type OpenCampaignProjectResult = { run: CampaignRun; step: CampaignStepPayload }
@@ -2473,6 +2485,7 @@ export type PackageDependency = { packageId: string; version: string }
 export type PackageDistribution = { files: string[]; license?: string | null; repository?: string | null; dependencies?: PackageDependency[] }
 export type PackageVisibility = "source" | "compiled" | "locked" | "private"
 export type ParamValue = string | number | boolean | null
+export type ParameterDragHandle = { handleId: string; partId: string; parameterKey: string; label: string; origin: [number, number, number]; axis: [number, number, number]; valuePerMm: number; min?: number | null; max?: number | null; step?: number | null }
 export type ParameterGhostPartMesh = { partId: string; stlPath: string }
 export type ParameterGhostPreview = { modelStlPath: string | null; partMeshes?: ParameterGhostPartMesh[] }
 export type ParameterGhostPreviewInput = { threadId: string; targetMessageId: string; parameters: Partial<{ [key in string]: ParamValue }>; requestId: string }
@@ -2593,7 +2606,7 @@ export type ResolveViewportScreenshotInput = { requestId: string; dataUrl: strin
 export type ReviewDrawingProfileRequest = { evidenceId: string; primitives: DrawingPrimitive[] }
 export type RuntimeAuthoringContext = { engineKind: EngineKind; sourceLanguage: SourceLanguage; geometryBackend: GeometryBackend }
 export type RuntimeBackendCapability = { available: boolean; detail: string; path?: string | null }
-export type RuntimeCapabilities = { freecad: RuntimeBackendCapability; build123D: RuntimeBackendCapability; directOcct: RuntimeBackendCapability; mesh: RuntimeBackendCapability; recommendedAuthoringContext: RuntimeAuthoringContext }
+export type RuntimeCapabilities = { freecad: RuntimeBackendCapability; build123D: RuntimeBackendCapability; directOcct: RuntimeBackendCapability; mesh: RuntimeBackendCapability; recommendedAuthoringContext: RuntimeAuthoringContext; compiledModules?: CompiledModuleCapabilities; externalBackends?: ExternalBackendCapability[] }
 export type SaveSketchPreviewDraftRequest = { scopeId?: string | null; newScope?: boolean; draftSource: SketchDraftSource; artifactBundle: ArtifactBundle; sketchDocument?: SketchDocument | null }
 export type SelectOption = { label: string; value: SelectValue }
 export type SelectValue = string | number

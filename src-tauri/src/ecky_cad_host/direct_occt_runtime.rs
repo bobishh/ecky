@@ -16,13 +16,15 @@ use crate::contracts::{
     AnalysisDeclarationBinding, AppError, AppResult, ArtifactBundle, DesignParams,
     DocumentMetadata, EngineKind, EnrichmentStatus, ExportArtifact, FeatureGraph, FeatureNode,
     GeometryBackend, GeometryProvenance, GeometryRepresentation, ManifestBounds,
-    ManifestEnrichmentState, ModelManifest, ModelSourceKind, ParameterGroup, PartBinding,
-    PreviewView, PreviewViewOffset, SelectionTarget, SelectionTargetKind, SourceLanguage,
-    SourceRef, ViewerEdgePoint, ViewerEdgeTarget, ViewerFaceTarget, MODEL_RUNTIME_SCHEMA_VERSION,
+    ManifestEnrichmentState, ModelManifest, ModelSourceKind, ParameterDragHandle, ParameterGroup,
+    PartBinding, PreviewView, PreviewViewOffset, SelectionTarget, SelectionTargetKind,
+    SourceLanguage, SourceRef, ViewerEdgePoint, ViewerEdgeTarget, ViewerFaceTarget,
+    MODEL_RUNTIME_SCHEMA_VERSION,
 };
 use crate::ecky_core_ir::{
-    CoreMetadataValue, CoreNode, CoreNodeKind, CoreOperation, CorePart, CorePrimitive, CoreProgram,
-    CoreReference, CoreSelectorTagDecl,
+    CoreLiteral, CoreMetadataValue, CoreNode, CoreNodeKind, CoreOperation, CoreParameter,
+    CoreParameterKind, CorePart, CorePrimitive, CoreProgram, CoreReference, CoreSelectorTagDecl,
+    CoreSurfaceOp, CoreSymbol, CoreTransformOp, ParamId,
 };
 use crate::ecky_ir::mesh_asset::{IndexedMeshAsset, MeshAssetSource};
 use crate::models::PathResolver;
@@ -562,7 +564,7 @@ pub(crate) fn render_core_program_runtime_bundle(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DirectOcctRenderTier {
+pub enum DirectOcctRenderTier {
     Production,
     Display,
 }
@@ -865,6 +867,7 @@ pub(crate) fn render_core_program_runtime_bundle_with_tier(
     }
     manifest.assembly_tree =
         crate::contracts::build_assembly_tree(&manifest.parts, &manifest.component_import_origins);
+    manifest.drag_handles = build_parameter_drag_handles(program, &part_bounds);
     let stored = crate::model_runtime::write_runtime_bundle(app, &model_id, &bundle, &manifest)?;
     write_complete_cached_bundle_digests(&bundle_dir, &stored.0)?;
     remember_complete_cached_bundle(&bundle_dir, &content_hash, &stored);
@@ -1347,6 +1350,7 @@ fn build_direct_occt_manifest_with_program_provenance(
         },
 
         assembly_tree: Vec::new(),
+        drag_handles: Vec::new(),
     })
 }
 
@@ -1584,6 +1588,404 @@ fn direct_occt_part_bindings_with_provenance(
             }
         })
         .collect()
+}
+
+fn resolve_linear_param_ref(
+    node: &CoreNode,
+    numeric_params: &HashMap<ParamId, &CoreParameter>,
+    locals: &HashMap<String, (ParamId, f64)>,
+) -> Option<(ParamId, f64)> {
+    match &node.kind {
+        CoreNodeKind::Reference(CoreReference::Parameter(id)) => {
+            numeric_params.get(id).map(|_| (*id, 1.0))
+        }
+        CoreNodeKind::Reference(CoreReference::Local(name)) => locals.get(name).copied(),
+        CoreNodeKind::Call {
+            op: CoreOperation::Custom(name),
+            args,
+            ..
+        } if args.len() == 2 => {
+            let left_lit = match &args[0].kind {
+                CoreNodeKind::Literal(CoreLiteral::Number(value)) => Some(*value),
+                _ => None,
+            };
+            let right_lit = match &args[1].kind {
+                CoreNodeKind::Literal(CoreLiteral::Number(value)) => Some(*value),
+                _ => None,
+            };
+            let left_param = resolve_linear_param_ref(&args[0], numeric_params, locals);
+            let right_param = resolve_linear_param_ref(&args[1], numeric_params, locals);
+            match name.as_str() {
+                "+" => match (left_param, right_lit, right_param, left_lit) {
+                    (Some((id, scale)), Some(_), None, _) => Some((id, scale)),
+                    (None, _, Some((id, scale)), Some(_)) => Some((id, scale)),
+                    _ => None,
+                },
+                "-" => match (left_param, right_lit, right_param, left_lit) {
+                    (Some((id, scale)), Some(_), None, _) => Some((id, scale)),
+                    (None, _, Some((id, scale)), Some(_)) => Some((id, -scale)),
+                    _ => None,
+                },
+                "*" => match (left_param, right_lit, right_param, left_lit) {
+                    (Some((id, scale)), Some(k), None, _) if k.abs() > 1e-9 => {
+                        Some((id, scale * k))
+                    }
+                    (None, _, Some((id, scale)), Some(k)) if k.abs() > 1e-9 => {
+                        Some((id, scale * k))
+                    }
+                    _ => None,
+                },
+                "/" => match (left_param, right_lit, right_param) {
+                    (Some((id, scale)), Some(k), None) if k.abs() > 1e-9 => Some((id, scale / k)),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn keyword_is_centered_axis(
+    keywords: &[crate::ecky_core_ir::CoreKeywordArg],
+    axis_idx: usize,
+) -> bool {
+    let Some(align_kw) = keywords.iter().find(|kw| kw.name == "align") else {
+        return false;
+    };
+    match &align_kw.source_node().kind {
+        CoreNodeKind::Literal(CoreLiteral::Symbol(CoreSymbol::Center)) => true,
+        CoreNodeKind::List(items) => matches!(
+            items.get(axis_idx).map(|item| &item.kind),
+            Some(CoreNodeKind::Literal(CoreLiteral::Symbol(
+                CoreSymbol::Center
+            )))
+        ),
+        _ => false,
+    }
+}
+
+fn keyword_is_symmetric(keywords: &[crate::ecky_core_ir::CoreKeywordArg]) -> bool {
+    keywords.iter().any(|kw| {
+        kw.name == "symmetric"
+            && matches!(
+                kw.source_node().kind,
+                CoreNodeKind::Literal(CoreLiteral::Boolean(true))
+            )
+    })
+}
+
+fn collect_drag_handles_for_node(
+    part_id: &str,
+    node: &CoreNode,
+    bounds: &ManifestBounds,
+    numeric_params: &HashMap<ParamId, &CoreParameter>,
+    locals: &HashMap<String, (ParamId, f64)>,
+    seen_keys: &mut BTreeSet<String>,
+    out: &mut Vec<ParameterDragHandle>,
+) {
+    let x_mid = (bounds.x_min + bounds.x_max) * 0.5;
+    let y_mid = (bounds.y_min + bounds.y_max) * 0.5;
+    let z_mid = (bounds.z_min + bounds.z_max) * 0.5;
+
+    let mut push_handle =
+        |arg: &CoreNode, origin: [f64; 3], axis: [f64; 3], geometry_factor: f64| {
+            let Some((param_id, linear_scale)) =
+                resolve_linear_param_ref(arg, numeric_params, locals)
+            else {
+                return;
+            };
+            let Some(param) = numeric_params.get(&param_id) else {
+                return;
+            };
+            let denom = linear_scale * geometry_factor;
+            if denom.abs() < 1e-9 || !seen_keys.insert(param.key.clone()) {
+                return;
+            }
+            let value_per_mm = 1.0 / denom;
+            let label = if param.label.trim().is_empty() {
+                param.key.clone()
+            } else {
+                param.label.clone()
+            };
+            out.push(ParameterDragHandle {
+                handle_id: format!("drag:{part_id}:{}", param.key),
+                part_id: part_id.to_string(),
+                parameter_key: param.key.clone(),
+                label,
+                origin,
+                axis,
+                value_per_mm,
+                min: param.constraints.min,
+                max: param.constraints.max,
+                step: param.constraints.step,
+            });
+        };
+
+    match &node.kind {
+        CoreNodeKind::Call { op, args, keywords } => {
+            match op {
+                CoreOperation::Primitive(CorePrimitive::Box) => {
+                    if let Some(arg) = args.first() {
+                        let factor = if keyword_is_centered_axis(keywords, 0) {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        push_handle(arg, [bounds.x_max, y_mid, z_mid], [1.0, 0.0, 0.0], factor);
+                    }
+                    if let Some(arg) = args.get(1) {
+                        let factor = if keyword_is_centered_axis(keywords, 1) {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        push_handle(arg, [x_mid, bounds.y_max, z_mid], [0.0, 1.0, 0.0], factor);
+                    }
+                    if let Some(arg) = args.get(2) {
+                        let factor = if keyword_is_centered_axis(keywords, 2) {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        push_handle(arg, [x_mid, y_mid, bounds.z_max], [0.0, 0.0, 1.0], factor);
+                    }
+                }
+                CoreOperation::Primitive(CorePrimitive::Sphere) => {
+                    if let Some(arg) = args.first() {
+                        push_handle(arg, [bounds.x_max, y_mid, z_mid], [1.0, 0.0, 0.0], 1.0);
+                    }
+                }
+                CoreOperation::Primitive(CorePrimitive::Cylinder) => {
+                    if let Some(arg) = args.first() {
+                        push_handle(arg, [bounds.x_max, y_mid, z_mid], [1.0, 0.0, 0.0], 1.0);
+                    }
+                    if let Some(arg) = args.get(1) {
+                        let factor = if keyword_is_centered_axis(keywords, 2) {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        push_handle(arg, [x_mid, y_mid, bounds.z_max], [0.0, 0.0, 1.0], factor);
+                    }
+                }
+                CoreOperation::Primitive(CorePrimitive::Cone) => {
+                    if let Some(arg) = args.first() {
+                        push_handle(
+                            arg,
+                            [bounds.x_max, y_mid, bounds.z_min],
+                            [1.0, 0.0, 0.0],
+                            1.0,
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        push_handle(
+                            arg,
+                            [bounds.x_max, y_mid, bounds.z_max],
+                            [1.0, 0.0, 0.0],
+                            1.0,
+                        );
+                    }
+                    if let Some(arg) = args.get(2) {
+                        let factor = if keyword_is_centered_axis(keywords, 2) {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        push_handle(arg, [x_mid, y_mid, bounds.z_max], [0.0, 0.0, 1.0], factor);
+                    }
+                }
+                CoreOperation::Surface(CoreSurfaceOp::Extrude) => {
+                    let factor = if keyword_is_symmetric(keywords) {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    for arg in args {
+                        if resolve_linear_param_ref(arg, numeric_params, locals).is_some() {
+                            push_handle(arg, [x_mid, y_mid, bounds.z_max], [0.0, 0.0, 1.0], factor);
+                            break;
+                        }
+                    }
+                }
+                CoreOperation::Transform(CoreTransformOp::Translate) => {
+                    if let Some(arg) = args.first() {
+                        push_handle(arg, [bounds.x_max, y_mid, z_mid], [1.0, 0.0, 0.0], 1.0);
+                    }
+                    if let Some(arg) = args.get(1) {
+                        push_handle(arg, [x_mid, bounds.y_max, z_mid], [0.0, 1.0, 0.0], 1.0);
+                    }
+                    if let Some(arg) = args.get(2) {
+                        push_handle(arg, [x_mid, y_mid, bounds.z_max], [0.0, 0.0, 1.0], 1.0);
+                    }
+                }
+                _ => {}
+            }
+            for arg in args {
+                collect_drag_handles_for_node(
+                    part_id,
+                    arg,
+                    bounds,
+                    numeric_params,
+                    locals,
+                    seen_keys,
+                    out,
+                );
+            }
+        }
+        CoreNodeKind::Let { bindings, body } => {
+            let mut next_locals = locals.clone();
+            for binding in bindings {
+                if let Some(resolved) =
+                    resolve_linear_param_ref(&binding.value, numeric_params, &next_locals)
+                {
+                    next_locals.insert(binding.name.clone(), resolved);
+                }
+                collect_drag_handles_for_node(
+                    part_id,
+                    &binding.value,
+                    bounds,
+                    numeric_params,
+                    &next_locals,
+                    seen_keys,
+                    out,
+                );
+            }
+            collect_drag_handles_for_node(
+                part_id,
+                body,
+                bounds,
+                numeric_params,
+                &next_locals,
+                seen_keys,
+                out,
+            );
+        }
+        CoreNodeKind::Build { bindings, result } => {
+            for binding in bindings {
+                collect_drag_handles_for_node(
+                    part_id,
+                    &binding.value,
+                    bounds,
+                    numeric_params,
+                    locals,
+                    seen_keys,
+                    out,
+                );
+            }
+            collect_drag_handles_for_node(
+                part_id,
+                result,
+                bounds,
+                numeric_params,
+                locals,
+                seen_keys,
+                out,
+            );
+        }
+        CoreNodeKind::Group(items) | CoreNodeKind::List(items) => {
+            for item in items {
+                collect_drag_handles_for_node(
+                    part_id,
+                    item,
+                    bounds,
+                    numeric_params,
+                    locals,
+                    seen_keys,
+                    out,
+                );
+            }
+        }
+        CoreNodeKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_drag_handles_for_node(
+                part_id,
+                then_branch,
+                bounds,
+                numeric_params,
+                locals,
+                seen_keys,
+                out,
+            );
+            collect_drag_handles_for_node(
+                part_id,
+                else_branch,
+                bounds,
+                numeric_params,
+                locals,
+                seen_keys,
+                out,
+            );
+        }
+        CoreNodeKind::Apply { args, list, .. } => {
+            for arg in args {
+                collect_drag_handles_for_node(
+                    part_id,
+                    arg,
+                    bounds,
+                    numeric_params,
+                    locals,
+                    seen_keys,
+                    out,
+                );
+            }
+            collect_drag_handles_for_node(
+                part_id,
+                list,
+                bounds,
+                numeric_params,
+                locals,
+                seen_keys,
+                out,
+            );
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn build_parameter_drag_handles(
+    program: &CoreProgram,
+    part_bounds: &HashMap<String, ManifestBounds>,
+) -> Vec<ParameterDragHandle> {
+    let numeric_params: HashMap<ParamId, &CoreParameter> = program
+        .parameters
+        .iter()
+        .filter(|param| param.kind == CoreParameterKind::Number)
+        .map(|param| (param.id, param))
+        .collect();
+    if numeric_params.is_empty() {
+        return Vec::new();
+    }
+    let mut handles = Vec::new();
+    for (index, part) in program.parts.iter().enumerate() {
+        let part_id = if part.key.trim().is_empty() {
+            if index == 0 {
+                "body".to_string()
+            } else {
+                format!("part_{}", index + 1)
+            }
+        } else {
+            part.key.clone()
+        };
+        let Some(bounds) = part_bounds.get(&part_id) else {
+            continue;
+        };
+        let mut seen_keys = BTreeSet::new();
+        let locals = HashMap::new();
+        collect_drag_handles_for_node(
+            &part_id,
+            &part.root,
+            bounds,
+            &numeric_params,
+            &locals,
+            &mut seen_keys,
+            &mut handles,
+        );
+    }
+    handles
 }
 
 fn direct_occt_part_bounds(

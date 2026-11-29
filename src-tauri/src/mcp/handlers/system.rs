@@ -16,10 +16,13 @@ pub async fn handle_health_check(
         .await
         .query_row("SELECT 1", [], |_row| Ok(()))
         .is_ok();
-    let runtime_capabilities = crate::runtime_capabilities::collect_runtime_capabilities(
-        render::configured_freecad_cmd(state).as_deref(),
-        app,
-    );
+    let custom_backends = state.config.lock().unwrap().custom_backends.clone();
+    let runtime_capabilities =
+        crate::runtime_capabilities::collect_runtime_capabilities_with_custom(
+            render::configured_freecad_cmd(state).as_deref(),
+            &custom_backends,
+            app,
+        );
     let freecad_configured = runtime_capabilities.freecad.available;
     let config_dir = app.app_config_dir();
     let db_path = config_dir

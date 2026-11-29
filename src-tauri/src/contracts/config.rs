@@ -281,6 +281,31 @@ impl std::fmt::Debug for JevClassifierConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentalModulesConfig {
+    #[serde(default)]
+    pub fem: bool,
+    #[serde(default)]
+    pub sketch: bool,
+    #[serde(default)]
+    pub capture: bool,
+    #[serde(default)]
+    pub freecad: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomCadBackend {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -330,6 +355,15 @@ pub struct Config {
     /// default `<app_data>/projects`. See `filesystem-project-mirror`.
     #[serde(default)]
     pub projects_root: Option<String>,
+    /// Opt-in visibility for experimental / non-core modules (FEM, Sketch/Live Paper, Capture, FreeCAD).
+    #[serde(default)]
+    pub experimental_modules: ExperimentalModulesConfig,
+    /// Configured external `CoreProgram` lowering backend plugins.
+    #[serde(default)]
+    pub custom_backends: Vec<CustomCadBackend>,
+    /// Active external lowering backend id when rendering `.ecky` via a plugin instead of built-in Native/FreeCAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_custom_backend_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]

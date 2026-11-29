@@ -7,12 +7,12 @@ describe('reference operation links', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     const { container, getByRole } = render(DocsSite);
     await fireEvent.click(container.querySelector('.docs-article a[href="#box"]')!);
-    expect(getByRole('heading', { name: 'Primitive Signatures', exact: true })).toBeTruthy();
+    expect(getByRole('heading', { name: 'Primitive Solids and Sketches', exact: true })).toBeTruthy();
     expect(container.querySelector('h3#box')).toBeTruthy();
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
     await fireEvent.click(getByRole('button', { name: 'Operation Index', exact: true }));
     await fireEvent.click(container.querySelector('.docs-article a[href="#translate"]')!);
-    expect(getByRole('heading', { name: 'Boolean and Transform Signatures', exact: true })).toBeTruthy();
+    expect(getByRole('heading', { name: 'Booleans and Transforms', exact: true })).toBeTruthy();
     expect(container.querySelector('h3#translate')).toBeTruthy();
   });
 

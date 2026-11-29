@@ -55,6 +55,7 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.css': 'text/css',
   '.js': 'text/javascript',
+  '.json': 'application/json; charset=utf-8',
 };
 
 const server = createServer((req, res) => {

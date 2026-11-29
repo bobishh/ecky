@@ -793,6 +793,7 @@ fn model_manifest_core(manifest: &ModelManifest) -> ModelManifest {
         component_import_origins: manifest.component_import_origins.clone(),
         component_placement_evidence: manifest.component_placement_evidence.clone(),
         assembly_tree: manifest.assembly_tree.clone(),
+        drag_handles: manifest.drag_handles.clone(),
     }
 }
 
@@ -7636,6 +7637,7 @@ mod tests {
                 },
 
                 assembly_tree: Vec::new(),
+                drag_handles: Vec::new(),
             },
             draft_feedback: Some(crate::contracts::AgentDraftFeedback {
                 session_id: "session-1".to_string(),

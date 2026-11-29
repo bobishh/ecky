@@ -12,6 +12,7 @@
   import { estimateBase64Bytes, profileLog } from './debug/profiler';
   import type {
     Advisory,
+    DesignParams,
     ParamValue,
     PartBinding,
     UiField,
@@ -50,9 +51,17 @@
   import type {
     CaptureObservedDeviationReport,
     CaptureReconstructionGuide,
+    ParameterDragHandle,
     SurfaceTrimCapPreview,
     SurfaceTrimLoopSegmentPreview,
   } from './tauri/contracts';
+  import {
+    computeDraggedParameterValue,
+    normalizeAxis,
+    projectRayOntoAxis,
+    selectVisibleDragHandles,
+    type Vec3,
+  } from './viewerDragHandles';
   import type { FemMeshPreviewResponse, FemRunResponse } from './tauri/client';
   import { femColorRamp, normalizeFemField, type FemDisplayOptions } from './femDisplay';
 
@@ -89,7 +98,10 @@
     parameterGhostStatus = null,
     hasParameterDraft = false,
     parameterDraftBusy = false,
+    dragHandles = [],
+    dragHandleParameters = {},
     onParameterGhostLoad,
+    onDragHandleChange,
     onApplyParameterDraft,
     onCancelParameterDraft,
     isGenerating = false,
@@ -173,7 +185,10 @@
     parameterGhostStatus?: string | null;
     hasParameterDraft?: boolean;
     parameterDraftBusy?: boolean;
+    dragHandles?: ParameterDragHandle[];
+    dragHandleParameters?: DesignParams;
     onParameterGhostLoad?: (url: string, error?: string) => void;
+    onDragHandleChange?: (parameterKey: string, value: number) => void;
     onApplyParameterDraft?: () => void;
     onCancelParameterDraft?: () => void;
     isGenerating?: boolean;
@@ -282,6 +297,35 @@
     mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   }> = [];
   let parameterGhostReady = $state(false);
+  type RuntimeDragHandle = {
+    handle: ParameterDragHandle;
+    axis: THREE.Vector3;
+    baseOrigin: THREE.Vector3;
+    stemLength: number;
+    group: THREE.Group;
+    stemLine: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+    knobMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+    hitMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  };
+  let dragHandleGroup: THREE.Group | null = null;
+  let dragHandleEntries: RuntimeDragHandle[] = [];
+  let hoveredDragHandleId = $state<string | null>(null);
+  let activeDragHandle: {
+    entry: RuntimeDragHandle;
+    pointerId: number;
+    startT: number;
+    startValue: number;
+    currentValue: number;
+    worldOrigin: Vec3;
+    worldAxis: Vec3;
+  } | null = null;
+  let dragHandleHud = $state<{
+    label: string;
+    value: number;
+    left: number;
+    top: number;
+    dragging: boolean;
+  } | null>(null);
   let modelRoot: THREE.Group | null = null;
   let runtimeMeshes: RuntimeMesh[] = [];
   let runtimeEdges: RuntimeEdge[] = [];
@@ -527,18 +571,22 @@
     const gridPosition = preview ? viewerGrid?.position.clone() : null;
     const ghost = parameterGhostGroup;
     const ghostWasVisible = ghost?.visible ?? false;
+    const handles = dragHandleGroup;
+    const handlesWereVisible = handles?.visible ?? false;
     if (preview && helper) {
       preview.frame.visible = false;
       helper.visible = false;
       viewerGrid?.position.set(0, 0, 0);
     }
     if (ghost) ghost.visible = false;
+    if (handles) handles.visible = false;
     try {
       renderer.render(scene, camera);
     } finally {
       if (preview) preview.frame.visible = true;
       if (helper) helper.visible = true;
       if (ghost) ghost.visible = ghostWasVisible;
+      if (handles) handles.visible = handlesWereVisible;
       if (gridPosition) viewerGrid?.position.copy(gridPosition);
     }
   }
@@ -774,7 +822,8 @@
   function syncOrbitEnabled() {
     if (!controls) return;
     controls.enabled = !selectionMode && !hideModelWhileBusy
-      && !cropTransformControls?.dragging && !componentPlacementPreview?.transform.dragging;
+      && !cropTransformControls?.dragging && !componentPlacementPreview?.transform.dragging
+      && !activeDragHandle;
   }
 
   function handleCropMouseUp() {
@@ -1006,6 +1055,182 @@
     parameterGhostGroup = null;
   }
 
+  function disposeDragHandles() {
+    if (activeDragHandle) {
+      activeDragHandle = null;
+      syncOrbitEnabled();
+    }
+    hoveredDragHandleId = null;
+    dragHandleHud = null;
+    dragHandleGroup?.removeFromParent();
+    for (const entry of dragHandleEntries) {
+      entry.stemLine.geometry.dispose();
+      entry.stemLine.material.dispose();
+      entry.knobMesh.geometry.dispose();
+      entry.knobMesh.material.dispose();
+      entry.hitMesh.geometry.dispose();
+      entry.hitMesh.material.dispose();
+    }
+    dragHandleEntries = [];
+    dragHandleGroup = null;
+  }
+
+  function styleDragHandles() {
+    for (const entry of dragHandleEntries) {
+      const isActive = activeDragHandle?.entry.handle.handleId === entry.handle.handleId;
+      const isHovered = hoveredDragHandleId === entry.handle.handleId;
+      const color = isActive ? 0xfff0c2 : isHovered ? 0xf5d88e : 0xdca85c;
+      entry.knobMesh.material.color.setHex(color);
+      entry.stemLine.material.color.setHex(color);
+      const scale = isActive ? 1.25 : isHovered ? 1.15 : 1.0;
+      entry.knobMesh.scale.setScalar(scale);
+    }
+  }
+
+  function rebuildDragHandles() {
+    disposeDragHandles();
+    if (!scene || !modelRoot || viewerMode !== 'select' || hideModelWhileBusy) return;
+    const visibleHandles = selectVisibleDragHandles(
+      dragHandles,
+      selectedPartId,
+      manifestParts.length,
+      hiddenPartIds,
+      isolatedPartId,
+    );
+    if (visibleHandles.length === 0) return;
+
+    const bounds = runtimeLocalBounds();
+    const diag = bounds ? bounds.getSize(new THREE.Vector3()).length() : 40;
+    const stemLength = Math.max(4, Math.min(14, diag * 0.09));
+    const knobRadius = Math.max(0.9, Math.min(2.6, stemLength * 0.24));
+
+    const rootGroup = new THREE.Group();
+    rootGroup.position.copy(modelRoot.position);
+    rootGroup.quaternion.copy(modelRoot.quaternion);
+
+    const entries: RuntimeDragHandle[] = [];
+    for (const handle of visibleHandles) {
+      const unit = normalizeAxis(handle.axis);
+      if (!unit) continue;
+      const axis = new THREE.Vector3(unit[0], unit[1], unit[2]);
+      const baseOrigin = new THREE.Vector3(handle.origin[0], handle.origin[1], handle.origin[2]);
+      const tip = baseOrigin.clone().addScaledVector(axis, stemLength);
+
+      const handleNode = new THREE.Group();
+      const stemGeo = new THREE.BufferGeometry().setFromPoints([baseOrigin, tip]);
+      const stemMat = new THREE.LineBasicMaterial({
+        color: 0xdca85c,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const stemLine = new THREE.Line(stemGeo, stemMat);
+      stemLine.renderOrder = 4;
+
+      const knobGeo = new THREE.OctahedronGeometry(knobRadius, 0);
+      const knobMat = new THREE.MeshBasicMaterial({
+        color: 0xdca85c,
+        depthTest: false,
+      });
+      const knobMesh = new THREE.Mesh(knobGeo, knobMat);
+      knobMesh.position.copy(tip);
+      knobMesh.renderOrder = 5;
+
+      const hitGeo = new THREE.SphereGeometry(knobRadius * 2.2, 10, 10);
+      const hitMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.position.copy(tip);
+      hitMesh.userData.dragHandleId = handle.handleId;
+      hitMesh.renderOrder = 5;
+
+      handleNode.add(stemLine);
+      handleNode.add(knobMesh);
+      handleNode.add(hitMesh);
+      rootGroup.add(handleNode);
+
+      entries.push({
+        handle,
+        axis,
+        baseOrigin,
+        stemLength,
+        group: handleNode,
+        stemLine,
+        knobMesh,
+        hitMesh,
+      });
+    }
+    if (entries.length === 0) return;
+    dragHandleGroup = rootGroup;
+    dragHandleEntries = entries;
+    scene.add(rootGroup);
+    styleDragHandles();
+  }
+
+  function pointerWorldRay(event: PointerEvent): { origin: Vec3; dir: Vec3 } | null {
+    if (!renderer || !camera) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(pointer, camera);
+    return {
+      origin: [raycaster.ray.origin.x, raycaster.ray.origin.y, raycaster.ray.origin.z],
+      dir: [raycaster.ray.direction.x, raycaster.ray.direction.y, raycaster.ray.direction.z],
+    };
+  }
+
+  function hitDragHandle(event: PointerEvent): RuntimeDragHandle | null {
+    if (!renderer || !camera || dragHandleEntries.length === 0 || viewerMode !== 'select') return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(
+      dragHandleEntries.map((entry) => entry.hitMesh),
+      false,
+    );
+    const hitId = hits[0]?.object.userData.dragHandleId as string | undefined;
+    if (!hitId) return null;
+    return dragHandleEntries.find((entry) => entry.handle.handleId === hitId) ?? null;
+  }
+
+  function updateDragHandleOffset(entry: RuntimeDragHandle, deltaMm: number) {
+    const tip = entry.baseOrigin.clone().addScaledVector(entry.axis, entry.stemLength + deltaMm);
+    entry.knobMesh.position.copy(tip);
+    entry.hitMesh.position.copy(tip);
+    const positions = entry.stemLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    positions.setXYZ(1, tip.x, tip.y, tip.z);
+    positions.needsUpdate = true;
+  }
+
+  function finishDragHandle(restoreStartValue = false) {
+    const current = activeDragHandle;
+    if (!current) return;
+    try {
+      viewerHost?.releasePointerCapture?.(current.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    activeDragHandle = null;
+    if (restoreStartValue) {
+      updateDragHandleOffset(current.entry, 0);
+      onDragHandleChange?.(current.entry.handle.parameterKey, current.startValue);
+    }
+    dragHandleHud = null;
+    styleDragHandles();
+    syncOrbitEnabled();
+    if (renderer) {
+      renderer.domElement.style.cursor = selectionMode ? 'crosshair' : 'default';
+    }
+  }
+
   function clearParameterGhostMesh() {
     disposeParameterGhost();
     parameterGhostReady = false;
@@ -1120,6 +1345,7 @@
     controls?.removeEventListener?.('change', handleControlsChange);
     disposeComponentPlacement();
     disposeParameterGhost();
+    disposeDragHandles();
     viewerGrid?.dispose();
     viewerGrid = null;
     if (!retainModelWhileLoading || !modelRoot) disposeModel();
@@ -1199,6 +1425,18 @@
       applySelectionStyles();
       updateOverlayAnchor();
     });
+  });
+
+  $effect(() => {
+    void dragHandles;
+    void selectedPartId;
+    void hiddenPartIds;
+    void isolatedPartId;
+    void viewerMode;
+    void hideModelWhileBusy;
+    void modelStatus;
+    if (!scene) return;
+    untrack(rebuildDragHandles);
   });
 
   $effect(() => {
@@ -2847,6 +3085,7 @@
 
   function disposeModel() {
     disposeCropBox();
+    disposeDragHandles();
     disposeFemOverlay();
     disposeSurfaceTrimRegionOverlay();
     captureComparisonLoaded = false;
@@ -2898,6 +3137,53 @@
     if (hideModelWhileBusy) return;
     if (isInteractiveViewerControl(event.target)) return;
     if (event.button !== 0) return;
+    if (viewerMode === 'select' && modelRoot && dragHandleEntries.length > 0) {
+      const hit = hitDragHandle(event);
+      if (hit) {
+        const ray = pointerWorldRay(event);
+        if (ray) {
+          modelRoot.updateMatrixWorld(true);
+          const worldOriginVec = hit.baseOrigin.clone().applyMatrix4(modelRoot.matrixWorld);
+          const worldAxisVec = hit.axis.clone().applyQuaternion(modelRoot.quaternion).normalize();
+          const worldOrigin: Vec3 = [worldOriginVec.x, worldOriginVec.y, worldOriginVec.z];
+          const worldAxis: Vec3 = [worldAxisVec.x, worldAxisVec.y, worldAxisVec.z];
+          const startT = projectRayOntoAxis(ray.origin, ray.dir, worldOrigin, worldAxis);
+          if (startT !== null) {
+            const rawStart = Number(dragHandleParameters[hit.handle.parameterKey]);
+            const startValue = Number.isFinite(rawStart) ? rawStart : 0;
+            activeDragHandle = {
+              entry: hit,
+              pointerId: event.pointerId,
+              startT,
+              startValue,
+              currentValue: startValue,
+              worldOrigin,
+              worldAxis,
+            };
+            const rect = viewerHost.getBoundingClientRect();
+            dragHandleHud = {
+              label: hit.handle.label,
+              value: startValue,
+              left: event.clientX - rect.left + 14,
+              top: event.clientY - rect.top - 12,
+              dragging: true,
+            };
+            try {
+              viewerHost.setPointerCapture(event.pointerId);
+            } catch {
+              // Ignore synthetic events without active pointerId
+            }
+            event.stopPropagation();
+            pointerDownAt = null;
+            orbitDraggedSincePointerDown = false;
+            styleDragHandles();
+            syncOrbitEnabled();
+            if (renderer) renderer.domElement.style.cursor = 'grabbing';
+            return;
+          }
+        }
+      }
+    }
     pointerDownAt = componentPlacementPreview?.transform.dragging
       ? null
       : { x: event.clientX, y: event.clientY };
@@ -3132,6 +3418,44 @@
   }
 
   function handlePointerMove(event: PointerEvent) {
+    if (activeDragHandle) {
+      const ray = pointerWorldRay(event);
+      if (ray) {
+        const currentT = projectRayOntoAxis(
+          ray.origin,
+          ray.dir,
+          activeDragHandle.worldOrigin,
+          activeDragHandle.worldAxis,
+        );
+        if (currentT !== null) {
+          const deltaMm = currentT - activeDragHandle.startT;
+          const nextValue = computeDraggedParameterValue(
+            activeDragHandle.entry.handle,
+            activeDragHandle.startValue,
+            deltaMm,
+          );
+          const effectiveDeltaMm =
+            Math.abs(activeDragHandle.entry.handle.valuePerMm) > 1e-9
+              ? (nextValue - activeDragHandle.startValue) / activeDragHandle.entry.handle.valuePerMm
+              : deltaMm;
+          updateDragHandleOffset(activeDragHandle.entry, effectiveDeltaMm);
+          const rect = viewerHost.getBoundingClientRect();
+          dragHandleHud = {
+            label: activeDragHandle.entry.handle.label,
+            value: nextValue,
+            left: event.clientX - rect.left + 14,
+            top: event.clientY - rect.top - 12,
+            dragging: true,
+          };
+          if (nextValue !== activeDragHandle.currentValue) {
+            activeDragHandle.currentValue = nextValue;
+            onDragHandleChange?.(activeDragHandle.entry.handle.parameterKey, nextValue);
+          }
+        }
+      }
+      if (renderer) renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
     if (pointerDownAt) {
       const moved = Math.hypot(event.clientX - pointerDownAt.x, event.clientY - pointerDownAt.y);
       if (moved > 4) orbitDraggedSincePointerDown = true;
@@ -3170,12 +3494,42 @@
       hoveredTargetId = null;
       applySelectionStyles();
     }
+    if (viewerMode === 'select' && !isOrbitDragging && dragHandleEntries.length > 0) {
+      const hit = hitDragHandle(event);
+      const nextHoveredId = hit?.handle.handleId ?? null;
+      if (nextHoveredId !== hoveredDragHandleId) {
+        hoveredDragHandleId = nextHoveredId;
+        styleDragHandles();
+      }
+      if (hit) {
+        const rect = viewerHost.getBoundingClientRect();
+        const rawVal = Number(dragHandleParameters[hit.handle.parameterKey]);
+        dragHandleHud = {
+          label: hit.handle.label,
+          value: Number.isFinite(rawVal) ? rawVal : 0,
+          left: event.clientX - rect.left + 14,
+          top: event.clientY - rect.top - 12,
+          dragging: false,
+        };
+        if (renderer) renderer.domElement.style.cursor = 'grab';
+        return;
+      }
+      if (dragHandleHud && !dragHandleHud.dragging) {
+        dragHandleHud = null;
+      }
+    }
     if (renderer) {
       renderer.domElement.style.cursor = selectionMode || capturePickingMode ? 'crosshair' : isOrbitDragging ? 'grabbing' : 'default';
     }
   }
 
   function handlePointerLeave() {
+    if (activeDragHandle) return;
+    if (hoveredDragHandleId !== null) {
+      hoveredDragHandleId = null;
+      dragHandleHud = null;
+      styleDragHandles();
+    }
     if (surfaceTrimActive) onCaptureSurfaceHover?.(null);
     hoveredPartId = null;
     hoveredTargetId = null;
@@ -3186,6 +3540,9 @@
   }
 
   function handlePointerCancel() {
+    if (activeDragHandle) {
+      finishDragHandle(true);
+    }
     pointerDownAt = null;
     orbitDraggedSincePointerDown = false;
     componentPlacementPreview?.transform.pointerUp(null);
@@ -3212,6 +3569,10 @@
   }
 
   function handlePointerUp(event: PointerEvent) {
+    if (activeDragHandle) {
+      finishDragHandle(false);
+      return;
+    }
     if (hideModelWhileBusy || !renderer || !camera) return;
     if (isInteractiveViewerControl(event.target)) {
       pointerDownAt = null;
@@ -3774,6 +4135,49 @@
     </div>
   {/if}
 
+  {#if dragHandleHud && !hideModelWhileBusy}
+    <div
+      class="viewer-drag-hud"
+      class:viewer-drag-hud-active={dragHandleHud.dragging}
+      style={`left: ${dragHandleHud.left}px; top: ${dragHandleHud.top}px;`}
+      role="status"
+      aria-label="Drag handle readout"
+    >
+      <span class="viewer-drag-hud__label">{dragHandleHud.label}</span>
+      <span class="viewer-drag-hud__value">{dragHandleHud.value} mm</span>
+    </div>
+  {/if}
+
+  {#if hasParameterDraft && !showEditableCallouts && !showPartOverlay && (onApplyParameterDraft || onCancelParameterDraft) && !hideModelWhileBusy}
+    <div class="viewer-floating-draft-bar" role="group" aria-label="Draft parameter actions">
+      {#if parameterGhostStatus}
+        <span class="viewer-draft-bar__status">{parameterGhostStatus}</span>
+      {/if}
+      <div class="viewer-draft-bar__actions">
+        {#if onApplyParameterDraft}
+          <button
+            type="button"
+            class="viewer-draft-bar__btn viewer-draft-bar__apply"
+            disabled={parameterDraftBusy}
+            onclick={() => onApplyParameterDraft?.()}
+          >
+            APPLY
+          </button>
+        {/if}
+        {#if onCancelParameterDraft}
+          <button
+            type="button"
+            class="viewer-draft-bar__btn"
+            disabled={parameterDraftBusy}
+            onclick={() => onCancelParameterDraft?.()}
+          >
+            CANCEL
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   {#if isolatedPartId && !hideModelWhileBusy}
     {@const isolatedLabel = manifestParts.find((part) => part.partId === isolatedPartId)?.label || isolatedPartId}
     <div class="viewer-isolation-bar" role="status" aria-label="Part isolation active">
@@ -3802,6 +4206,10 @@
 
 <svelte:window
   onkeydown={(event) => {
+    if (event.key === 'Escape' && activeDragHandle) {
+      finishDragHandle(true);
+      return;
+    }
     if (event.key === 'Escape' && isolatedPartId) {
       onExitIsolation?.();
     }
@@ -3809,6 +4217,47 @@
 />
 
 <style>
+  .viewer-drag-hud {
+    position: absolute;
+    z-index: 16;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 7px;
+    border: 1px solid var(--secondary);
+    background: color-mix(in srgb, var(--bg-100) 92%, transparent);
+    color: var(--text);
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+
+  .viewer-drag-hud-active {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  .viewer-drag-hud__label {
+    color: var(--text-dim);
+    text-transform: uppercase;
+  }
+
+  .viewer-floating-draft-bar {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    z-index: 15;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--primary);
+    background: color-mix(in srgb, var(--bg-100) 92%, var(--bg-200));
+  }
+
   .viewer-draft-bar {
     display: flex;
     flex-direction: column;

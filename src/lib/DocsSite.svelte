@@ -272,6 +272,20 @@
     color: var(--text);
   }
 
+  .docs-article__body :global(.ek-com) { color: #6c7696; font-style: italic; }
+  .docs-article__body :global(.ek-kw) { color: #e1b766; font-weight: 500; }
+  .docs-article__body :global(.ek-kind) { color: #d59ad6; }
+  .docs-article__body :global(.ek-op) { color: #7ac9a8; font-weight: 500; }
+  .docs-article__body :global(.ek-fn) { color: #8ab4e8; }
+  .docs-article__body :global(.ek-name) { color: #f4d99e; font-weight: 600; }
+  .docs-article__body :global(.ek-call) { color: #9fc4f0; }
+  .docs-article__body :global(.ek-str) { color: #a7d48c; }
+  .docs-article__body :global(.ek-num) { color: #e89674; }
+  .docs-article__body :global(.ek-atom) { color: #c7a6ea; }
+  .docs-article__body :global(.ek-p1) { color: #c8924f; }
+  .docs-article__body :global(.ek-p2) { color: #7a9ec9; }
+  .docs-article__body :global(.ek-p3) { color: #6da88d; }
+
   .docs-article__body :global(table) {
     width: 100%;
     margin: 14px 0;

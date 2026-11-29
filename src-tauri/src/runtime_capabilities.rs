@@ -1,6 +1,6 @@
 use crate::contracts::{
-    AppError, AppResult, EngineKind, GeometryBackend, RuntimeAuthoringContext,
-    RuntimeBackendCapability, RuntimeCapabilities, SourceLanguage,
+    AppError, AppResult, CompiledModuleCapabilities, CustomCadBackend, EngineKind, GeometryBackend,
+    RuntimeAuthoringContext, RuntimeBackendCapability, RuntimeCapabilities, SourceLanguage,
 };
 use crate::freecad;
 use crate::models::PathResolver;
@@ -13,6 +13,14 @@ pub fn collect_runtime_capabilities(
     configured_freecad_cmd: Option<&str>,
     app: &dyn PathResolver,
 ) -> RuntimeCapabilities {
+    collect_runtime_capabilities_with_custom(configured_freecad_cmd, &[], app)
+}
+
+pub fn collect_runtime_capabilities_with_custom(
+    configured_freecad_cmd: Option<&str>,
+    custom_backends: &[CustomCadBackend],
+    app: &dyn PathResolver,
+) -> RuntimeCapabilities {
     let freecad = probe_freecad_runtime(configured_freecad_cmd, app);
     let build123d =
         unavailable_capability("build123d runtime removed; use Ecky Native.".to_string());
@@ -22,6 +30,9 @@ pub fn collect_runtime_capabilities(
         detail: "bundled".to_string(),
         path: None,
     };
+    let compiled_modules = CompiledModuleCapabilities::default();
+    let external_backends =
+        crate::services::cad_backend::discover_external_backends(custom_backends);
 
     RuntimeCapabilities {
         recommended_authoring_context: recommended_authoring_context(
@@ -32,6 +43,8 @@ pub fn collect_runtime_capabilities(
         build123d,
         direct_occt,
         ecky_rust,
+        compiled_modules,
+        external_backends,
     }
 }
 
@@ -85,6 +98,11 @@ pub fn probe_freecad_runtime(
     configured_freecad_cmd: Option<&str>,
     app: &dyn PathResolver,
 ) -> RuntimeBackendCapability {
+    if !cfg!(feature = "backend-freecad") {
+        return unavailable_capability(
+            "FreeCAD backend is not compiled into this build.".to_string(),
+        );
+    }
     if let Err(err) = freecad::resolve_resource_path(
         app,
         FREECAD_RUNNER_RESOURCE_PATH,
@@ -378,6 +396,8 @@ mod tests {
             direct_occt: unavailable_capability("direct OCCT blocked".to_string()),
             ecky_rust: available_capability("rust".to_string(), None),
             recommended_authoring_context: recommended_authoring_context(false, true),
+            compiled_modules: CompiledModuleCapabilities::default(),
+            external_backends: Vec::new(),
         };
 
         assert_eq!(

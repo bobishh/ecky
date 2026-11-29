@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/examples/craft/07-voronoi-lantern.ecky",
+  "sourceSha256": "4dd565eabd85316d635d2c8ddfd57003b243788fe398b4b4d5213d4cb9bd0fee",
+  "eckyContentHash": "857c054a7d92de28af728d2b67acb08fe5b4092247eed8775a90232562a4cd8d",
+  "params": [],
+  "partCount": 3,
+  "stlBytes": 363184,
+  "pngPath": "docs/books/ecky-ir/assets/craft/07-voronoi-lantern.png",
+  "pngWidth": 1200,
+  "pngHeight": 760,
+  "azimuth": 34,
+  "elevation": 26,
+  "nonBackgroundCoverage": 0.13649780701754385,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

@@ -1764,16 +1764,22 @@ import {
   });
   const sharedDraftParameters = $derived.by<DesignParams>(() => effectiveDraftParams($parameterDraft));
   const hasParameterDraft = $derived.by(() => hasActiveParameterDraft($parameterDraft));
+  const rawContextManifest = $derived(sessionModelManifest ?? activeVersionMessage?.modelManifest ?? null);
+  const contextParamValues = $derived(
+    viewerMode === 'select' || rawContextManifest?.sourceKind === 'importedFcstd'
+      ? sharedDraftParameters
+      : ($paramPanelState.params || {}),
+  );
   const contextState = $derived.by(() =>
     deriveContextState({
       activeArtifactBundle,
       activeControlViewId,
       focusedMeasurementControl,
       paramUiSpec: $paramPanelState.uiSpec || null,
-      paramValues: sharedDraftParameters,
+      paramValues: contextParamValues,
       selectedContextTargetId,
       selectedPartId: $session.selectedPartId ?? null,
-      sessionModelManifest: sessionModelManifest ?? activeVersionMessage?.modelManifest ?? null,
+      sessionModelManifest: rawContextManifest,
     }),
   );
   const effectiveUiSpec = $derived.by<UiSpec>(() => contextState.effectiveUiSpec);
@@ -1813,7 +1819,7 @@ import {
       manifest: activeModelManifest,
       runtime: activeArtifactBundle,
       fields: effectiveUiSpec.fields || [],
-      parameters: effectiveParameters,
+      parameters: sharedDraftParameters,
       target: selectedTarget,
     }),
   );
@@ -5052,6 +5058,18 @@ import {
     if (isBooting || !$runtimeCapabilities) return null;
     return $runtimeCapabilities.freecad.available ? null : $runtimeCapabilities.freecad.detail;
   });
+  const compiledModules = $derived({
+    fem: $runtimeCapabilities?.compiledModules?.fem !== false,
+    sketch: $runtimeCapabilities?.compiledModules?.sketch !== false,
+    capture: $runtimeCapabilities?.compiledModules?.capture !== false,
+    freecad: $runtimeCapabilities?.compiledModules?.freecad !== false,
+  });
+  const effectiveModules = $derived({
+    fem: compiledModules.fem && ($config.experimentalModules?.fem === true),
+    sketch: compiledModules.sketch && ($config.experimentalModules?.sketch === true),
+    capture: compiledModules.capture && ($config.experimentalModules?.capture === true),
+    freecad: compiledModules.freecad && ($config.experimentalModules?.freecad === true),
+  });
   const eckySeedIdentity = $derived(`thread:${$activeThreadId ?? 'unbound'}`);
   const baseEckyTraits = $derived<GenieTraits>(
     activeThread?.genieTraits ?? buildModelGenieTraits({
@@ -6049,6 +6067,11 @@ import {
     await handleParamPanelChange(sharedDraftParameters);
   }
 
+  function handleDragHandleChange(parameterKey: string, value: number) {
+    parameterDraft.patchDraft({ [parameterKey]: value });
+    session.setStatus('Parameters staged. Apply to rerender.');
+  }
+
   async function handleSemanticControlChange(primitiveId: string, value: ParamValue) {
     const threadId = $activeThreadId;
     const targetMessageId = activeVersionMessage?.id ?? $activeVersionId;
@@ -6430,7 +6453,10 @@ ${detail}`,
                 {parameterGhostStatus}
                 hasParameterDraft={hasParameterDraft && !paramsWindowState.visible}
                 parameterDraftBusy={$manualApplyBusyStore}
+                dragHandles={(hasSketchPreview || activeNativeRender) ? [] : (activeModelManifest?.dragHandles ?? [])}
+                dragHandleParameters={sharedDraftParameters}
                 onParameterGhostLoad={handleParameterGhostLoad}
+                onDragHandleChange={handleDragHandleChange}
                 onApplyParameterDraft={applyUnifiedParameterDraft}
                 onCancelParameterDraft={cancelUnifiedParameterDraft}
                 viewerMode={!componentPlacementPreview && !hasSketchPreview && !activeNativeRender ? viewerMode : 'orbit'}
@@ -6634,14 +6660,16 @@ ${detail}`,
     <Modal title="Start New Project" onclose={() => showNewProjectChooser = false}>
       <div class="new-project-chooser">
         <button class="new-project-chooser__btn" onclick={startBlankProject}>Blank Project</button>
-        <button
-          class="new-project-chooser__btn"
-          onclick={handleTopImportFcstd}
-          disabled={Boolean(freecadUnavailableReason)}
-          title={freecadUnavailableReason ?? undefined}
-        >
-          Import FreeCAD
-        </button>
+        {#if effectiveModules.freecad}
+          <button
+            class="new-project-chooser__btn"
+            onclick={handleTopImportFcstd}
+            disabled={Boolean(freecadUnavailableReason)}
+            title={freecadUnavailableReason ?? undefined}
+          >
+            Import FreeCAD
+          </button>
+        {/if}
         <button class="new-project-chooser__btn" onclick={startMacroImport}>Import Macro</button>
       </div>
     </Modal>
@@ -6688,6 +6716,9 @@ ${detail}`,
     terminalDock={visibleAgentTerminal
       ? { agentLabel: visibleAgentTerminal.agentLabel, attentionRequired: visibleAgentTerminal.attentionRequired }
       : null}
+    showSketch={effectiveModules.sketch}
+    showCapture={effectiveModules.capture}
+    showAnalysis={effectiveModules.fem}
     bind:overlayActionsEl
     onActivateWindow={handleDockWindowActivate}
     onDrawToggle={() => {
@@ -6701,7 +6732,7 @@ ${detail}`,
         <p class="campaign-project-error" role="alert">{campaignRunError}</p>
       {/if}
       <ProjectSwitcher
-        onImportFcstd={handleImportFcstd}
+        onImportFcstd={effectiveModules.freecad ? handleImportFcstd : undefined}
         onOpenNewProjectChooser={() => showNewProjectChooser = true}
         freecadUnavailableReason={freecadUnavailableReason}
         {campaignRuns}
@@ -6714,7 +6745,7 @@ ${detail}`,
 
     {#snippet libraryContent()}
       <LibraryPanel
-        freecadEnabled={activeAuthoringContext.geometryBackend === 'freecad'}
+        freecadEnabled={effectiveModules.freecad && activeAuthoringContext.geometryBackend === 'freecad'}
         onImportFreecadLibraryPart={handleImportFreecadLibraryPart}
         onPlaceComponent={handlePlaceComponent}
         componentPlacementOpen={componentPlacement !== null}

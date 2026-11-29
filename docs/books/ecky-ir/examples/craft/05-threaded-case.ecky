@@ -1,0 +1,110 @@
+; Chapter 5 — Knurled Threaded Filter Case
+; Printable trapezoidal threads, radial grip flutes, and a named fit clearance.
+
+(define-component threaded-barrel
+  ((number inner_r 22mm)
+   (number wall 3mm)
+   (number floor_t 3.2mm)
+   (number barrel_h 24mm)
+   (number thread_h 11mm)
+   (number thread_pitch 3mm)
+   (number thread_depth 1.15mm))
+  (let* ((outer_r (+ inner_r wall))
+         (flute_count 24)
+         (lower_body (cylinder (+ outer_r 1.4mm) (- barrel_h thread_h)))
+         (grip_flutes
+           (repeat-union i flute_count
+             (rotate 0 0 (* i (/ 360deg flute_count))
+               (translate (+ outer_r 1.5mm) 0 1.2mm
+                 (cylinder 0.85mm (- barrel_h thread_h 2.4mm))))))
+         (threaded_neck
+           (translate 0 0 (- barrel_h thread_h 0.6mm)
+             (thread
+               :radius outer_r
+               :pitch thread_pitch
+               :length (+ thread_h 0.6mm)
+               :depth thread_depth
+               :base-width 1.65mm
+               :crest-width 0.55mm)))
+         (interior
+           (translate 0 0 floor_t
+             (cylinder inner_r (+ barrel_h 4mm)))))
+    (difference (union lower_body threaded_neck) grip_flutes interior)))
+
+(define-component threaded-cap
+  ((number inner_r 22mm)
+   (number wall 3mm)
+   (number roof_t 3.2mm)
+   (number thread_h 11mm)
+   (number thread_pitch 3mm)
+   (number thread_depth 1.15mm)
+   (number thread_clearance 0.35mm))
+  (let* ((outer_r (+ inner_r wall))
+         (cap_outer_r (+ outer_r thread_depth 3.2mm))
+         (cap_height (+ thread_h roof_t 1.6mm))
+         (flute_count 24)
+         (cap_blank
+           (chamfer 1.2mm :edges "bottom"
+             (cylinder cap_outer_r cap_height)))
+         (grip_flutes
+           (repeat-union i flute_count
+             (rotate 0 0 (* i (/ 360deg flute_count))
+               (translate (+ cap_outer_r 0.1mm) 0 2mm
+                 (cylinder 0.9mm (- cap_height 4mm))))))
+         (female_thread_cutter
+           (translate 0 0 roof_t
+             (union
+               (cylinder (+ outer_r thread_clearance) (+ thread_h 3mm))
+               (thread
+                 :radius outer_r
+                 :pitch thread_pitch
+                 :length (+ thread_h 2.4mm)
+                 :depth thread_depth
+                 :base-width 1.65mm
+                 :crest-width 0.55mm
+                 :female #t
+                 :clearance thread_clearance)))))
+    (difference cap_blank grip_flutes female_thread_cutter)))
+
+(model
+  (meta :title "Knurled Threaded Filter Case")
+  (params
+    (number inner_radius 22mm :label "Inner radius" :min 15 :max 34 :step 1)
+    (number thread_clearance 0.35mm :label "Thread radial clearance" :min 0.2 :max 0.55 :step 0.05)
+    (toggle print_layout true :label "Print layout (changes export)"))
+
+  (let* ((wall 3mm)
+         (barrel_h 24mm)
+         (thread_h 11mm)
+         (roof_t 3.2mm)
+         (cap_height (+ thread_h roof_t 1.6mm))
+         (case_span (+ (* (+ inner_radius wall 4.5mm) 2) 10mm)))
+
+    (part case_body
+      (threaded-barrel :inner_r inner_radius :wall wall :barrel_h barrel_h :thread_h thread_h))
+
+    (part screw_cap
+      (let* ((cap (threaded-cap
+                    :inner_r inner_radius
+                    :wall wall
+                    :roof_t roof_t
+                    :thread_h thread_h
+                    :thread_clearance thread_clearance)))
+        (if print_layout
+          (translate case_span 0 0 cap)
+          (translate 0 0 (+ barrel_h roof_t 1.2mm)
+            (rotate 180deg 0 0 cap))))))
+
+  (view unscrewed_check
+    (offset-part screw_cap 0 0 22mm))
+
+  (verify
+    (tag two-threaded-parts)
+    (intent "Case body and screw cap must remain two distinct solids")
+    (metric pieces (stl connected-component-count))
+    (expect pieces (= 2)))
+
+  (verify
+    (tag closed-thread-surfaces)
+    (metric bad_edges (stl non-manifold-edge-count))
+    (expect bad_edges (= 0))))

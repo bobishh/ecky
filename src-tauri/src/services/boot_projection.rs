@@ -216,6 +216,8 @@ mod tests {
                 source_language: SourceLanguage::EckyIrV0,
                 geometry_backend: GeometryBackend::EckyRust,
             },
+            compiled_modules: Default::default(),
+            external_backends: Vec::new(),
         }
     }
 

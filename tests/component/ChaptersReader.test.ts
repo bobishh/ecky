@@ -6,16 +6,16 @@ describe('shared illustrated book in the app', () => {
   it('opens complete current chapter source, including component declarations', async () => {
     const onOpenAttempt = vi.fn();
     const { getByRole, container } = render(ChaptersReader, { props: { onOpenAttempt } });
-    expect(container.textContent).toContain('Worm Farm');
-    expect(container.querySelectorAll('pre').length).toBe(1);
+    expect(container.textContent).toContain('Parametric Craft');
+    expect(container.querySelectorAll('pre').length).toBeGreaterThanOrEqual(1);
     await fireEvent.click(getByRole('button', { name: 'OPEN ATTEMPT IN CODE' }));
-    expect(onOpenAttempt.mock.calls[0][0].code).toContain('(tag connected-rake)');
-    await fireEvent.click(getByRole('button', { name: /Chapter 3:/ }));
+    expect(onOpenAttempt.mock.calls[0][0].code).toContain('(part cable_comb');
+    await fireEvent.click(getByRole('button', { name: /Chapter 4:/ }));
     await fireEvent.click(getByRole('button', { name: 'OPEN ATTEMPT IN CODE' }));
     const code = onOpenAttempt.mock.calls[1][0].code;
-    expect(code).toMatch(/^\(define-component fence_post/);
+    expect(code).toContain('(define-component side-tray');
     expect(code).toContain('(model');
-    expect(code).toContain('(fence_post :x');
+    expect(code).toContain('(place-component');
   });
 
   it('disables source opening when host supplies no editor action', () => {

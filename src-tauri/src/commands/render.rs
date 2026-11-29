@@ -981,10 +981,14 @@ pub async fn get_runtime_capabilities(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> AppResult<crate::contracts::RuntimeCapabilities> {
-    Ok(crate::runtime_capabilities::collect_runtime_capabilities(
-        configured_freecad_cmd(&state).as_deref(),
-        &app,
-    ))
+    let custom_backends = state.config.lock().unwrap().custom_backends.clone();
+    Ok(
+        crate::runtime_capabilities::collect_runtime_capabilities_with_custom(
+            configured_freecad_cmd(&state).as_deref(),
+            &custom_backends,
+            &app,
+        ),
+    )
 }
 
 #[tauri::command]
@@ -1627,6 +1631,7 @@ mod tests {
             },
 
             assembly_tree: Vec::new(),
+            drag_handles: Vec::new(),
         }
     }
 

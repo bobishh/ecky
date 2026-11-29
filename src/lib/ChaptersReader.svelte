@@ -50,7 +50,7 @@
 <section class="chapters" aria-label="Ecky campaign chapters">
   <header class="chapters__header">
     <p>Ecky CAD Book</p>
-    <h1>Worm Farm</h1>
+    <h1>Parametric Craft</h1>
     {@html campaign.summaryHtml}
   </header>
 
@@ -173,19 +173,54 @@
 
   .chapters__content :global(pre) {
     min-height: 0;
-    max-height: 50%;
+    max-height: 560px;
     overflow: auto;
     border: 1px solid var(--bg-300);
     margin: 0;
-    padding: 10px;
-    background: #090c14;
-    color: #e0e0e0;
+    padding: 12px 14px;
+    background: #0c0f1b;
+    color: #d7dce8;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+
+  .chapters__content :global(blockquote.docs-callout) {
+    margin: 6px 0;
+    padding: 10px 14px;
+    border: 1px solid var(--bg-300);
+    border-left: 3px solid var(--primary);
+    background: rgba(200, 146, 79, 0.08);
+  }
+
+  .chapters__content :global(figure) {
+    margin: 6px 0;
+  }
+
+  .chapters__content :global(figcaption) {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-dim);
   }
 
   .chapters__content :global(img) {
     max-width: 100%;
     height: auto;
+    border: 1px solid var(--bg-300);
   }
+
+  .chapters__content :global(.ek-com) { color: #6c7696; font-style: italic; }
+  .chapters__content :global(.ek-kw) { color: #e1b766; font-weight: 500; }
+  .chapters__content :global(.ek-kind) { color: #d59ad6; }
+  .chapters__content :global(.ek-op) { color: #7ac9a8; font-weight: 500; }
+  .chapters__content :global(.ek-fn) { color: #8ab4e8; }
+  .chapters__content :global(.ek-name) { color: #f4d99e; font-weight: 600; }
+  .chapters__content :global(.ek-call) { color: #9fc4f0; }
+  .chapters__content :global(.ek-str) { color: #a7d48c; }
+  .chapters__content :global(.ek-num) { color: #e89674; }
+  .chapters__content :global(.ek-atom) { color: #c7a6ea; }
+  .chapters__content :global(.ek-p1) { color: #c8924f; }
+  .chapters__content :global(.ek-p2) { color: #7a9ec9; }
+  .chapters__content :global(.ek-p3) { color: #6da88d; }
 
   .chapters__content :global(p),
   .chapters__content :global(li) {

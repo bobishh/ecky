@@ -1613,6 +1613,7 @@ fn render_prepared_parts(
         },
 
         assembly_tree: Vec::new(),
+        drag_handles: Vec::new(),
     };
 
     let manifest_path = dir.join(MANIFEST_FILE_NAME);

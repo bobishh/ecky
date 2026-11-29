@@ -10,21 +10,21 @@ test.describe('Ecky language reference — paged docs reader', () => {
     await expect(page.getByText(/build123d|ecky-rust|freecad/i)).toHaveCount(0);
 
     const boxLink = page.locator('.docs-main').getByRole('link', { name: 'box', exact: true });
-    await expect(boxLink).toHaveAttribute('href', '/docs/primitive-signatures/#box');
+    await expect(boxLink).toHaveAttribute('href', '/docs/primitive-solids-and-sketches/#box');
   });
 
   test('Given a reference page When rendered Then the sidebar contains route links for all sections', async ({ page }) => {
-    await page.goto('/docs/primitive-signatures/');
+    await page.goto('/docs/primitive-solids-and-sketches/');
 
     const toc = page.locator('nav[aria-label="Reference contents"]');
     const links = toc.locator('.docs-toc__link');
-    await expect(links).toHaveCount(16);
+    await expect(links).toHaveCount(14);
     await expect(toc.getByRole('link', { name: 'Operation Index' })).toHaveAttribute('href', '/docs/');
-    await expect(toc.getByRole('link', { name: 'Verify Clauses' })).toHaveAttribute(
+    await expect(toc.getByRole('link', { name: 'Verify and Analysis Clauses' })).toHaveAttribute(
       'href',
-      '/docs/verify-clauses/',
+      '/docs/verify-and-analysis-clauses/',
     );
-    await expect(toc.getByRole('link', { name: 'Primitive Signatures' })).toHaveAttribute(
+    await expect(toc.getByRole('link', { name: 'Primitive Solids and Sketches' })).toHaveAttribute(
       'aria-current',
       'page',
     );
@@ -36,12 +36,12 @@ test.describe('Ecky language reference — paged docs reader', () => {
     const boxLink = page.locator('.docs-main').getByRole('link', { name: 'box', exact: true });
     await boxLink.click();
 
-    await expect(page).toHaveURL('/docs/primitive-signatures/#box');
+    await expect(page).toHaveURL('/docs/primitive-solids-and-sketches/#box');
     await expect(page.getByRole('heading', { name: 'box', level: 3 })).toBeVisible();
   });
 
   test('Given component docs When opened Then live locks and native STEP boundaries are explicit', async ({ page }) => {
-    await page.goto('/docs/components/');
+    await page.goto('/docs/components-and-ports/');
 
     await expect(
       page.getByRole('heading', { name: 'Live package references', level: 3 }),
@@ -50,6 +50,18 @@ test.describe('Ecky language reference — paged docs reader', () => {
     await expect(page.locator('.docs-main')).toContainText('ecky.lock.edn');
     await expect(page.locator('.docs-main')).toContainText('never calls FreeCAD');
     await expect(page.locator('.docs-main')).toContainText('solidify');
+  });
+
+  test('Given desktop docs When searching for an operation Then instant search links directly to it', async ({ page }) => {
+    await page.goto('/docs/');
+
+    const input = page.locator('.docs-search__input');
+    await input.fill('place-component');
+    const result = page.locator('.docs-search__results a').first();
+    await expect(result).toBeVisible();
+    await expect(result).toContainText('place-component');
+    await result.click();
+    await expect(page).toHaveURL(/\/docs\/components-and-ports\/#place-component/);
   });
 
   test('Given a phone viewport When Contents opens Then a section link remains clickable', async ({ page }) => {
@@ -66,9 +78,9 @@ test.describe('Ecky language reference — paged docs reader', () => {
     await expect(menu).toHaveAttribute('aria-expanded', 'true');
     await expect(toc).toBeVisible();
 
-    await toc.getByRole('link', { name: 'Verify Clauses' }).click();
-    await expect(page).toHaveURL('/docs/verify-clauses/');
-    await expect(page.getByRole('heading', { name: 'Verify Clauses', level: 1 })).toBeVisible();
+    await toc.getByRole('link', { name: 'Verify and Analysis Clauses' }).click();
+    await expect(page).toHaveURL('/docs/verify-and-analysis-clauses/');
+    await expect(page.getByRole('heading', { name: 'Verify and Analysis Clauses', level: 1 })).toBeVisible();
     await expect(toc).toBeHidden();
   });
 
@@ -133,13 +145,14 @@ test.describe('Ecky language reference — paged docs reader', () => {
     );
   });
 
-  test('Given a direct section URL When opened Then only that section and its code render', async ({ page }) => {
-    await page.goto('/docs/primitive-signatures/');
+  test('Given a direct section URL When opened Then syntax-highlighted code and copy controls render', async ({ page }) => {
+    await page.goto('/docs/primitive-solids-and-sketches/');
 
-    await expect(page.getByRole('heading', { name: 'Primitive Signatures', level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Primitive Solids and Sketches', level: 1 })).toBeVisible();
     await expect(page.locator('.docs-main__section')).toHaveCount(1);
     await expect(page.getByRole('heading', { name: 'Language Overview', level: 1 })).toHaveCount(0);
-    expect(await page.locator('.docs-main pre code').count()).toBeGreaterThan(0);
+    expect(await page.locator('.docs-main pre code .ek-kw').count()).toBeGreaterThan(0);
+    expect(await page.locator('.docs-main .docs-copy-btn').count()).toBeGreaterThan(0);
   });
 
   test('Given the docs page When rendered Then raw markdown and EPUB links remain present', async ({ page }) => {
@@ -174,7 +187,7 @@ test.describe('Ecky language reference — paged docs reader', () => {
     });
     page.on('pageerror', (err) => errors.push(err.message));
 
-    await page.goto('/docs/primitive-signatures/');
+    await page.goto('/docs/primitive-solids-and-sketches/');
     await page.waitForLoadState('networkidle');
 
     expect(errors).toEqual([]);
