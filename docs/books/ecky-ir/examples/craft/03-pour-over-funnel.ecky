@@ -42,14 +42,17 @@
              (ribs
                (repeat-union i rib_count
                  (rotate 0 0 (* i (/ 360deg rib_count)) single_rib)))
+             (handle_z_top (- cone_height 7mm))
+             (handle_r_top (+ bottom_radius (* delta_r (/ handle_z_top cone_height)) (* wall 0.62)))
+             (handle_x_base (- flange_outer 8mm))
              (handle_path
                (bezier-path
                  (list
-                   (list (+ top_radius 1mm) 0 (- cone_height 8mm))
-                   (list (+ top_radius 34mm) 0 (- cone_height 4mm))
-                   (list (+ flange_outer 22mm) 0 18mm)
-                   (list (- flange_outer 3mm) 0 4mm))))
-             (handle (sweep (circle 4.2mm) handle_path)))
+                   (list handle_r_top 0 handle_z_top)
+                   (list (+ handle_r_top 42mm) 0 (- handle_z_top 12mm))
+                   (list handle_x_base 0 22mm)
+                   (list handle_x_base 0 2mm))))
+             (handle (sweep (circle 3.8mm) handle_path)))
         (union cone_wall rim_lip base_flange ribs handle)))
 
     (part carafe_collar

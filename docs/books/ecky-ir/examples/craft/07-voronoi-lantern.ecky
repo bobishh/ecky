@@ -13,41 +13,41 @@
          (plinth_h 7mm)
          (panel_w 46mm)
          (panel_h (- height plinth_h 12mm))
-         (sites (voronoi-cells 4 4 10mm 11mm 2.0mm pattern_seed)))
+         (screen_x (+ base_radius 44mm))
+         (sites (voronoi-cells 4 4 10mm 11mm 2.4mm pattern_seed)))
 
     (part fluted_diffuser
       (let* ((outer_vessel
                (sampled-radial-loft (theta z fz)
                  :height height
-                 :z-steps 20
-                 :theta-steps 64
+                 :z-steps 28
+                 :theta-steps 80
                  :radius (+ base_radius
                    (* 4.5mm (sin (* fz 3.14159265)))
-                   (* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6)))))))
+                   (* 1.6mm (smoothstep 0 0.18 fz)
+                     (sin (+ (* theta flute_count) (* fz 2.6)))))))
              (inner_cavity
                (translate 0 0 3.5mm
                  (sampled-radial-loft (theta z fz)
                    :height (+ height 2mm)
-                   :z-steps 16
-                   :theta-steps 48
+                   :z-steps 20
+                   :theta-steps 64
                    :radius (+ (- base_radius wall)
                      (* 4.5mm (sin (* fz 3.14159265)))
-                     (* 1.1mm (sin (+ (* theta flute_count) (* fz 2.6)))))))))
-        (difference outer_vessel inner_cavity)))
+                     (* 1.1mm (smoothstep 0 0.18 fz)
+                       (sin (+ (* theta flute_count) (* fz 2.6)))))))))
+        (translate 0 0 (- plinth_h 2.4mm)
+          (difference outer_vessel inner_cavity))))
 
     (part voronoi_screen
       (let* ((panel_blank
-               (translate (+ base_radius 38mm) 0 0
+               (translate screen_x 0 0
                  (extrude (rounded-rect panel_w panel_h 4mm) 3.2mm)))
              (cell_cutters
                (for-compound (idx 16)
-                 (let* ((col (- idx (* 4 (floor (/ idx 4)))))
-                        (row (floor (/ idx 4)))
-                        (cx (* (- col 1.5) 10mm))
-                        (cy (* (- row 1.5) 11mm))
-                        (jx (+ cx (* 2.0mm (hash-signed col row pattern_seed))))
-                        (jy (+ cy (* 2.0mm (hash-signed (+ col 17.3) (+ row 9.1) pattern_seed)))))
-                   (translate (+ base_radius 38mm jx) jy -1mm
+                 (let* ((sx (list-ref (list-ref sites idx) 0))
+                        (sy (list-ref (list-ref sites idx) 1)))
+                   (translate (+ screen_x sx) sy -1mm
                      (extrude
                        (voronoi-cell sites idx (- panel_w 8mm) (- panel_h 8mm) 1.35mm)
                        5.2mm))))))
@@ -56,13 +56,13 @@
     (part base_plinth
       (let* ((disc
                (chamfer 1.2mm :edges "top"
-                 (cylinder (+ base_radius 5mm) plinth_h)))
+                 (cylinder (+ base_radius 9mm) plinth_h)))
              (seat_pocket
                (translate 0 0 (- plinth_h 2.5mm)
                  (cylinder (+ base_radius 0.5mm) 4mm)))
              (maker_stamp
-               (translate 0 (- (+ base_radius 1mm)) (- plinth_h 0.6mm)
-                 (extrude (text "ECKY" 4.5mm) 1.4mm))))
+               (translate 0 (- (+ base_radius 5.0mm)) (- plinth_h 0.5mm)
+                 (extrude (text "ECKY" 3.8mm) 1.3mm))))
         (difference (union disc maker_stamp) seat_pocket))))
 
   (verify

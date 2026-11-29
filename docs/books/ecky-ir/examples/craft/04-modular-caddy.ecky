@@ -45,7 +45,7 @@
                (extrude outer height)
                (translate 0 0 wall (extrude inner (+ (- height wall) 2mm))))))
          (hanger_tab
-           (box 4mm 22mm 12mm :align '(min center center))))
+           (box wall 22mm 12mm :align '(min center center))))
     (union body hanger_tab)))
 
 (define-component tool-hook

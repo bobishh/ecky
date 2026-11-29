@@ -29,7 +29,7 @@
                         (extrude
                           (polygon
                             (list
-                              (list (- plate_t 1mm) 6mm)
+                              (list (- plate_t 1mm) 0mm)
                               (list (- arm_length 8mm) (- back_height plate_t -1mm))
                               (list (- plate_t 1mm) (- back_height plate_t -1mm))))
                           rib_t

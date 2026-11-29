@@ -406,7 +406,7 @@ Extruding a flat profile along Z produces prismatic parts—walls are vertical, 
 
 In this chapter we design a **Fluted Pour-Over Coffee Dripper & Carafe Collar**. It combines four distinct 3D surface generators in one cohesive object: `revolve` for the conical brewer body, `torus` for a smooth drinking-grade upper rim, `sweep` along a cubic `bezier-path` for the curved handle, and `loft` to transition the hexagonal carafe collar cleanly into a circular dripper seat.
 
-![Studio render of the Fluted Pour-Over Coffee Dripper with interior extraction ribs, swept curved handle, and hexagonal carafe collar](/docs/assets/craft/62146c2ae792-03-pour-over-funnel.png)
+![Studio render of the Fluted Pour-Over Coffee Dripper with interior extraction ribs, swept curved handle, and hexagonal carafe collar](/docs/assets/craft/aefe1f54e8ec-03-pour-over-funnel.png)
 
 ### Spin a 2D wall cross-section with `revolve` {#revolve-cone}
 
@@ -467,24 +467,27 @@ Because `cone_angle` and `slant_length` are computed from `top_radius`, `bottom_
 
 ### Sweep a profile along a 3D Bézier curve {#sweep-bezier}
 
-A flat rectangular handle looks clumsy on a revolved vessel. With `bezier-path` and `sweep`, we pull a circular 8.4 mm cross-section smoothly along a cubic Bézier curve defined by four 3D control points `(start, control-1, control-2, end)`:
+A flat rectangular handle looks clumsy on a revolved vessel. With `bezier-path` and `sweep`, we pull a circular 7.6 mm cross-section smoothly along a cubic Bézier curve defined by four 3D control points `(start, control-1, control-2, end)`:
 
 ```scheme
+(handle_z_top (- cone_height 7mm))
+(handle_r_top (+ bottom_radius (* delta_r (/ handle_z_top cone_height)) (* wall 0.62)))
+(handle_x_base (- flange_outer 8mm))
 (handle_path
   (bezier-path
     (list
-      (list (+ top_radius 1mm) 0 (- cone_height 8mm))
-      (list (+ top_radius 34mm) 0 (- cone_height 4mm))
-      (list (+ flange_outer 22mm) 0 18mm)
-      (list (- flange_outer 3mm) 0 4mm))))
-(handle (sweep (circle 4.2mm) handle_path))
+      (list handle_r_top 0 handle_z_top)
+      (list (+ handle_r_top 42mm) 0 (- handle_z_top 12mm))
+      (list handle_x_base 0 22mm)
+      (list handle_x_base 0 2mm))))
+(handle (sweep (circle 3.8mm) handle_path))
 ```
 
 Notice the endpoints carefully:
 
-- The top endpoint starts at `(+ top_radius 1mm)`, burying itself inside the `3 mm` thick cone wall (`top_radius` to `top_radius + wall`) so `union` fuses it with generous overlap.
-- The bottom endpoint lands at `(- flange_outer 3mm)` at `Z = 4mm`, sinking cleanly into the `base_flange` plate.
-- The two middle control points pull the curve outward by 34 mm at the top and 22 mm near the base, leaving comfortable finger clearance without sharp kinks.
+- The top endpoint computes the cone wall radius at `handle_z_top` directly (`handle_r_top`), burying the start cap completely inside the sloped `3 mm` cone wall with an outward-angled tangent so nothing pokes through the inner filter surface.
+- The bottom endpoint drops vertically (`handle_x_base` directly under its control point) to `Z = 2mm` inside the `4 mm` thick `base_flange`, keeping the entire circular end cap enclosed inside the disc with clean margin from the outer rim.
+- The two middle control points sweep the handle smoothly outward for finger clearance without sharp kinks.
 
 Reference: [bezier-path](/docs/extrusion-paths-and-surfaces/#bezier-path), [sweep](/docs/extrusion-paths-and-surfaces/#sweep).
 
@@ -495,8 +498,8 @@ Below the dripper flange sits a separate `carafe_collar` that centers the drippe
 ```scheme
 (collar_outer
   (loft collar_height
-    (regular-polygon 6 (+ bottom_radius 12mm))
-    (circle (+ bottom_radius 9mm))))
+    (regular-polygon 6 (+ bottom_radius 15mm))
+    (circle (+ bottom_radius 10mm))))
 ```
 
 `(loft distance profile1 profile2 ...)` distributes the listed 2D profiles evenly across `distance` along Z and skins a smooth solid between them. Subtracting a centered bore cylinder (`+ bottom_radius 0.4mm`) opens the flow channel straight through.
@@ -552,14 +555,17 @@ Reference: [loft](/docs/extrusion-paths-and-surfaces/#loft), [regular-polygon](/
              (ribs
                (repeat-union i rib_count
                  (rotate 0 0 (* i (/ 360deg rib_count)) single_rib)))
+             (handle_z_top (- cone_height 7mm))
+             (handle_r_top (+ bottom_radius (* delta_r (/ handle_z_top cone_height)) (* wall 0.62)))
+             (handle_x_base (- flange_outer 8mm))
              (handle_path
                (bezier-path
                  (list
-                   (list (+ top_radius 1mm) 0 (- cone_height 8mm))
-                   (list (+ top_radius 34mm) 0 (- cone_height 4mm))
-                   (list (+ flange_outer 22mm) 0 18mm)
-                   (list (- flange_outer 3mm) 0 4mm))))
-             (handle (sweep (circle 4.2mm) handle_path)))
+                   (list handle_r_top 0 handle_z_top)
+                   (list (+ handle_r_top 42mm) 0 (- handle_z_top 12mm))
+                   (list handle_x_base 0 22mm)
+                   (list handle_x_base 0 2mm))))
+             (handle (sweep (circle 3.8mm) handle_path)))
         (union cone_wall rim_lip base_flange ribs handle)))
 
     (part carafe_collar
@@ -588,7 +594,7 @@ Reference: [loft](/docs/extrusion-paths-and-surfaces/#loft), [regular-polygon](/
     (expect bad_edges (= 0))))
 ```
 
-[Download Fluted Pour-Over Dripper](/docs/examples/8c26dda085d2-03-pour-over-funnel.ecky)
+[Download Fluted Pour-Over Dripper](/docs/examples/b11dbd6f0d4c-03-pour-over-funnel.ecky)
 
 ### Workbench experiments {#pour-over-experiments}
 
@@ -602,7 +608,7 @@ Once a design grows beyond a single part, inline geometry becomes brittle. Repea
 
 Ecky solves both problems at the language level: **`define-component`** packages self-contained reusable geometry with a strict parameter contract, and **`ports` + `place-component`** mate parts face-to-face using typed coordinate frames—zero manual Euler-angle math.
 
-![Studio render of the Modular Desk Caddy with a central bronze storage bin, slate steel side tray mated on the east rail, and sage tool hook mated on the west rail](/docs/assets/craft/a13b9b958afa-04-modular-caddy.png)
+![Studio render of the Modular Desk Caddy with a central bronze storage bin, slate steel side tray mated on the east rail, and sage tool hook mated on the west rail](/docs/assets/craft/54bbf02599bc-04-modular-caddy.png)
 
 ### Package closed geometry with `define-component` {#define-component}
 
@@ -757,7 +763,7 @@ Cairn resolves packages against a committed `ecky.lock.edn` lockfile pointing to
                (extrude outer height)
                (translate 0 0 wall (extrude inner (+ (- height wall) 2mm))))))
          (hanger_tab
-           (box 4mm 22mm 12mm :align '(min center center))))
+           (box wall 22mm 12mm :align '(min center center))))
     (union body hanger_tab)))
 
 (define-component tool-hook
@@ -829,7 +835,7 @@ Cairn resolves packages against a committed `ecky.lock.edn` lockfile pointing to
     (expect bad_edges (= 0))))
 ```
 
-[Download Modular Desk Caddy](/docs/examples/56464220a4bf-04-modular-caddy.ecky)
+[Download Modular Desk Caddy](/docs/examples/857eb4d8087b-04-modular-caddy.ecky)
 
 ### Workbench experiments {#modular-caddy-experiments}
 
@@ -1496,7 +1502,7 @@ So far every surface we created was a classic engineering primitive: planes, cyl
 
 In this chapter we build a three-part **Voronoi Lantern & Fluted Diffuser**: a helically twisted tea-light diffuser generated with `sampled-radial-loft`, an exact cellular perforated light screen built from `voronoi-cells` and `voronoi-cell`, and a chamfered base plinth with embossed `text`.
 
-![Studio render of the Voronoi Lantern & Fluted Diffuser showing the helically fluted diffuser vessel, exact Voronoi perforated light screen, and stamped base plinth](/docs/assets/craft/10bd065c134c-07-voronoi-lantern.png)
+![Studio render of the Voronoi Lantern & Fluted Diffuser showing the helically fluted diffuser vessel, exact Voronoi perforated light screen, and stamped base plinth](/docs/assets/craft/48fe45ab6dad-07-voronoi-lantern.png)
 
 ### Sculpt continuous waves with `sampled-radial-loft` {#sampled-radial-loft}
 
@@ -1506,18 +1512,19 @@ A standard `revolve` keeps every horizontal cross-section circular. A `sampled-r
 (outer_vessel
   (sampled-radial-loft (theta z fz)
     :height height
-    :z-steps 20
-    :theta-steps 64
+    :z-steps 28
+    :theta-steps 80
     :radius (+ base_radius
       (* 4.5mm (sin (* fz 3.14159265)))
-      (* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6)))))))
+      (* 1.6mm (smoothstep 0 0.18 fz)
+        (sin (+ (* theta flute_count) (* fz 2.6)))))))
 ```
 
 Break that radius formula into its three layered terms:
 
 1. `base_radius` (`26 mm`): the base cylinder radius at `Z = 0` and `Z = height`.
-2. `(* 4.5mm (sin (* fz pi)))`: a gentle barrel belly that swells outward by 4.5 mm at mid-height (`fz = 0.5`) and returns cleanly to `base_radius` at both rims so it seats neatly inside the base plinth.
-3. `(* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6))))`: ten smooth vertical ribs (`flute_count = 10`) that twist steadily by `2.6` radians (~149°) as height climbs from bottom to top.
+2. `(* 4.5mm (sin (* fz pi)))`: a gentle barrel belly that swells outward by 4.5 mm at mid-height (`fz = 0.5`) and returns cleanly to `base_radius` at both rims.
+3. `(* 1.6mm (smoothstep 0 0.18 fz) (sin (+ (* theta flute_count) (* fz 2.6))))`: ten smooth vertical ribs (`flute_count = 10`) that fade in cleanly above the base collar via `smoothstep` and twist steadily by `2.6` radians (~149°) as height climbs from bottom to top, keeping the bottom rim circular so it drops cleanly into `seat_pocket`.
 
 To hollow the vessel into a translucent shade with a 3.5 mm floor, subtract a slightly smaller `sampled-radial-loft` starting at `Z = 3.5 mm` with `(- base_radius wall)` and slightly gentler flute amplitude so the inner wall never punches through the outer flutes.
 
@@ -1533,34 +1540,30 @@ Ecky splits exact bounded Voronoi perforation into two clean primitives:
 2. `(voronoi-cell sites idx bound_w bound_h inset)` computes the exact convex Voronoi polygon around site `idx`, clipped to the rectangular domain `bound_w × bound_h` and inset uniformly by `inset` (`1.35 mm`), guaranteeing a crisp `2.7 mm` minimum strut between every neighboring aperture!
 
 ```scheme
-(sites (voronoi-cells 4 4 10mm 11mm 2.0mm pattern_seed))
+(sites (voronoi-cells 4 4 10mm 11mm 2.4mm pattern_seed))
 
 (cell_cutters
   (for-compound (idx 16)
-    (let* ((col (- idx (* 4 (floor (/ idx 4)))))
-           (row (floor (/ idx 4)))
-           (cx (* (- col 1.5) 10mm))
-           (cy (* (- row 1.5) 11mm))
-           (jx (+ cx (* 2.0mm (hash-signed col row pattern_seed))))
-           (jy (+ cy (* 2.0mm (hash-signed (+ col 17.3) (+ row 9.1) pattern_seed)))))
-      (translate (+ base_radius 38mm jx) jy -1mm
+    (let* ((sx (list-ref (list-ref sites idx) 0))
+           (sy (list-ref (list-ref sites idx) 1)))
+      (translate (+ screen_x sx) sy -1mm
         (extrude
           (voronoi-cell sites idx (- panel_w 8mm) (- panel_h 8mm) 1.35mm)
           5.2mm)))))
 ```
 
-Notice the critical boolean pattern: `for-compound` collects all 16 extruded cell prisms into a **single compound cutter**, and `(difference panel_blank cell_cutters)` performs **one n-ary subtraction**. That runs an order of magnitude faster than subtracting 16 cells one-by-one in a nested loop, and keeps the B-Rep topology clean.
+Because `voronoi-cell` returns each inset polygon relative to `sites[idx]`, positioning each cutter with `(list-ref (list-ref sites idx) 0)` and `(list-ref (list-ref sites idx) 1)` directly from `sites` keeps every neighboring rib exactly `2.7 mm` wide with zero overlap. Notice also the boolean pattern: `for-compound` collects all 16 extruded cell prisms into a **single compound cutter**, and `(difference panel_blank cell_cutters)` performs **one n-ary subtraction**. That runs an order of magnitude faster than subtracting 16 cells one-by-one in a nested loop, and keeps the B-Rep topology clean.
 
-Reference: [voronoi-cell](/docs/threads-meshes-and-procedural-ops/#voronoi-cell), [voronoi-cells](/docs/core-expression-and-math-library/#voronoi-cells), [for-compound](/docs/arrays-repetition-and-frames/#for-compound), [hash-signed](/docs/core-expression-and-math-library/#hash-signed).
+Reference: [voronoi-cell](/docs/threads-meshes-and-procedural-ops/#voronoi-cell), [voronoi-cells](/docs/core-expression-and-math-library/#voronoi-cells), [for-compound](/docs/arrays-repetition-and-frames/#for-compound), [smoothstep](/docs/core-expression-and-math-library/#smoothstep).
 
 ### Emboss text and understand analytic vs. mesh outputs {#text-and-meshes}
 
-On the chamfered `base_plinth`, we recess a seat pocket (`+ base_radius 0.5mm`) for the fluted diffuser and stamp an embossed maker mark directly onto the rim:
+On the chamfered `base_plinth`, we recess a seat pocket (`+ base_radius 0.5mm`) for the fluted diffuser and stamp an embossed maker mark cleanly on the front rim ledge:
 
 ```scheme
 (maker_stamp
-  (translate 0 (- (+ base_radius 1mm)) (- plinth_h 0.6mm)
-    (extrude (text "ECKY" 4.5mm) 1.4mm)))
+  (translate 0 (- (+ base_radius 5.0mm)) (- plinth_h 0.5mm)
+    (extrude (text "ECKY" 3.8mm) 1.3mm)))
 ```
 
 Just like sketches, `(text ...)` returns a 2D `Sketch` that you position and extrude—sinking it `0.6 mm` below the plinth top so it fuses cleanly into the solid.
@@ -1593,41 +1596,41 @@ Reference: [text](/docs/primitive-solids-and-sketches/#text), [wall-pattern](/do
          (plinth_h 7mm)
          (panel_w 46mm)
          (panel_h (- height plinth_h 12mm))
-         (sites (voronoi-cells 4 4 10mm 11mm 2.0mm pattern_seed)))
+         (screen_x (+ base_radius 44mm))
+         (sites (voronoi-cells 4 4 10mm 11mm 2.4mm pattern_seed)))
 
     (part fluted_diffuser
       (let* ((outer_vessel
                (sampled-radial-loft (theta z fz)
                  :height height
-                 :z-steps 20
-                 :theta-steps 64
+                 :z-steps 28
+                 :theta-steps 80
                  :radius (+ base_radius
                    (* 4.5mm (sin (* fz 3.14159265)))
-                   (* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6)))))))
+                   (* 1.6mm (smoothstep 0 0.18 fz)
+                     (sin (+ (* theta flute_count) (* fz 2.6)))))))
              (inner_cavity
                (translate 0 0 3.5mm
                  (sampled-radial-loft (theta z fz)
                    :height (+ height 2mm)
-                   :z-steps 16
-                   :theta-steps 48
+                   :z-steps 20
+                   :theta-steps 64
                    :radius (+ (- base_radius wall)
                      (* 4.5mm (sin (* fz 3.14159265)))
-                     (* 1.1mm (sin (+ (* theta flute_count) (* fz 2.6)))))))))
-        (difference outer_vessel inner_cavity)))
+                     (* 1.1mm (smoothstep 0 0.18 fz)
+                       (sin (+ (* theta flute_count) (* fz 2.6)))))))))
+        (translate 0 0 (- plinth_h 2.4mm)
+          (difference outer_vessel inner_cavity))))
 
     (part voronoi_screen
       (let* ((panel_blank
-               (translate (+ base_radius 38mm) 0 0
+               (translate screen_x 0 0
                  (extrude (rounded-rect panel_w panel_h 4mm) 3.2mm)))
              (cell_cutters
                (for-compound (idx 16)
-                 (let* ((col (- idx (* 4 (floor (/ idx 4)))))
-                        (row (floor (/ idx 4)))
-                        (cx (* (- col 1.5) 10mm))
-                        (cy (* (- row 1.5) 11mm))
-                        (jx (+ cx (* 2.0mm (hash-signed col row pattern_seed))))
-                        (jy (+ cy (* 2.0mm (hash-signed (+ col 17.3) (+ row 9.1) pattern_seed)))))
-                   (translate (+ base_radius 38mm jx) jy -1mm
+                 (let* ((sx (list-ref (list-ref sites idx) 0))
+                        (sy (list-ref (list-ref sites idx) 1)))
+                   (translate (+ screen_x sx) sy -1mm
                      (extrude
                        (voronoi-cell sites idx (- panel_w 8mm) (- panel_h 8mm) 1.35mm)
                        5.2mm))))))
@@ -1636,13 +1639,13 @@ Reference: [text](/docs/primitive-solids-and-sketches/#text), [wall-pattern](/do
     (part base_plinth
       (let* ((disc
                (chamfer 1.2mm :edges "top"
-                 (cylinder (+ base_radius 5mm) plinth_h)))
+                 (cylinder (+ base_radius 9mm) plinth_h)))
              (seat_pocket
                (translate 0 0 (- plinth_h 2.5mm)
                  (cylinder (+ base_radius 0.5mm) 4mm)))
              (maker_stamp
-               (translate 0 (- (+ base_radius 1mm)) (- plinth_h 0.6mm)
-                 (extrude (text "ECKY" 4.5mm) 1.4mm))))
+               (translate 0 (- (+ base_radius 5.0mm)) (- plinth_h 0.5mm)
+                 (extrude (text "ECKY" 3.8mm) 1.3mm))))
         (difference (union disc maker_stamp) seat_pocket))))
 
   (verify
@@ -1657,7 +1660,7 @@ Reference: [text](/docs/primitive-solids-and-sketches/#text), [wall-pattern](/do
     (expect bad_edges (= 0))))
 ```
 
-[Download Voronoi Lantern & Fluted Diffuser](/docs/examples/4dd565eabd85-07-voronoi-lantern.ecky)
+[Download Voronoi Lantern & Fluted Diffuser](/docs/examples/876a6d6130bd-07-voronoi-lantern.ecky)
 
 ### Workbench experiments {#voronoi-lantern-experiments}
 
@@ -1671,7 +1674,7 @@ A pretty viewport screenshot is not engineering evidence. Before a load-bearing 
 
 In this final chapter we build a **Gusseted Cantilever Shelf Bracket** that ties together semantic `feature` declarations, adjustable `slot-center-to-center` wall slots, durable `tag-face` selectors, an authored linear-static FEM `analysis` study, multi-clause `verify` contracts, and headless CLI / Orca 3MF production export.
 
-![Studio render of the Gusseted Cantilever Shelf Bracket showing the wall mounting plate with vertical slots, weight-relieved triangular gusset, and shelf screw holes](/docs/assets/craft/c4c7d9464a1a-08-cantilever-bracket.png)
+![Studio render of the Gusseted Cantilever Shelf Bracket showing the wall mounting plate with vertical slots, weight-relieved triangular gusset, and shelf screw holes](/docs/assets/craft/846778779c79-08-cantilever-bracket.png)
 
 ### Declare semantic features and symmetric gussets {#feature-and-gusset}
 
@@ -1690,18 +1693,23 @@ Look at how the diagonal structural gusset and its triangular weight-relief pock
 
 ```scheme
 (gusset_outer
-  (rotate 90deg 0 0
-    (extrude
-      (polygon
-        (list
-          (list (- plate_t 1mm) 6mm)
-          (list (- arm_length 8mm) (- back_height plate_t -1mm))
-          (list (- plate_t 1mm) (- back_height plate_t -1mm))))
-      rib_t
-      :symmetric #t)))
+  (let* ((half_y (- (/ width 2) (/ rib_t 2)))
+         (one_rib
+           (rotate 90deg 0 0
+             (extrude
+               (polygon
+                 (list
+                   (list (- plate_t 1mm) 0mm)
+                   (list (- arm_length 8mm) (- back_height plate_t -1mm))
+                   (list (- plate_t 1mm) (- back_height plate_t -1mm))))
+               rib_t
+               :symmetric #t))))
+    (union
+      (translate 0 (- half_y) 0 one_rib)
+      (translate 0 half_y 0 one_rib))))
 ```
 
-Passing `:symmetric #t` to `extrude` extrudes half of `rib_t` in each direction from the sketch plane, keeping the gusset centered cleanly on `Y = 0` regardless of whether `rib_t` is `4 mm` or `10 mm`. Rotating `90deg` around X stands the XY triangle upright into the XZ plane—overlapping `wall_plate` and `shelf_arm` by `1 mm` along both legs before `union` fuses them.
+Passing `:symmetric #t` to `extrude` extrudes half of `rib_t` in each direction from each rib's centerline, then mirrors the two side gussets to `±half_y` so they sit flush with the bracket's outer edges regardless of whether `rib_t` is `3 mm` or `8 mm`. Rotating `90deg` around X stands the XY triangle upright into the XZ plane—overlapping `wall_plate` and `shelf_arm` by `1 mm` along both legs before `union` fuses them cleanly down to `Z = 0`.
 
 For wall fastening, vertical oblong slots built with `(slot-center-to-center 8mm 5.4mm)` let you level a shelf ±4 mm after drilling the wall anchors:
 
@@ -1834,7 +1842,7 @@ ecky print-3mf print.orca.json bracket-140.3mf bracket=bracket-140.stl
                         (extrude
                           (polygon
                             (list
-                              (list (- plate_t 1mm) 6mm)
+                              (list (- plate_t 1mm) 0mm)
                               (list (- arm_length 8mm) (- back_height plate_t -1mm))
                               (list (- plate_t 1mm) (- back_height plate_t -1mm))))
                           rib_t
@@ -1907,7 +1915,7 @@ ecky print-3mf print.orca.json bracket-140.3mf bracket=bracket-140.stl
     (expect contact (>= 0.08))))
 ```
 
-[Download Gusseted Cantilever Shelf Bracket](/docs/examples/34903a6059c9-08-cantilever-bracket.ecky)
+[Download Gusseted Cantilever Shelf Bracket](/docs/examples/e1821eec3776-08-cantilever-bracket.ecky)
 
 ### Workbench experiments {#cantilever-bracket-experiments}
 

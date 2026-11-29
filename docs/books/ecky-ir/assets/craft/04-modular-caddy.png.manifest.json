@@ -1,10 +1,10 @@
 {
   "sourcePath": "docs/books/ecky-ir/examples/craft/04-modular-caddy.ecky",
-  "sourceSha256": "56464220a4bfff942e676882e0d354867c0f0fe0700a9a28b5129dc764726d45",
-  "eckyContentHash": "cd7d62865ad63f36872dbccd6190f73e7136a61b5249a7c14162a85a25a67a37",
+  "sourceSha256": "857eb4d8087b78ac89ede6de1e9f549b11ddef67025fc281bc8738b0bd718599",
+  "eckyContentHash": "7856b1bafc2d59f6a931318dc792917f3b3970eb21e7f954fae09baba858ed74",
   "params": [],
   "partCount": 3,
-  "stlBytes": 135084,
+  "stlBytes": 134684,
   "pngPath": "docs/books/ecky-ir/assets/craft/04-modular-caddy.png",
   "pngWidth": 1200,
   "pngHeight": 760,

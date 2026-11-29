@@ -70,24 +70,27 @@ Because `cone_angle` and `slant_length` are computed from `top_radius`, `bottom_
 
 ## Sweep a profile along a 3D Bézier curve {#sweep-bezier}
 
-A flat rectangular handle looks clumsy on a revolved vessel. With `bezier-path` and `sweep`, we pull a circular 8.4 mm cross-section smoothly along a cubic Bézier curve defined by four 3D control points `(start, control-1, control-2, end)`:
+A flat rectangular handle looks clumsy on a revolved vessel. With `bezier-path` and `sweep`, we pull a circular 7.6 mm cross-section smoothly along a cubic Bézier curve defined by four 3D control points `(start, control-1, control-2, end)`:
 
 ```scheme
+(handle_z_top (- cone_height 7mm))
+(handle_r_top (+ bottom_radius (* delta_r (/ handle_z_top cone_height)) (* wall 0.62)))
+(handle_x_base (- flange_outer 8mm))
 (handle_path
   (bezier-path
     (list
-      (list (+ top_radius 1mm) 0 (- cone_height 8mm))
-      (list (+ top_radius 34mm) 0 (- cone_height 4mm))
-      (list (+ flange_outer 22mm) 0 18mm)
-      (list (- flange_outer 3mm) 0 4mm))))
-(handle (sweep (circle 4.2mm) handle_path))
+      (list handle_r_top 0 handle_z_top)
+      (list (+ handle_r_top 42mm) 0 (- handle_z_top 12mm))
+      (list handle_x_base 0 22mm)
+      (list handle_x_base 0 2mm))))
+(handle (sweep (circle 3.8mm) handle_path))
 ```
 
 Notice the endpoints carefully:
 
-- The top endpoint starts at `(+ top_radius 1mm)`, burying itself inside the `3 mm` thick cone wall (`top_radius` to `top_radius + wall`) so `union` fuses it with generous overlap.
-- The bottom endpoint lands at `(- flange_outer 3mm)` at `Z = 4mm`, sinking cleanly into the `base_flange` plate.
-- The two middle control points pull the curve outward by 34 mm at the top and 22 mm near the base, leaving comfortable finger clearance without sharp kinks.
+- The top endpoint computes the cone wall radius at `handle_z_top` directly (`handle_r_top`), burying the start cap completely inside the sloped `3 mm` cone wall with an outward-angled tangent so nothing pokes through the inner filter surface.
+- The bottom endpoint drops vertically (`handle_x_base` directly under its control point) to `Z = 2mm` inside the `4 mm` thick `base_flange`, keeping the entire circular end cap enclosed inside the disc with clean margin from the outer rim.
+- The two middle control points sweep the handle smoothly outward for finger clearance without sharp kinks.
 
 Reference: [bezier-path](/docs/extrusion-paths-and-surfaces/#bezier-path), [sweep](/docs/extrusion-paths-and-surfaces/#sweep).
 
@@ -98,8 +101,8 @@ Below the dripper flange sits a separate `carafe_collar` that centers the drippe
 ```scheme
 (collar_outer
   (loft collar_height
-    (regular-polygon 6 (+ bottom_radius 12mm))
-    (circle (+ bottom_radius 9mm))))
+    (regular-polygon 6 (+ bottom_radius 15mm))
+    (circle (+ bottom_radius 10mm))))
 ```
 
 `(loft distance profile1 profile2 ...)` distributes the listed 2D profiles evenly across `distance` along Z and skins a smooth solid between them. Subtracting a centered bore cylinder (`+ bottom_radius 0.4mm`) opens the flow channel straight through.

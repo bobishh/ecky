@@ -19,18 +19,19 @@ A standard `revolve` keeps every horizontal cross-section circular. A `sampled-r
 (outer_vessel
   (sampled-radial-loft (theta z fz)
     :height height
-    :z-steps 20
-    :theta-steps 64
+    :z-steps 28
+    :theta-steps 80
     :radius (+ base_radius
       (* 4.5mm (sin (* fz 3.14159265)))
-      (* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6)))))))
+      (* 1.6mm (smoothstep 0 0.18 fz)
+        (sin (+ (* theta flute_count) (* fz 2.6)))))))
 ```
 
 Break that radius formula into its three layered terms:
 
 1. `base_radius` (`26 mm`): the base cylinder radius at `Z = 0` and `Z = height`.
-2. `(* 4.5mm (sin (* fz pi)))`: a gentle barrel belly that swells outward by 4.5 mm at mid-height (`fz = 0.5`) and returns cleanly to `base_radius` at both rims so it seats neatly inside the base plinth.
-3. `(* 1.6mm (sin (+ (* theta flute_count) (* fz 2.6))))`: ten smooth vertical ribs (`flute_count = 10`) that twist steadily by `2.6` radians (~149°) as height climbs from bottom to top.
+2. `(* 4.5mm (sin (* fz pi)))`: a gentle barrel belly that swells outward by 4.5 mm at mid-height (`fz = 0.5`) and returns cleanly to `base_radius` at both rims.
+3. `(* 1.6mm (smoothstep 0 0.18 fz) (sin (+ (* theta flute_count) (* fz 2.6))))`: ten smooth vertical ribs (`flute_count = 10`) that fade in cleanly above the base collar via `smoothstep` and twist steadily by `2.6` radians (~149°) as height climbs from bottom to top, keeping the bottom rim circular so it drops cleanly into `seat_pocket`.
 
 To hollow the vessel into a translucent shade with a 3.5 mm floor, subtract a slightly smaller `sampled-radial-loft` starting at `Z = 3.5 mm` with `(- base_radius wall)` and slightly gentler flute amplitude so the inner wall never punches through the outer flutes.
 
@@ -46,34 +47,30 @@ Ecky splits exact bounded Voronoi perforation into two clean primitives:
 2. `(voronoi-cell sites idx bound_w bound_h inset)` computes the exact convex Voronoi polygon around site `idx`, clipped to the rectangular domain `bound_w × bound_h` and inset uniformly by `inset` (`1.35 mm`), guaranteeing a crisp `2.7 mm` minimum strut between every neighboring aperture!
 
 ```scheme
-(sites (voronoi-cells 4 4 10mm 11mm 2.0mm pattern_seed))
+(sites (voronoi-cells 4 4 10mm 11mm 2.4mm pattern_seed))
 
 (cell_cutters
   (for-compound (idx 16)
-    (let* ((col (- idx (* 4 (floor (/ idx 4)))))
-           (row (floor (/ idx 4)))
-           (cx (* (- col 1.5) 10mm))
-           (cy (* (- row 1.5) 11mm))
-           (jx (+ cx (* 2.0mm (hash-signed col row pattern_seed))))
-           (jy (+ cy (* 2.0mm (hash-signed (+ col 17.3) (+ row 9.1) pattern_seed)))))
-      (translate (+ base_radius 38mm jx) jy -1mm
+    (let* ((sx (list-ref (list-ref sites idx) 0))
+           (sy (list-ref (list-ref sites idx) 1)))
+      (translate (+ screen_x sx) sy -1mm
         (extrude
           (voronoi-cell sites idx (- panel_w 8mm) (- panel_h 8mm) 1.35mm)
           5.2mm)))))
 ```
 
-Notice the critical boolean pattern: `for-compound` collects all 16 extruded cell prisms into a **single compound cutter**, and `(difference panel_blank cell_cutters)` performs **one n-ary subtraction**. That runs an order of magnitude faster than subtracting 16 cells one-by-one in a nested loop, and keeps the B-Rep topology clean.
+Because `voronoi-cell` returns each inset polygon relative to `sites[idx]`, positioning each cutter with `(list-ref (list-ref sites idx) 0)` and `(list-ref (list-ref sites idx) 1)` directly from `sites` keeps every neighboring rib exactly `2.7 mm` wide with zero overlap. Notice also the boolean pattern: `for-compound` collects all 16 extruded cell prisms into a **single compound cutter**, and `(difference panel_blank cell_cutters)` performs **one n-ary subtraction**. That runs an order of magnitude faster than subtracting 16 cells one-by-one in a nested loop, and keeps the B-Rep topology clean.
 
-Reference: [voronoi-cell](/docs/threads-meshes-and-procedural-ops/#voronoi-cell), [voronoi-cells](/docs/core-expression-and-math-library/#voronoi-cells), [for-compound](/docs/arrays-repetition-and-frames/#for-compound), [hash-signed](/docs/core-expression-and-math-library/#hash-signed).
+Reference: [voronoi-cell](/docs/threads-meshes-and-procedural-ops/#voronoi-cell), [voronoi-cells](/docs/core-expression-and-math-library/#voronoi-cells), [for-compound](/docs/arrays-repetition-and-frames/#for-compound), [smoothstep](/docs/core-expression-and-math-library/#smoothstep).
 
 ## Emboss text and understand analytic vs. mesh outputs {#text-and-meshes}
 
-On the chamfered `base_plinth`, we recess a seat pocket (`+ base_radius 0.5mm`) for the fluted diffuser and stamp an embossed maker mark directly onto the rim:
+On the chamfered `base_plinth`, we recess a seat pocket (`+ base_radius 0.5mm`) for the fluted diffuser and stamp an embossed maker mark cleanly on the front rim ledge:
 
 ```scheme
 (maker_stamp
-  (translate 0 (- (+ base_radius 1mm)) (- plinth_h 0.6mm)
-    (extrude (text "ECKY" 4.5mm) 1.4mm)))
+  (translate 0 (- (+ base_radius 5.0mm)) (- plinth_h 0.5mm)
+    (extrude (text "ECKY" 3.8mm) 1.3mm)))
 ```
 
 Just like sketches, `(text ...)` returns a 2D `Sketch` that you position and extrude—sinking it `0.6 mm` below the plinth top so it fuses cleanly into the solid.

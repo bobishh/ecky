@@ -28,18 +28,23 @@ Look at how the diagonal structural gusset and its triangular weight-relief pock
 
 ```scheme
 (gusset_outer
-  (rotate 90deg 0 0
-    (extrude
-      (polygon
-        (list
-          (list (- plate_t 1mm) 6mm)
-          (list (- arm_length 8mm) (- back_height plate_t -1mm))
-          (list (- plate_t 1mm) (- back_height plate_t -1mm))))
-      rib_t
-      :symmetric #t)))
+  (let* ((half_y (- (/ width 2) (/ rib_t 2)))
+         (one_rib
+           (rotate 90deg 0 0
+             (extrude
+               (polygon
+                 (list
+                   (list (- plate_t 1mm) 0mm)
+                   (list (- arm_length 8mm) (- back_height plate_t -1mm))
+                   (list (- plate_t 1mm) (- back_height plate_t -1mm))))
+               rib_t
+               :symmetric #t))))
+    (union
+      (translate 0 (- half_y) 0 one_rib)
+      (translate 0 half_y 0 one_rib))))
 ```
 
-Passing `:symmetric #t` to `extrude` extrudes half of `rib_t` in each direction from the sketch plane, keeping the gusset centered cleanly on `Y = 0` regardless of whether `rib_t` is `4 mm` or `10 mm`. Rotating `90deg` around X stands the XY triangle upright into the XZ plane—overlapping `wall_plate` and `shelf_arm` by `1 mm` along both legs before `union` fuses them.
+Passing `:symmetric #t` to `extrude` extrudes half of `rib_t` in each direction from each rib's centerline, then mirrors the two side gussets to `±half_y` so they sit flush with the bracket's outer edges regardless of whether `rib_t` is `3 mm` or `8 mm`. Rotating `90deg` around X stands the XY triangle upright into the XZ plane—overlapping `wall_plate` and `shelf_arm` by `1 mm` along both legs before `union` fuses them cleanly down to `Z = 0`.
 
 For wall fastening, vertical oblong slots built with `(slot-center-to-center 8mm 5.4mm)` let you level a shelf ±4 mm after drilling the wall anchors:
 
