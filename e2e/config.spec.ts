@@ -87,6 +87,7 @@ test.describe('Configuration Panel', () => {
     const cacheBudget = settings.getByLabel('GEOMETRY CACHE (GiB)');
     await expect(cacheBudget).toHaveValue('8');
     await cacheBudget.fill('0');
+    await settings.getByLabel('FEM / Structural Analysis').check();
     await settings.getByRole('button', { name: 'COMPUTE' }).click();
 
     await expect(settings.getByLabel('FEM QUALITY')).toHaveValue('balanced');

@@ -45,26 +45,26 @@ test.describe('Layout', () => {
   test('Given a floating window When maximized and restored Then the dock stays reachable and its bounds return', async ({ page }) => {
     await page.goto('/');
     const dock = page.getByRole('toolbar', { name: 'Workbench tools' });
-    const launcher = dock.getByRole('button', { name: 'Work with external shapes' });
+    const launcher = dock.getByRole('button', { name: 'Ecky IR docs', exact: true });
     await launcher.click();
 
-    const shapes = page.locator('[data-window-id="capture"]');
-    const maximize = shapes.getByRole('button', { name: 'Maximize window' });
+    const docs = page.locator('[data-window-id="docs"]');
+    const maximize = docs.getByRole('button', { name: 'Maximize window' });
     await expect(maximize).toBeVisible();
-    const floatingBounds = await shapes.boundingBox();
+    const floatingBounds = await docs.boundingBox();
     await maximize.click();
 
-    const maximizedBounds = await shapes.boundingBox();
+    const maximizedBounds = await docs.boundingBox();
     const dockBounds = await dock.boundingBox();
     expect(maximizedBounds).toMatchObject({ x: 0, y: 0, width: page.viewportSize()?.width });
     expect(maximizedBounds!.y + maximizedBounds!.height).toBeLessThan(dockBounds!.y);
-    await expect(shapes.locator('.window-resize-handle')).toBeHidden();
+    await expect(docs.locator('.window-resize-handle')).toBeHidden();
     await dock.getByRole('button', { name: 'Projects', exact: true }).click();
     await expect(page.locator('[data-window-id="projects"]')).toBeVisible();
     await launcher.click();
 
-    await shapes.getByRole('button', { name: 'Restore window' }).click();
-    expect(await shapes.boundingBox()).toEqual(floatingBounds);
-    await expect(shapes.locator('.window-resize-handle')).toBeVisible();
+    await docs.getByRole('button', { name: 'Restore window' }).click();
+    expect(await docs.boundingBox()).toEqual(floatingBounds);
+    await expect(docs.locator('.window-resize-handle')).toBeVisible();
   });
 });

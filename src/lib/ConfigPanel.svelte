@@ -115,26 +115,41 @@
     activeSection === 'compute' && !effectiveFemEnabled ? 'app' : activeSection,
   );
 
+  function setExperimentalModule(key: 'fem' | 'sketch' | 'capture' | 'freecad', enabled: boolean) {
+    config = {
+      ...config,
+      experimentalModules: {
+        ...experimentalModules,
+        [key]: enabled,
+      },
+    };
+  }
+
   function addCustomBackend() {
     const existing = config.customBackends ?? [];
     const index = existing.length + 1;
-    config.customBackends = [
-      ...existing,
-      {
-        id: `custom-${index}`,
-        label: `Custom Backend ${index}`,
-        command: '',
-        args: [],
-        enabled: true,
-      },
-    ];
+    config = {
+      ...config,
+      customBackends: [
+        ...existing,
+        {
+          id: `custom-${index}`,
+          label: `Custom Backend ${index}`,
+          command: '',
+          args: [],
+          enabled: true,
+        },
+      ],
+    };
   }
 
   function removeCustomBackend(id: string) {
-    config.customBackends = (config.customBackends ?? []).filter((entry) => entry.id !== id);
-    if (config.selectedCustomBackendId === id) {
-      config.selectedCustomBackendId = null;
-    }
+    config = {
+      ...config,
+      customBackends: (config.customBackends ?? []).filter((entry) => entry.id !== id),
+      selectedCustomBackendId:
+        config.selectedCustomBackendId === id ? null : config.selectedCustomBackendId,
+    };
   }
 
   function deriveConnectionType(): ConnectionType {
@@ -1080,24 +1095,42 @@
           <div class="field-help">
             Core CAD stays lean by default. Enable optional modules below and save to show them in the workbench.
           </div>
-          {#if config.experimentalModules}
-            <label class="checkbox-label">
-              <input type="checkbox" bind:checked={config.experimentalModules.sketch} disabled={!compiledModules.sketch} />
-              Sketch &amp; Live Paper {!compiledModules.sketch ? '(not in this build)' : ''}
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" bind:checked={config.experimentalModules.capture} disabled={!compiledModules.capture} />
-              External Shapes &amp; Capture {!compiledModules.capture ? '(not in this build)' : ''}
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" bind:checked={config.experimentalModules.fem} disabled={!compiledModules.fem} />
-              FEM / Structural Analysis {!compiledModules.fem ? '(not in this build)' : ''}
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" bind:checked={config.experimentalModules.freecad} disabled={!compiledModules.freecad} />
-              FreeCAD Backend &amp; FCStd Import {!compiledModules.freecad ? '(not in this build)' : ''}
-            </label>
-          {/if}
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              checked={experimentalModules.sketch}
+              onchange={(event) => setExperimentalModule('sketch', event.currentTarget.checked)}
+              disabled={!compiledModules.sketch}
+            />
+            Sketch &amp; Live Paper {!compiledModules.sketch ? '(not in this build)' : ''}
+          </label>
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              checked={experimentalModules.capture}
+              onchange={(event) => setExperimentalModule('capture', event.currentTarget.checked)}
+              disabled={!compiledModules.capture}
+            />
+            External Shapes &amp; Capture {!compiledModules.capture ? '(not in this build)' : ''}
+          </label>
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              checked={experimentalModules.fem}
+              onchange={(event) => setExperimentalModule('fem', event.currentTarget.checked)}
+              disabled={!compiledModules.fem}
+            />
+            FEM / Structural Analysis {!compiledModules.fem ? '(not in this build)' : ''}
+          </label>
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              checked={experimentalModules.freecad}
+              onchange={(event) => setExperimentalModule('freecad', event.currentTarget.checked)}
+              disabled={!compiledModules.freecad}
+            />
+            FreeCAD Backend &amp; FCStd Import {!compiledModules.freecad ? '(not in this build)' : ''}
+          </label>
         </div>
 
         <div class="field">

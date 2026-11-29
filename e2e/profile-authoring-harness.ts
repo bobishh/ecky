@@ -145,6 +145,7 @@ export async function installProfileMocks(page: Page, options: ProfileMockOption
       maxVerifyAttempts: 0,
       mcp: { mode: 'passive', autoAgents: [] },
       voice: { sttLanguageCode: 'en-US' },
+      experimentalModules: { fem: false, sketch: true, capture: true, freecad: false },
     };
     const capabilities = {
       freecad: { available: false, detail: 'Unavailable in mock', path: null },

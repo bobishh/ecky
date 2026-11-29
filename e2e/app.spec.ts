@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
+import { installProfileMocks } from './profile-authoring-harness.js';
 
 async function numericZIndex(locator: Locator) {
   return locator.evaluate((element: Element) =>
@@ -75,6 +76,7 @@ test('Given workbench dock When settings opens and closes Then workbench control
 });
 
 test('Given either app theme When opening Sketch Then panels and controls follow the workbench palette', async ({ page }) => {
+  await installProfileMocks(page, { missingProject: true });
   await page.goto('/');
   await page.getByTestId('workbench-bottom-dock').getByRole('button', { name: 'Sketch', exact: true }).click();
   const sketch = page.getByTestId('profile-workspace');
@@ -127,24 +129,24 @@ test('Given workbench dock When docs opens Then floating docs window renders les
 
   const docsWindow = page.locator('[data-window-id="docs"]');
   await expect(docsWindow).toBeVisible();
-  await expect(docsWindow.getByRole('heading', { name: 'Worm Farm' })).toBeVisible();
-  await expect(docsWindow.getByRole('button', { name: 'Chapter 1: A rake with teeth pointing down' })).toBeVisible();
-  await expect(docsWindow.getByRole('button', { name: 'Chapter 6: Open the gates, check the farm' })).toBeVisible();
+  await expect(docsWindow.getByRole('heading', { name: 'Parametric Craft', exact: true })).toBeVisible();
+  await expect(docsWindow.getByRole('button', { name: 'Chapter 1: Solids, Axes, and Overlap' })).toBeVisible();
+  await expect(docsWindow.getByRole('button', { name: 'Chapter 8: Verification, Analysis, and Production Export' })).toBeVisible();
 
-  await docsWindow.getByRole('button', { name: 'Chapter 1: A rake with teeth pointing down' }).click();
-  await expect(docsWindow.getByRole('heading', { name: 'Chapter 1: A rake with teeth pointing down' })).toBeVisible();
-  await expect(docsWindow.locator('pre').first()).toContainText('(model');
+  await docsWindow.getByRole('button', { name: 'Chapter 1: Solids, Axes, and Overlap' }).click();
+  await expect(docsWindow.getByRole('heading', { name: 'Chapter 1: Solids, Axes, and Overlap' })).toBeVisible();
+  await expect(docsWindow.locator('pre').filter({ hasText: '(model' }).first()).toBeVisible();
   const illustration = docsWindow.locator('figure img').first();
   await expect(illustration).toBeVisible();
   await expect.poll(() => illustration.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   await expect(docsWindow.locator('pre').filter({ hasText: '(union' }).first()).toBeVisible();
   await docsWindow.getByRole('button', { name: 'OPEN ATTEMPT IN CODE' }).click();
-  const codeModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: A rake with teeth pointing down.ecky' });
+  const codeModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: Solids, Axes, and Overlap.ecky' });
   await expect(codeModal).toBeVisible();
   await expect(codeModal).toHaveClass(/window--focused/);
   await expect(docsWindow).not.toHaveClass(/window--focused/);
   expect(await numericZIndex(codeModal)).toBeGreaterThan(await numericZIndex(docsWindow));
-  await expect(codeModal.locator('.cm-content')).toContainText('(tag connected-rake)');
+  await expect(codeModal.locator('.cm-content')).toContainText('(meta :title "Weighted Desk Cable Comb")');
   await expect(codeModal.getByRole('button', { name: 'APPLY' })).toBeVisible();
   await expect(codeModal.getByRole('button', { name: 'FORK TO NEW THREAD' })).toHaveCount(0);
   await expect(codeModal.getByRole('button', { name: 'VERIFY EXISTS' })).toBeDisabled();
@@ -154,15 +156,15 @@ test('Given workbench dock When docs opens Then floating docs window renders les
   await expect(codeModal).toBeHidden();
   await expect(docsWindow).toHaveClass(/window--focused/);
 
-  await docsWindow.getByRole('button', { name: 'Chapter 3: A fence, a carrot, and a reusable recipe' }).click();
-  await expect(docsWindow.getByRole('heading', { name: 'Chapter 3: A fence, a carrot, and a reusable recipe' })).toBeVisible();
-  await expect(docsWindow.locator('pre').first()).toContainText('(model');
+  await docsWindow.getByRole('button', { name: 'Chapter 3: Curves, Profiles, and Swept Form' }).click();
+  await expect(docsWindow.getByRole('heading', { name: 'Chapter 3: Curves, Profiles, and Swept Form' })).toBeVisible();
+  await expect(docsWindow.locator('pre').filter({ hasText: '(model' }).first()).toBeVisible();
   await docsWindow.getByRole('button', { name: 'OPEN ATTEMPT IN CODE' }).click();
-  const tutorialModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: A fence, a carrot, and a reusable recipe.ecky' });
+  const tutorialModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: Curves, Profiles, and Swept Form.ecky' });
   await expect(tutorialModal).toBeVisible();
   await expect(tutorialModal.getByRole('button', { name: 'COPY CODE' })).toBeVisible();
   await expect(tutorialModal.getByRole('button', { name: 'APPLY' })).toBeVisible();
-  await expect(tutorialModal.getByRole('button', { name: 'INSERT VERIFY' })).toBeVisible();
+  await expect(tutorialModal.getByRole('button', { name: 'VERIFY EXISTS' })).toBeDisabled();
   await expect(tutorialModal.getByText('ECKY SOURCE')).toHaveCount(0);
   await expect(tutorialModal.getByText('SCRATCH SNIPPET ONLY')).toHaveCount(0);
   await expect(tutorialModal.locator('.cm-ecky-keyword').filter({ hasText: 'model' }).first()).toHaveCSS('color', 'rgb(212, 160, 79)');
@@ -178,10 +180,10 @@ test('Given fresh thread When docs snippet opens in code Then modal can apply as
   await page.goto('/');
   await page.getByTestId('workbench-bottom-dock').getByRole('button', { name: 'Ecky IR docs', exact: true }).click();
   const docsWindow = page.locator('[data-window-id="docs"]');
-  await docsWindow.getByRole('button', { name: 'Chapter 1: A rake with teeth pointing down' }).click();
+  await docsWindow.getByRole('button', { name: 'Chapter 1: Solids, Axes, and Overlap' }).click();
   await docsWindow.getByRole('button', { name: 'OPEN ATTEMPT IN CODE' }).click();
 
-  const codeModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: A rake with teeth pointing down.ecky' });
+  const codeModal = page.locator('[role="dialog"]').filter({ hasText: 'MACRO INSPECTOR: Solids, Axes, and Overlap.ecky' });
   await expect(codeModal).toBeVisible();
   await expect(codeModal.getByRole('button', { name: 'APPLY' })).toBeVisible();
 });
@@ -204,7 +206,7 @@ test('Given reference index When following different operation links Then each m
   await page.getByTestId('workbench-bottom-dock').getByRole('button', { name: 'Ecky IR docs', exact: true }).click();
   const docs = page.locator('[data-window-id="docs"]');
   await docs.getByRole('button', { name: 'Function Reference', exact: true }).click();
-  for (const [name, section] of [['box', 'Primitive Signatures'], ['translate', 'Boolean and Transform Signatures']]) {
+  for (const [name, section] of [['box', 'Primitive Solids and Sketches'], ['translate', 'Booleans and Transforms']]) {
     await docs.getByRole('button', { name: 'Operation Index', exact: true }).click();
     await docs.locator(`.docs-article a[href="#${name}"]`).first().click();
     await expect(docs.locator('.docs-article h2')).toHaveText(section);

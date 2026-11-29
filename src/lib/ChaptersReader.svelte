@@ -14,10 +14,15 @@
   } = $props();
 
   const campaign = parseDocsDocument(tutorialMarkdown);
-  let selectedSection = $state(campaign.sections[0] ?? null);
+  let selectedSlug = $state<string>(campaign.sections[0]?.slug ?? 'introduction');
+  const selectedSection = $derived<DocsSection | null>(
+    selectedSlug === 'introduction'
+      ? null
+      : (campaign.sections.find((section) => section.slug === selectedSlug) ?? campaign.sections[0] ?? null),
+  );
 
-  function selectSection(section: DocsSection) {
-    selectedSection = section;
+  function selectSection(slug: string) {
+    selectedSlug = slug;
   }
 
   function extractSnippets(markdown: string): string[] {
@@ -51,17 +56,24 @@
   <header class="chapters__header">
     <p>Ecky CAD Book</p>
     <h1>Parametric Craft</h1>
-    {@html campaign.summaryHtml}
   </header>
 
   <div class="chapters__body">
     <aside class="chapters__list" aria-label="Campaign levels">
-      {#each campaign.sections as section}
+      {#if campaign.summaryHtml}
         <button
           type="button"
-          class="chapters__level"
-          class:chapters__level--active={selectedSection?.slug === section.slug}
-          onclick={() => selectSection(section)}
+          class={['chapters__level', selectedSlug === 'introduction' && 'chapters__level--active']}
+          onclick={() => selectSection('introduction')}
+        >
+          Introduction
+        </button>
+      {/if}
+      {#each campaign.sections as section (section.slug)}
+        <button
+          type="button"
+          class={['chapters__level', selectedSection?.slug === section.slug && 'chapters__level--active']}
+          onclick={() => selectSection(section.slug)}
         >
           {section.title}
         </button>
@@ -69,7 +81,10 @@
     </aside>
 
     <article class="chapters__content">
-      {#if selectedSection}
+      {#if selectedSlug === 'introduction' && campaign.summaryHtml}
+        <h2>Introduction</h2>
+        {@html campaign.summaryHtml}
+      {:else if selectedSection}
         <h2>{selectedSection.title}</h2>
         {@html selectedSection.bodyHtml}
         <div class="chapters__actions">
