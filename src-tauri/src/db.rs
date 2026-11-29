@@ -2981,6 +2981,12 @@ pub fn get_thread_version_detail(
     if counts.2 > 0 {
         truncated_fields.push("modelManifest.selectionTargets".to_string());
     }
+    if let Some(manifest) = message.model_manifest.as_mut() {
+        crate::ecky_cad_host::direct_occt_runtime::backfill_manifest_drag_handles(
+            manifest,
+            message.output.as_ref(),
+        );
+    }
     let initial_bytes = serde_json::to_vec(&message)
         .map(|value| value.len())
         .unwrap_or(0);

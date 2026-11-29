@@ -6460,6 +6460,7 @@ ${detail}`,
                 onApplyParameterDraft={applyUnifiedParameterDraft}
                 onCancelParameterDraft={cancelUnifiedParameterDraft}
                 viewerMode={!componentPlacementPreview && !hasSketchPreview && !activeNativeRender ? viewerMode : 'orbit'}
+                onViewerModeChange={!componentPlacementPreview && !hasSketchPreview && !activeNativeRender && hasRenderableModel ? (mode) => { viewerMode = mode; } : undefined}
                 onOverlayChange={handleSemanticControlChange}
                 onControlFocusChange={(focus) => focusedMeasurementControl = focus}
                 onSearchQueryChange={(query) => sharedContextSearchQuery = query}

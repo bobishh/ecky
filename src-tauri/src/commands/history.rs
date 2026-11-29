@@ -270,7 +270,7 @@ pub async fn materialize_version_preview(
         .clone()
         .ok_or_else(|| AppError::not_found("Version artifact bundle not found."))?;
     let stored_model_exists = Path::new(&stored_bundle.model_stl_path).is_file();
-    let (rendered_bundle, manifest) = if stored_model_exists {
+    let (rendered_bundle, mut manifest) = if stored_model_exists {
         let manifest = match message.model_manifest.clone() {
             Some(manifest) => manifest,
             None => crate::model_runtime::read_model_manifest(&app, &stored_bundle.model_id)?,
@@ -295,6 +295,10 @@ pub async fn materialize_version_preview(
         let manifest = crate::model_runtime::read_model_manifest(&app, &bundle.model_id)?;
         (bundle, manifest)
     };
+    crate::ecky_cad_host::direct_occt_runtime::backfill_manifest_drag_handles(
+        &mut manifest,
+        message.output.as_ref(),
+    );
 
     if is_latest {
         let db = state.db.lock().await;

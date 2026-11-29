@@ -1988,6 +1988,39 @@ pub(crate) fn build_parameter_drag_handles(
     handles
 }
 
+pub(crate) fn backfill_manifest_drag_handles(
+    manifest: &mut ModelManifest,
+    output: Option<&crate::contracts::DesignOutput>,
+) {
+    if !manifest.drag_handles.is_empty() {
+        return;
+    }
+    let Some(output) = output else {
+        return;
+    };
+    if output.source_language != crate::contracts::SourceLanguage::EckyIrV0
+        || output.macro_code.trim().is_empty()
+    {
+        return;
+    }
+    let Ok(program) = crate::ecky_scheme::compile_to_core_program(&output.macro_code) else {
+        return;
+    };
+    let part_bounds: HashMap<String, ManifestBounds> = manifest
+        .parts
+        .iter()
+        .filter_map(|part| {
+            part.bounds
+                .clone()
+                .map(|bounds| (part.part_id.clone(), bounds))
+        })
+        .collect();
+    if part_bounds.is_empty() {
+        return;
+    }
+    manifest.drag_handles = build_parameter_drag_handles(&program, &part_bounds);
+}
+
 fn direct_occt_part_bounds(
     parts: &[(String, String)],
     part_asset_paths: &HashMap<String, String>,
