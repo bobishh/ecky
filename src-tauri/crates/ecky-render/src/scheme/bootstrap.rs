@@ -1,5 +1,6 @@
 use super::ModuleSpec;
 use regex::Regex;
+use std::sync::OnceLock;
 use steel_core::steel_vm::engine::Engine;
 
 pub const BLOCKED_UNSAFE_OPS: &[&str] = &[
@@ -42,8 +43,10 @@ pub fn wrap_user_source(source: &str) -> String {
 }
 
 pub fn validate_user_source(source: &str) -> Result<(), String> {
-    let require_re =
-        Regex::new(r#"\((require|require-builtin)\s+"([^"]+)""#).map_err(|err| err.to_string())?;
+    static REQUIRE_RE: OnceLock<Regex> = OnceLock::new();
+    let require_re = REQUIRE_RE.get_or_init(|| {
+        Regex::new(r#"\((require|require-builtin)\s+"([^"]+)""#).expect("require regex")
+    });
     for capture in require_re.captures_iter(source) {
         let module = capture.get(2).map(|m| m.as_str()).unwrap_or_default();
         if !ALLOWED_MODULES.contains(&module) {
@@ -54,7 +57,8 @@ pub fn validate_user_source(source: &str) -> Result<(), String> {
         }
     }
 
-    let set_re = Regex::new(r"\(\s*set!(?:\s|$)").map_err(|err| err.to_string())?;
+    static SET_RE: OnceLock<Regex> = OnceLock::new();
+    let set_re = SET_RE.get_or_init(|| Regex::new(r"\(\s*set!(?:\s|$)").expect("set! regex"));
     if set_re.is_match(source) {
         return Err("Steel modeling surface forbids `set!`.".to_string());
     }
@@ -63,8 +67,9 @@ pub fn validate_user_source(source: &str) -> Result<(), String> {
     // pre-resolution before the pure, source-only compiler runs. The raw
     // compiler performs no package filesystem access and must reject unresolved
     // imports explicitly so callers route through the component import runtime.
-    let import_component_re =
-        Regex::new(r"\(\s*import-component\b").map_err(|err| err.to_string())?;
+    static IMPORT_COMPONENT_RE: OnceLock<Regex> = OnceLock::new();
+    let import_component_re = IMPORT_COMPONENT_RE
+        .get_or_init(|| Regex::new(r"\(\s*import-component\b").expect("import-component regex"));
     if import_component_re.is_match(source) {
         return Err("`import-component` requires host pre-resolution before compilation; pass authored source through the component import runtime.".to_string());
     }
@@ -73,7 +78,10 @@ pub fn validate_user_source(source: &str) -> Result<(), String> {
 }
 
 fn normalize_surface_source(source: &str) -> String {
-    let keyword_re = Regex::new(r#"(^|[\s(])\:([A-Za-z][A-Za-z0-9_-]*)"#).expect("keyword regex");
+    static KEYWORD_RE: OnceLock<Regex> = OnceLock::new();
+    let keyword_re = KEYWORD_RE.get_or_init(|| {
+        Regex::new(r#"(^|[\s(])\:([A-Za-z][A-Za-z0-9_-]*)"#).expect("keyword regex")
+    });
     keyword_re.replace_all(source, "$1#:$2").into_owned()
 }
 

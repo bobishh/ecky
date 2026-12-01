@@ -4,8 +4,11 @@ use crate::contracts::{
 };
 use crate::freecad;
 use crate::models::PathResolver;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 const FREECAD_RUNNER_RESOURCE_PATH: &str = "server/freecad_runner.py";
 
@@ -80,17 +83,18 @@ pub fn ensure_backend_available(
     configured_freecad_cmd: Option<&str>,
     app: &dyn PathResolver,
 ) -> AppResult<()> {
-    let capabilities = collect_runtime_capabilities(configured_freecad_cmd, app);
     let capability = match geometry_backend {
-        GeometryBackend::Freecad => &capabilities.freecad,
-        GeometryBackend::Build123d => &capabilities.build123d,
-        GeometryBackend::EckyRust => &capabilities.ecky_rust,
+        GeometryBackend::EckyRust => return Ok(()),
+        GeometryBackend::Build123d => {
+            unavailable_capability("build123d runtime removed; use Ecky Native.".to_string())
+        }
+        GeometryBackend::Freecad => probe_freecad_runtime(configured_freecad_cmd, app),
     };
 
     if capability.available {
         Ok(())
     } else {
-        Err(AppError::render(capability.detail.clone()))
+        Err(AppError::render(capability.detail))
     }
 }
 
@@ -120,14 +124,43 @@ pub fn probe_freecad_runtime(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RunnerProbeCacheKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn direct_occt_probe_cache(
+) -> &'static Mutex<HashMap<RunnerProbeCacheKey, RuntimeBackendCapability>> {
+    static CACHE: OnceLock<Mutex<HashMap<RunnerProbeCacheKey, RuntimeBackendCapability>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn probe_direct_occt_runtime(app: &dyn PathResolver) -> RuntimeBackendCapability {
     if let Some(runner) =
         crate::ecky_cad_host::direct_occt_runner::discover_direct_occt_runner_with_mode(app, true)
     {
+        let cache_key = std::fs::metadata(&runner)
+            .ok()
+            .filter(|meta| meta.len() > 64 * 1024)
+            .map(|meta| RunnerProbeCacheKey {
+                path: runner.clone(),
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            });
+        if let Some(key) = &cache_key {
+            if let Ok(cache) = direct_occt_probe_cache().lock() {
+                if let Some(cached) = cache.get(key) {
+                    return cached.clone();
+                }
+            }
+        }
         // The precompiled runner is self-contained: a responsive runner means
         // Native renders depend only on the precompiled runner and bundled OCCT.
         let output = Command::new(&runner).arg("--version").output();
-        return match output {
+        let capability = match output {
             Ok(output) if output.status.success() => {
                 available_capability("available".to_string(), Some(runner.display().to_string()))
             }
@@ -147,6 +180,15 @@ pub fn probe_direct_occt_runtime(app: &dyn PathResolver) -> RuntimeBackendCapabi
                 err
             )),
         };
+        if let Some(key) = cache_key {
+            if let Ok(mut cache) = direct_occt_probe_cache().lock() {
+                if cache.len() >= 16 {
+                    cache.clear();
+                }
+                cache.insert(key, capability.clone());
+            }
+        }
+        return capability;
     }
 
     unavailable_capability(

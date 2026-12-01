@@ -63,10 +63,19 @@ pub fn export_core_program_step_stl_with_params_runner_first(
     let parameters = effective_program_parameters(program, parameters);
     let planned =
         super::direct_occt::plan_core_program_with_params_and_bindings(program, &parameters)?;
+    export_planned_step_stl_with_bindings(&planned, &parameters, output_dir, app)
+}
+
+pub(crate) fn export_planned_step_stl_with_bindings(
+    planned: &super::direct_occt::OcctPlannedProgram,
+    parameters: &DesignParams,
+    output_dir: impl AsRef<Path>,
+    app: &dyn PathResolver,
+) -> AppResult<NativeExportOutcome> {
     export_resolved_plan_with_bindings(
         &planned.plan,
         &planned.authored_shape_bindings,
-        &parameters,
+        parameters,
         output_dir,
         app,
     )
@@ -143,7 +152,10 @@ fn backend_validation(message: impl Into<String>) -> AuthoringError {
     AuthoringError::backend(AuthoringReason::Type, message)
 }
 
-fn effective_program_parameters(program: &CoreProgram, overrides: &DesignParams) -> DesignParams {
+pub(crate) fn effective_program_parameters(
+    program: &CoreProgram,
+    overrides: &DesignParams,
+) -> DesignParams {
     let mut parameters = DesignParams::new();
     for parameter in &program.parameters {
         parameters.insert(

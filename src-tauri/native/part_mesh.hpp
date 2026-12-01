@@ -191,11 +191,16 @@ public:
 
 private:
     static std::string read_bytes(const std::filesystem::path& path) {
-        std::ifstream input(path, std::ios::binary);
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
         if (!input) throw std::runtime_error("cannot read part mesh artifact");
-        std::ostringstream bytes;
-        bytes << input.rdbuf();
-        return bytes.str();
+        const std::streamsize size = input.tellg();
+        if (size < 0) throw std::runtime_error("cannot size part mesh artifact");
+        input.seekg(0, std::ios::beg);
+        std::string bytes(static_cast<std::size_t>(size), '\0');
+        if (size > 0 && !input.read(bytes.data(), size)) {
+            throw std::runtime_error("cannot finish reading part mesh artifact");
+        }
+        return bytes;
     }
 
     static void write_bytes(const std::filesystem::path& path, const std::string& bytes) {
@@ -233,7 +238,9 @@ private:
     }
 
     static std::string encode(const PartMesh& mesh) {
-        std::string bytes("ECKYPM01", 8);
+        std::string bytes;
+        bytes.reserve(24 + mesh.part_id.size() + mesh.triangles.size() * 9 * sizeof(double));
+        bytes.append("ECKYPM01", 8);
         append_u64(bytes, mesh.part_id.size());
         bytes += mesh.part_id;
         append_u64(bytes, mesh.triangles.size());

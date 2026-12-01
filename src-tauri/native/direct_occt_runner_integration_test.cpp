@@ -1409,6 +1409,50 @@ void given_counterbore_on_back_when_projected_then_hidden_curves_keep_their_visi
     fs::remove_all(root);
 }
 
+void given_independent_booleans_across_parts_and_disjoint_branches_when_scheduled_then_they_overlap_with_parity() {
+    auto make_branch_part = [](std::string id, double offset_x) {
+        Part part;
+        part.part_id = std::move(id);
+        part.label = part.part_id;
+        part.root = 9;
+        part.commands = {
+            command(1, "box", {number(12), number(12), number(12)}),
+            command(2, "cylinder", {number(3), number(20)}),
+            command(3, "translate", {number(6), number(6), number(-2), ref(2)}),
+            command(4, "difference", {ref(1), ref(3)}),
+            command(5, "box", {number(12), number(12), number(12)}),
+            command(6, "cylinder", {number(3), number(20)}),
+            command(7, "translate", {number(6), number(6), number(-2), ref(6)}),
+            command(8, "difference", {ref(5), ref(7)}),
+            command(9, "union", {ref(4), ref(8)}),
+        };
+        part.commands.push_back(
+            command(10, "translate", {number(offset_x), number(0), number(0), ref(9)}));
+        part.root = 10;
+        return part;
+    };
+    Plan plan;
+    plan.schema_version = 1;
+    plan.plan_id = "parallel-booleans-test";
+    plan.parts = {
+        make_branch_part("a", 0),
+        make_branch_part("b", 25),
+        make_branch_part("c", 50),
+    };
+
+    ExecutionContext serial;
+    serial.worker_budget = 1;
+    const auto serial_parts = evaluate_plan(plan, std::nullopt, nullptr, serial);
+
+    ExecutionContext parallel;
+    parallel.worker_budget = 4;
+    const auto parallel_parts = evaluate_plan(plan, std::nullopt, nullptr, parallel);
+    assert(parallel.peak_dag_concurrency >= 2);
+    assert(parallel.peak_total_allocated_cpu_units <= parallel.worker_budget);
+    assert(bounds(serial_parts) == bounds(parallel_parts));
+    assert(std::abs(signed_volume(serial_parts) - signed_volume(parallel_parts)) < 1.0e-6);
+}
+
 int main() {
     given_counterbore_on_back_when_projected_then_hidden_curves_keep_their_visibility();
     given_linear_sweep_when_path_has_authored_corners_then_all_corners_shape_sweep();
@@ -1416,6 +1460,7 @@ int main() {
     given_curved_sampled_sweep_when_profile_is_round_then_section_keeps_nine_by_nine_span();
     given_oversized_linear_sweep_when_sections_exceed_bound_then_it_fails_before_loft();
     given_independent_ready_nodes_when_scheduled_then_order_release_budget_and_parity_hold();
+    given_independent_booleans_across_parts_and_disjoint_branches_when_scheduled_then_they_overlap_with_parity();
     given_resolved_runner_plan_when_identity_is_built_then_only_semantics_and_native_runtime_enter();
     given_bad_ready_node_when_evaluated_then_failure_stops_publication();
     given_boolean_work_when_leased_then_outer_plus_nested_never_exceeds_budget();

@@ -43,6 +43,7 @@ public:
                       0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U} {}
 
     void update(const std::string& value) { update(reinterpret_cast<const std::uint8_t*>(value.data()), value.size()); }
+    void update(const char* data, std::size_t size) { update(reinterpret_cast<const std::uint8_t*>(data), size); }
 
     std::string finish_hex() {
         const std::uint64_t bits = total_bytes_ * 8;
@@ -53,9 +54,15 @@ public:
         std::uint8_t length[8];
         for (int i = 7; i >= 0; --i) length[7 - i] = static_cast<std::uint8_t>(bits >> (i * 8));
         update(length, sizeof(length));
-        std::ostringstream out;
-        for (std::uint32_t word : state_) out << std::hex << std::setw(8) << std::setfill('0') << word;
-        return out.str();
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out(64, '0');
+        for (std::size_t w = 0; w < 8; ++w) {
+            const std::uint32_t word = state_[w];
+            for (int shift = 7; shift >= 0; --shift) {
+                out[w * 8 + (7 - shift)] = kHex[(word >> (shift * 4)) & 0xfU];
+            }
+        }
+        return out;
     }
 
 private:
@@ -66,7 +73,7 @@ private:
         total_bytes_ += size;
         while (size) {
             const std::size_t copied = std::min(size, buffer_.size() - buffer_size_);
-            for (std::size_t i = 0; i < copied; ++i) buffer_[buffer_size_ + i] = bytes[i];
+            std::memcpy(buffer_.data() + buffer_size_, bytes, copied);
             buffer_size_ += copied; bytes += copied; size -= copied;
             if (buffer_size_ == buffer_.size()) { transform(); buffer_size_ = 0; }
         }
@@ -124,9 +131,28 @@ inline std::string canonical_f64(double value) {
     std::uint64_t bits = 0;
     static_assert(sizeof(bits) == sizeof(value));
     std::memcpy(&bits, &value, sizeof(bits));
-    std::ostringstream out;
-    out << "f64:" << std::hex << std::setw(16) << std::setfill('0') << bits;
-    return out.str();
+    static constexpr char kHex[] = "0123456789abcdef";
+    char buf[20];
+    buf[0] = 'f'; buf[1] = '6'; buf[2] = '4'; buf[3] = ':';
+    for (int i = 15; i >= 0; --i) {
+        buf[4 + (15 - i)] = kHex[(bits >> (i * 4)) & 0xfULL];
+    }
+    return std::string(buf, sizeof(buf));
+}
+
+inline void update_canonical_f64(Sha256& hash, double value) {
+    if (!std::isfinite(value)) throw std::invalid_argument("execution identity rejects non-finite resolved number");
+    if (value == 0.0) value = 0.0;
+    std::uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value));
+    std::memcpy(&bits, &value, sizeof(bits));
+    static constexpr char kHex[] = "0123456789abcdef";
+    char buf[20];
+    buf[0] = 'f'; buf[1] = '6'; buf[2] = '4'; buf[3] = ':';
+    for (int i = 15; i >= 0; --i) {
+        buf[4 + (15 - i)] = kHex[(bits >> (i * 4)) & 0xfULL];
+    }
+    hash.update(buf, sizeof(buf));
 }
 
 inline std::vector<std::string> normalized_unordered_fields(std::vector<std::string> values) {

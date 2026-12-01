@@ -84,7 +84,7 @@ resolve_occt_lib_path() {
 
 "$CC_BIN" \
   -std=c99 \
-  -O2 \
+  -O3 \
   -I"$YYJSON_INCLUDE_DIR" \
   -c "$YYJSON_SOURCE" \
   -o "$YYJSON_OBJECT"
@@ -92,7 +92,7 @@ resolve_occt_lib_path() {
 command=(
   "$CXX_BIN"
   -std=c++17
-  -O2
+  -O3
   -isystem
   "$OUT_DIR/include/opencascade"
   -isystem
@@ -130,7 +130,7 @@ if [[ "${ECKY_DIRECT_OCCT_RUNNER_TEST:-0}" == "1" ]]; then
   test_command=(
     "$CXX_BIN"
     -std=c++17
-    -O2
+    -O3
     -isystem
     "$OUT_DIR/include/opencascade"
     -isystem

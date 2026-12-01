@@ -1,12 +1,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use ecky_render::{
     KernelArg as RunnerArg, KernelCommand as RunnerCommand, KernelKeyword as RunnerKeyword,
@@ -27,7 +27,10 @@ const RUNNER_RESOURCE_PATH: &str = "runtime/occt/bin/direct-occt-runner";
 const LEGACY_RUNNER_RESOURCE_PATH: &str = "bin/direct-occt-runner";
 const RUNNER_DISABLED_ENV: &str = "ECKY_DIRECT_OCCT_RUNNER_DISABLED";
 const RUNNER_SELECTIVE_CACHE_ENV: &str = "ECKY_DIRECT_OCCT_CACHE_DIR";
+const RUNNER_PERSISTENT_WORKER_ENV: &str = "ECKY_DIRECT_OCCT_PERSISTENT_WORKER";
 const RUNNER_SELECTIVE_CACHE_DIR: &str = "direct-occt-selective-cache";
+const PERSISTENT_WORKER_POOL_MAX_IDLE: usize = 2;
+const PERSISTENT_WORKER_MIN_BINARY_BYTES: u64 = 64 * 1024;
 pub(crate) const SOURCE_CHANGED_CANCELLATION_MESSAGE: &str =
     "Direct OCCT runner cancelled because project source changed.";
 
@@ -125,6 +128,370 @@ pub(crate) fn with_runner_cancellation<T>(
 
 fn active_runner_cancellation() -> Option<Arc<AtomicBool>> {
     RUNNER_CANCELLATION.with(|slot| slot.borrow().clone())
+}
+
+struct RunnerExecResult {
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WorkerBinaryKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct PersistentServeWorker {
+    key: WorkerBinaryKey,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout_rx: mpsc::Receiver<io::Result<Option<Vec<u8>>>>,
+    stdout_thread: Option<std::thread::JoinHandle<()>>,
+    stderr_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PersistentServeWorker {
+    fn spawn(key: WorkerBinaryKey) -> io::Result<Option<Self>> {
+        let mut command = Command::new(&key.path);
+        command
+            .arg("--serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("Runner serve stdin missing"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Runner serve stdout missing"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("Runner serve stderr missing"))?;
+        let (tx, rx) = mpsc::channel::<io::Result<Option<Vec<u8>>>>();
+        let stdout_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(Ok(None));
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(Ok(Some(line))).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut sink = io::sink();
+            let _ = io::copy(&mut stderr, &mut sink);
+        });
+
+        let mut worker = Self {
+            key,
+            child,
+            stdin: Some(stdin),
+            stdout_rx: rx,
+            stdout_thread: Some(stdout_thread),
+            stderr_thread: Some(stderr_thread),
+        };
+
+        match worker.stdout_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(Some(line))) => {
+                let trimmed = std::str::from_utf8(&line).unwrap_or("").trim();
+                if trimmed == "ecky-serve-ready" {
+                    Ok(Some(worker))
+                } else {
+                    worker.kill_and_wait();
+                    Ok(None)
+                }
+            }
+            _ => {
+                worker.kill_and_wait();
+                Ok(None)
+            }
+        }
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn kill_and_wait(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = self.stdout_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for PersistentServeWorker {
+    fn drop(&mut self) {
+        self.stdin.take();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        if let Some(handle) = self.stdout_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct PersistentWorkerPool {
+    idle: Vec<PersistentServeWorker>,
+    unsupported_binaries: HashSet<WorkerBinaryKey>,
+}
+
+fn persistent_worker_pool() -> &'static Mutex<PersistentWorkerPool> {
+    static POOL: OnceLock<Mutex<PersistentWorkerPool>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(PersistentWorkerPool::default()))
+}
+
+fn persistent_worker_enabled() -> bool {
+    match std::env::var(RUNNER_PERSISTENT_WORKER_ENV) {
+        Ok(value) => {
+            let normalized = value.trim().to_ascii_lowercase();
+            !(normalized == "0"
+                || normalized == "false"
+                || normalized == "no"
+                || normalized == "off")
+        }
+        Err(_) => true,
+    }
+}
+
+fn worker_binary_key(runner_path: &Path) -> Option<WorkerBinaryKey> {
+    if !persistent_worker_enabled() {
+        return None;
+    }
+    let meta = fs::metadata(runner_path).ok()?;
+    if meta.len() < PERSISTENT_WORKER_MIN_BINARY_BYTES {
+        return None;
+    }
+    Some(WorkerBinaryKey {
+        path: runner_path.to_path_buf(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn checkout_serve_worker(
+    key: &WorkerBinaryKey,
+) -> io::Result<Option<(PersistentServeWorker, bool)>> {
+    {
+        let mut pool = persistent_worker_pool()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if pool.unsupported_binaries.contains(key) {
+            return Ok(None);
+        }
+        while let Some(pos) = pool.idle.iter().rposition(|worker| &worker.key == key) {
+            let mut worker = pool.idle.remove(pos);
+            if worker.is_alive() {
+                return Ok(Some((worker, true)));
+            }
+        }
+    }
+    match PersistentServeWorker::spawn(key.clone())? {
+        Some(worker) => Ok(Some((worker, false))),
+        None => {
+            let mut pool = persistent_worker_pool()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pool.unsupported_binaries.insert(key.clone());
+            Ok(None)
+        }
+    }
+}
+
+fn return_serve_worker(mut worker: PersistentServeWorker) {
+    if !worker.is_alive() {
+        return;
+    }
+    let mut pool = persistent_worker_pool()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pool.idle.push(worker);
+    while pool.idle.len() > PERSISTENT_WORKER_POOL_MAX_IDLE {
+        pool.idle.remove(0);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServePlanRequest<'a> {
+    plan: &'a Path,
+    out: &'a Path,
+    preview: bool,
+    cache_dir: &'a Path,
+    render_progress: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workers: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_bytes: Option<u64>,
+}
+
+fn parse_serve_done_line(line: &str) -> Option<(i32, Vec<u8>)> {
+    let rest = line.strip_prefix("ecky-serve-done ")?;
+    let trimmed = rest.trim_end_matches(&['\r', '\n'][..]);
+    let (code_str, err_part) = match trimmed.split_once(' ') {
+        Some((code, err)) => (code, err.as_bytes().to_vec()),
+        None => (trimmed, Vec::new()),
+    };
+    let code = code_str.parse::<i32>().ok()?;
+    Some((code, err_part))
+}
+
+fn run_plan_via_persistent_worker(
+    runner_path: &Path,
+    plan_path: &Path,
+    output_dir: &Path,
+    preview: bool,
+    selective_cache_dir: &Path,
+    cancellation: Option<&AtomicBool>,
+    progress: Option<(&Path, NativeRenderReporter)>,
+) -> io::Result<Option<RunnerExecResult>> {
+    let Some(key) = worker_binary_key(runner_path) else {
+        return Ok(None);
+    };
+    let request = ServePlanRequest {
+        plan: plan_path,
+        out: output_dir,
+        preview,
+        cache_dir: selective_cache_dir,
+        render_progress: progress.is_some(),
+        workers: std::env::var("ECKY_DIRECT_OCCT_WORKERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok()),
+        parallel_policy: std::env::var("ECKY_DIRECT_OCCT_PARALLEL_POLICY")
+            .ok()
+            .filter(|v| !v.trim().is_empty()),
+        cache_bytes: std::env::var("ECKY_DIRECT_OCCT_CACHE_BYTES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok()),
+    };
+    let mut payload = serde_json::to_vec(&request)
+        .map_err(|err| io::Error::other(format!("serve request serialize failed: {err}")))?;
+    payload.push(b'\n');
+
+    for attempt in 0..2 {
+        let Some((mut worker, reused)) = checkout_serve_worker(&key)? else {
+            return Ok(None);
+        };
+        let write_result = worker
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "serve stdin closed"))
+            .and_then(|stdin| {
+                stdin.write_all(&payload)?;
+                stdin.flush()
+            });
+        if write_result.is_err() {
+            worker.kill_and_wait();
+            if reused && attempt == 0 {
+                continue;
+            }
+            return Ok(None);
+        }
+
+        let mut captured_stdout = Vec::new();
+        let mut recycle_requested = false;
+        let outcome = loop {
+            if let Some(flag) = cancellation {
+                if flag.load(Ordering::Acquire) {
+                    worker.kill_and_wait();
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        SOURCE_CHANGED_CANCELLATION_MESSAGE,
+                    ));
+                }
+            }
+            let received = if cancellation.is_some() {
+                match worker.stdout_rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(item) => Some(item),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Ok(None)),
+                }
+            } else {
+                match worker.stdout_rx.recv() {
+                    Ok(item) => Some(item),
+                    Err(_) => Some(Ok(None)),
+                }
+            };
+            let Some(item) = received else {
+                continue;
+            };
+            match item {
+                Ok(Some(line)) => {
+                    if let Ok(text) = std::str::from_utf8(&line) {
+                        if text.trim_end_matches(&['\r', '\n'][..]) == "ecky-serve-recycle" {
+                            recycle_requested = true;
+                            continue;
+                        }
+                        if let Some((code, err_bytes)) = parse_serve_done_line(text) {
+                            break Some((code, err_bytes));
+                        }
+                    }
+                    if let Some((directory, reporter)) = &progress {
+                        if let Some(update) = parse_runner_progress(&line, directory) {
+                            reporter(update);
+                            continue;
+                        }
+                    }
+                    captured_stdout.extend_from_slice(&line);
+                }
+                Ok(None) | Err(_) => break None,
+            }
+        };
+
+        match outcome {
+            Some((code, stderr)) => {
+                if !recycle_requested {
+                    return_serve_worker(worker);
+                }
+                return Ok(Some(RunnerExecResult {
+                    success: code == 0,
+                    exit_code: Some(code),
+                    stdout: captured_stdout,
+                    stderr,
+                }));
+            }
+            None => {
+                worker.kill_and_wait();
+                if reused && attempt == 0 {
+                    continue;
+                }
+                return Ok(None);
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn run_command_output_with_cancellation(
@@ -665,7 +1032,7 @@ fn invoke_runner_plan(
     let source_mesh_digests = source_mesh_digests_set.into_iter().collect::<Vec<_>>();
     let serialized_plan =
         runner_plan_value_with_bindings(&serialized_plan, authored_shape_bindings)?;
-    let plan_json = serde_json::to_string_pretty(&serialized_plan).map_err(|err| {
+    let plan_json = serde_json::to_string(&serialized_plan).map_err(|err| {
         AppError::validation(format!(
             "Direct OCCT runner plan serialization failed: {err}"
         ))
@@ -688,70 +1055,101 @@ fn invoke_runner_plan(
         ))
     })?;
 
-    let mut command = Command::new(&runner_path);
     let selective_cache_dir =
         crate::model_runtime::runtime_root(app)?.join(RUNNER_SELECTIVE_CACHE_DIR);
-    command
-        .env(RUNNER_SELECTIVE_CACHE_ENV, selective_cache_dir)
-        .arg("--plan")
-        .arg(&plan_path)
-        .arg("--out")
-        .arg(output_dir);
-    if output_kind == PlanOutput::Preview {
-        command.arg("--preview");
-    }
     let cancellation = active_runner_cancellation();
     let reporter = RUNNER_REPORTER.with(|slot| slot.borrow().clone());
-    let output = run_command_output_with_cancellation(
-        &mut command,
+    let exec_result = match run_plan_via_persistent_worker(
+        &runner_path,
+        &plan_path,
+        output_dir,
+        output_kind == PlanOutput::Preview,
+        &selective_cache_dir,
         cancellation.as_deref(),
-        reporter.map(|reporter| (output_dir, reporter)),
-    )
-    .map_err(|err| {
-        if err.kind() == std::io::ErrorKind::Interrupted {
-            let _ = fs::remove_dir_all(output_dir);
-            AppError::conflict(err.to_string())
-        } else {
-            AppError::validation(format!(
-                "Direct OCCT runner could not start '{}': {}",
-                runner_path.display(),
-                err
-            ))
+        reporter
+            .as_ref()
+            .map(|reporter| (output_dir, Arc::clone(reporter))),
+    ) {
+        Ok(Some(result)) => result,
+        Ok(None) => {
+            let mut command = Command::new(&runner_path);
+            command
+                .env(RUNNER_SELECTIVE_CACHE_ENV, &selective_cache_dir)
+                .arg("--plan")
+                .arg(&plan_path)
+                .arg("--out")
+                .arg(output_dir);
+            if output_kind == PlanOutput::Preview {
+                command.arg("--preview");
+            }
+            let output = run_command_output_with_cancellation(
+                &mut command,
+                cancellation.as_deref(),
+                reporter.map(|reporter| (output_dir, reporter)),
+            )
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    let _ = fs::remove_dir_all(output_dir);
+                    AppError::conflict(err.to_string())
+                } else {
+                    AppError::validation(format!(
+                        "Direct OCCT runner could not start '{}': {}",
+                        runner_path.display(),
+                        err
+                    ))
+                }
+            })?;
+            RunnerExecResult {
+                success: output.status.success(),
+                exit_code: output.status.code(),
+                stdout: output.stdout,
+                stderr: output.stderr,
+            }
         }
-    })?;
+        Err(err) => {
+            return Err(if err.kind() == std::io::ErrorKind::Interrupted {
+                let _ = fs::remove_dir_all(output_dir);
+                AppError::conflict(err.to_string())
+            } else {
+                AppError::validation(format!(
+                    "Direct OCCT runner could not start '{}': {}",
+                    runner_path.display(),
+                    err
+                ))
+            });
+        }
+    };
 
-    if !output.status.success() && runner_reported_unsupported(&output) {
+    if !exec_result.success && runner_result_reported_unsupported(&exec_result) {
         return Err(AppError::with_details(
             crate::contracts::AppErrorCode::Validation,
             "Direct OCCT runner rejected the native plan; generated-C++ fallback was removed.",
             format!(
                 "runner: {}\nexit: {}\nstdout: {}\nstderr: {}",
                 runner_path.display(),
-                output
-                    .status
-                    .code()
+                exec_result
+                    .exit_code
                     .map(|code| code.to_string())
                     .unwrap_or_else(|| "terminated by signal".to_string()),
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&exec_result.stdout),
+                String::from_utf8_lossy(&exec_result.stderr)
             ),
         ));
     }
 
-    if !output.status.success() {
+    if !exec_result.success {
         return Err(AppError::with_details(
             crate::contracts::AppErrorCode::Validation,
             "Direct OCCT runner failed.",
             format!(
                 "runner: {}\nexit: {}\nstdout: {}\nstderr: {}",
                 runner_path.display(),
-                output
-                    .status
-                    .code()
+                exec_result
+                    .exit_code
                     .map(|code| code.to_string())
                     .unwrap_or_else(|| "terminated by signal".to_string()),
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&exec_result.stdout),
+                String::from_utf8_lossy(&exec_result.stderr)
             ),
         ));
     }
@@ -763,10 +1161,11 @@ fn invoke_runner_plan(
             stl_path.display()
         )));
     }
-    let (preview_mesh_only, preview_has_manifold) = match parse_preview_provenance(&output.stdout) {
-        Some((mesh_only, has_manifold)) => (Some(mesh_only), Some(has_manifold)),
-        None => (None, None),
-    };
+    let (preview_mesh_only, preview_has_manifold) =
+        match parse_preview_provenance(&exec_result.stdout) {
+            Some((mesh_only, has_manifold)) => (Some(mesh_only), Some(has_manifold)),
+            None => (None, None),
+        };
     Ok(Some(RunnerInvocationMeta {
         source_mesh_digests,
         preview_mesh_only,
@@ -1974,13 +2373,13 @@ fn runner_op_supported(op: OcctOp) -> bool {
     )
 }
 
-fn runner_reported_unsupported(output: &std::process::Output) -> bool {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn runner_result_reported_unsupported(result: &RunnerExecResult) -> bool {
+    let stderr = String::from_utf8_lossy(&result.stderr);
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stderr) {
         return json["class"] == "validation_error"
             && (json["code"] == "unsupported_op" || json["code"] == "unsupported_selector_form");
     }
-    output.status.code() == Some(11) && stderr.contains("unsupported direct OCCT op")
+    result.exit_code == Some(11) && stderr.contains("unsupported direct OCCT op")
 }
 
 fn runner_command(command: &OcctCommand) -> AppResult<Option<RunnerCommand>> {
@@ -8227,5 +8626,120 @@ exit 7
         assert_eq!(param_error["class"], "schema_error");
         assert_eq!(param_error["code"], "schema_mismatch");
         let _ = fs::remove_dir_all(param_root);
+    }
+
+    #[test]
+    fn live_precompiled_runner_serve_mode_reuses_worker_and_reports_progress_and_errors() {
+        let Some(runner_path) = runner_fallback_paths()
+            .iter()
+            .map(PathBuf::from)
+            .find(|candidate| candidate.exists())
+        else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "ecky-serve-worker-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let cache_dir = root.join("cache");
+        let out1 = root.join("out1");
+        let out2 = root.join("out2");
+        let out_err = root.join("out_err");
+        fs::create_dir_all(&cache_dir).expect("cache dir");
+        fs::create_dir_all(&out1).expect("out1");
+        fs::create_dir_all(&out2).expect("out2");
+        fs::create_dir_all(&out_err).expect("out_err");
+
+        let valid_plan = r#"{"schemaVersion":1,"planId":"serve-test","parts":[{"key":"body","label":"Body","root":1,"commands":[{"output":1,"op":"box","args":[{"kind":"number","value":12},{"kind":"number","value":8},{"kind":"number","value":4}],"keywords":[]}]}]}"#;
+        let plan1 = root.join("plan1.json");
+        let bad_plan = root.join("bad.json");
+        fs::write(&plan1, valid_plan).expect("write valid plan");
+        fs::write(&bad_plan, "{").expect("write bad plan");
+
+        let stages = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stages_cb = Arc::clone(&stages);
+        let reporter: NativeRenderReporter = Arc::new(move |update| {
+            let label = match update {
+                NativeRenderProgress::MeshReady { .. } => "meshReady",
+                NativeRenderProgress::Topology { .. } => "topology",
+                NativeRenderProgress::AnalysisBoundary { .. } => "analysisBoundary",
+                NativeRenderProgress::Publishing => "publishing",
+                NativeRenderProgress::Failed => "failed",
+            };
+            stages_cb
+                .lock()
+                .expect("stages lock")
+                .push(label.to_string());
+        });
+
+        let res1 = run_plan_via_persistent_worker(
+            &runner_path,
+            &plan1,
+            &out1,
+            false,
+            &cache_dir,
+            None,
+            Some((&out1, reporter)),
+        )
+        .expect("serve run 1 io")
+        .expect("serve run 1 active");
+        assert!(
+            res1.success,
+            "run 1 stderr: {}",
+            String::from_utf8_lossy(&res1.stderr)
+        );
+        assert!(out1.join("model.stl").is_file());
+        assert!(out1.join("model.step").is_file());
+        assert!(out1.join("topology.msgpack").is_file());
+        assert!(out1.join("analysis-boundary.msgpack").is_file());
+        {
+            let recorded = stages.lock().expect("stages lock");
+            assert!(recorded.iter().any(|s| s == "meshReady"));
+            assert!(recorded.iter().any(|s| s == "publishing"));
+        }
+
+        // Second call reuses the warm worker in preview mode.
+        let res2 = run_plan_via_persistent_worker(
+            &runner_path,
+            &plan1,
+            &out2,
+            true,
+            &cache_dir,
+            None,
+            None,
+        )
+        .expect("serve run 2 io")
+        .expect("serve run 2 active");
+        assert!(
+            res2.success,
+            "run 2 stderr: {}",
+            String::from_utf8_lossy(&res2.stderr)
+        );
+        assert!(out2.join("model.stl").is_file());
+        assert!(parse_preview_provenance(&res2.stdout).is_some());
+
+        // Structured error propagates cleanly and worker stays usable.
+        let res_err = run_plan_via_persistent_worker(
+            &runner_path,
+            &bad_plan,
+            &out_err,
+            false,
+            &cache_dir,
+            None,
+            None,
+        )
+        .expect("serve err io")
+        .expect("serve err active");
+        assert!(!res_err.success);
+        assert_eq!(res_err.exit_code, Some(1));
+        let err_json: serde_json::Value =
+            serde_json::from_slice(&res_err.stderr).expect("serve error json");
+        assert_eq!(err_json["class"], "parse_error");
+        assert_eq!(err_json["code"], "parse_failed");
+
+        let _ = fs::remove_dir_all(root);
     }
 }

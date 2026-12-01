@@ -33,6 +33,15 @@ public:
         write_text(name);
     }
 
+    // Appends pre-encoded key/value pairs directly into the currently open map.
+    void append_raw_map_entries(std::string_view raw_entries, std::uint32_t entry_count) {
+        containers_.back().count += entry_count;
+        data_.append(raw_entries);
+    }
+
+    // Reserves buffer capacity upfront to avoid repeated reallocations on large meshes.
+    void reserve(std::size_t bytes) { data_.reserve(bytes); }
+
     void text(std::string_view value) {
         add_item();
         write_text(value);

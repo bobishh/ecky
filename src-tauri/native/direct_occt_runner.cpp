@@ -102,12 +102,16 @@
 #include <TopTools_ListOfShape.hxx>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -124,6 +128,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 #include <gp_Ax1.hxx>
@@ -396,6 +401,7 @@ struct ExecutionContext {
     std::map<std::string, std::chrono::steady_clock::duration> stage_elapsed;
     std::chrono::steady_clock::time_point report_started_at = std::chrono::steady_clock::now();
     std::string runner_binary_digest;
+    std::function<void()> on_nested_lease_released;
 
     void set_stage(std::string stage) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -407,6 +413,11 @@ struct ExecutionContext {
         return current_stage;
     }
 };
+
+inline std::mutex& occt_thread_pool_config_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
 
 class BooleanParallelLease {
 public:
@@ -444,6 +455,7 @@ public:
         }
         if (nested_units_ > 0) {
             try {
+                std::lock_guard<std::mutex> pool_lock(occt_thread_pool_config_mutex());
                 OSD_Parallel::SetUseOcctThreads(Standard_True);
                 if (!OSD_Parallel::ToUseOcctThreads()) {
                     throw EvalError(
@@ -454,17 +466,27 @@ public:
                     OSD_ThreadPool::DefaultPool(static_cast<int>(launch_units));
                 pool->SetNbDefaultThreadsToLaunch(static_cast<int>(launch_units));
             } catch (...) {
-                std::lock_guard<std::mutex> lock(context_.mutex);
-                context_.nested_kernel_units_in_use -= nested_units_;
-                nested_units_ = 0;
+                std::function<void()> callback;
+                {
+                    std::lock_guard<std::mutex> lock(context_.mutex);
+                    context_.nested_kernel_units_in_use -= nested_units_;
+                    nested_units_ = 0;
+                    callback = context_.on_nested_lease_released;
+                }
+                if (callback) callback();
                 throw;
             }
         }
     }
 
     ~BooleanParallelLease() {
-        std::lock_guard<std::mutex> lock(context_.mutex);
-        context_.nested_kernel_units_in_use -= nested_units_;
+        std::function<void()> callback;
+        {
+            std::lock_guard<std::mutex> lock(context_.mutex);
+            context_.nested_kernel_units_in_use -= nested_units_;
+            if (nested_units_ > 0) callback = context_.on_nested_lease_released;
+        }
+        if (callback) callback();
     }
 
     bool runs_parallel() const { return nested_units_ > 0; }
@@ -1139,14 +1161,18 @@ std::string vertex_target_id(
     return part_id + ":vertex:" + std::to_string(vertex_index);
 }
 
+std::string face_target_id_from_props(
+    const std::string& part_id, int face_index, const gp_Pnt& center, double area
+) {
+    return part_id + ":face:" + std::to_string(face_index) + ":" +
+           point_signature(center) + ":" + format_coordinate(area);
+}
+
 std::string face_target_id(const std::string& part_id, int face_index, const TopoDS_Face& face) {
     try {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(face, props);
-        gp_Pnt center = props.CentreOfMass();
-        double area = props.Mass();
-        return part_id + ":face:" + std::to_string(face_index) + ":" +
-               point_signature(center) + ":" + format_coordinate(area);
+        return face_target_id_from_props(part_id, face_index, props.CentreOfMass(), props.Mass());
     } catch (...) {
     }
     return part_id + ":face:" + std::to_string(face_index);
@@ -1294,8 +1320,15 @@ bool faces_share_support_surface(
     }
 }
 
+std::atomic<int> g_render_progress_override{-1};
+std::atomic<std::int64_t> g_cache_budget_override{-1};
+
 void emit_render_progress(std::string_view phase, std::size_t completed, std::size_t total) {
-    if (std::getenv("ECKY_RENDER_PROGRESS") == nullptr) return;
+    const int override_flag = g_render_progress_override.load(std::memory_order_relaxed);
+    if (override_flag == 0) return;
+    if (override_flag < 0 && std::getenv("ECKY_RENDER_PROGRESS") == nullptr) return;
+    static std::mutex progress_mutex;
+    std::lock_guard<std::mutex> lock(progress_mutex);
     std::cout << "ecky-render-progress " << phase << ' ' << completed << ' ' << total << '\n'
               << std::flush;
 }
@@ -1324,17 +1357,36 @@ void write_cached_topology_fragment(
     ExecutionContext& context
 );
 
-std::string write_part_topology(
-    ecky::TopologyMessagePack& out,
+struct PartTopologyCommon {
+    std::string part_id;
+    std::string label;
+    TopoDS_Shape base_shape;
+    bool base_shape_has_production_triangulation = false;
+    std::string shared_entries_msgpack;
+    std::uint32_t shared_entry_count = 0;
+    struct FaceHashMeta {
+        int face_index = 0;
+        std::string face_target;
+        double area = 0.0;
+    };
+    std::vector<FaceHashMeta> face_hash_meta;
+};
+
+PartTopologyCommon build_part_topology_common(
     const std::string& part_id,
     const std::string& label,
     const TopoDS_Shape& shape,
     const std::map<std::string, TopoDS_Shape>& authored_bindings,
-    double boundary_linear_deflection,
-    double boundary_angular_deflection,
-    const std::optional<std::string>& source_geometry_digest_override,
+    const TopoDS_Shape* pre_triangulated_shape,
+    bool already_validated,
+    std::uint32_t face_worker_budget,
     const std::function<void(std::size_t)>& report_faces
 ) {
+    PartTopologyCommon common;
+    common.part_id = part_id;
+    common.label = label;
+
+    ecky::TopologyMessagePack out;
     out.object();
     out.key("partId");
     out.text(part_id);
@@ -1348,7 +1400,9 @@ std::string write_part_topology(
             ++solid_count;
         }
     }
-    const bool brep_valid = !shape.IsNull() && BRepCheck_Analyzer(shape).IsValid();
+    const bool brep_valid = already_validated
+        ? !shape.IsNull()
+        : (!shape.IsNull() && BRepCheck_Analyzer(shape).IsValid());
     out.key("solidCount");
     out.integer(solid_count);
     out.key("brepValid");
@@ -1386,78 +1440,132 @@ std::string write_part_topology(
     }
     out.end();
 
-    BRepBuilderAPI_Copy private_topology(shape, Standard_False, Standard_False);
-    const TopoDS_Shape mesh_shape = private_topology.Shape();
-    if (!mesh_shape.IsNull()) {
-        BRepMesh_IncrementalMesh mesher(
-            mesh_shape,
-            boundary_linear_deflection,
-            Standard_False,
-            boundary_angular_deflection,
-            Standard_True);
-        (void)mesher;
+    std::optional<BRepBuilderAPI_Copy> private_topology;
+    if (authored_bindings.empty() && pre_triangulated_shape != nullptr && !pre_triangulated_shape->IsNull()) {
+        common.base_shape = *pre_triangulated_shape;
+        common.base_shape_has_production_triangulation = true;
+    } else {
+        private_topology.emplace(shape, Standard_False, Standard_False);
+        common.base_shape = private_topology->Shape();
+        common.base_shape_has_production_triangulation = false;
     }
+    const TopoDS_Shape& mesh_shape = common.base_shape;
+
+    TopTools_IndexedMapOfShape vertex_map;
+    TopExp::MapShapes(mesh_shape, TopAbs_VERTEX, vertex_map);
+    std::vector<std::string> vertex_target_ids(static_cast<std::size_t>(vertex_map.Extent()));
+    std::vector<gp_Pnt> vertex_points(static_cast<std::size_t>(vertex_map.Extent()));
+    for (int vertex_ordinal = 1; vertex_ordinal <= vertex_map.Extent(); ++vertex_ordinal) {
+        const TopoDS_Vertex vertex = TopoDS::Vertex(vertex_map.FindKey(vertex_ordinal));
+        const gp_Pnt point = BRep_Tool::Pnt(vertex);
+        vertex_points[static_cast<std::size_t>(vertex_ordinal - 1)] = point;
+        vertex_target_ids[static_cast<std::size_t>(vertex_ordinal - 1)] =
+            part_id + ":vertex:" + std::to_string(vertex_ordinal - 1) + ":" + point_signature(point);
+    }
+
     TopTools_IndexedMapOfShape edge_map;
     TopExp::MapShapes(mesh_shape, TopAbs_EDGE, edge_map);
-    out.key("authoredBindingEdgeOrder");
-    out.array();
-
-    for (const auto& [name, binding_shape] : authored_bindings) {
-        std::vector<TopoDS_Edge> source_edges;
-        if (binding_shape.ShapeType() == TopAbs_EDGE) {
-            source_edges.push_back(TopoDS::Edge(binding_shape));
-        } else {
-            TopTools_IndexedMapOfShape binding_wires;
-            TopExp::MapShapes(binding_shape, TopAbs_WIRE, binding_wires);
-            if (binding_shape.ShapeType() == TopAbs_WIRE) {
-                binding_wires.Clear();
-                binding_wires.Add(binding_shape);
-            }
-            if (binding_wires.Extent() != 1) {
+    std::vector<std::string> edge_target_ids(static_cast<std::size_t>(edge_map.Extent()));
+    struct CachedEdgeGeom {
+        bool valid = false;
+        double first_param = 0.0;
+        double last_param = 0.0;
+        gp_Pnt start;
+        gp_Pnt end;
+        GeomAbs_CurveType curve_type = GeomAbs_OtherCurve;
+        gp_Circ circle;
+    };
+    std::vector<CachedEdgeGeom> edge_geoms(static_cast<std::size_t>(edge_map.Extent()));
+    for (int edge_ordinal = 1; edge_ordinal <= edge_map.Extent(); ++edge_ordinal) {
+        const int edge_index = edge_ordinal - 1;
+        try {
+            const TopoDS_Edge edge = TopoDS::Edge(edge_map.FindKey(edge_ordinal));
+            BRepAdaptor_Curve curve(edge);
+            const double first_param = curve.FirstParameter();
+            const double last_param = curve.LastParameter();
+            if (std::isfinite(first_param) && std::isfinite(last_param)) {
+                CachedEdgeGeom geom;
+                geom.valid = true;
+                geom.first_param = first_param;
+                geom.last_param = last_param;
+                geom.start = curve.Value(first_param);
+                geom.end = curve.Value(last_param);
+                geom.curve_type = curve.GetType();
+                if (geom.curve_type == GeomAbs_Circle) {
+                    geom.circle = curve.Circle();
+                }
+                edge_target_ids[static_cast<std::size_t>(edge_index)] =
+                    part_id + ":edge:" + std::to_string(edge_index) + ":" +
+                    edge_signature(geom.start, geom.end);
+                edge_geoms[static_cast<std::size_t>(edge_index)] = geom;
                 continue;
             }
-            BRepTools_WireExplorer explorer(TopoDS::Wire(binding_wires.FindKey(1)));
-            while (explorer.More()) {
-                source_edges.push_back(TopoDS::Edge(explorer.Current()));
-                explorer.Next();
+        } catch (...) {
+        }
+        edge_target_ids[static_cast<std::size_t>(edge_index)] =
+            part_id + ":edge:" + std::to_string(edge_index);
+    }
+
+    out.key("authoredBindingEdgeOrder");
+    out.array();
+    if (private_topology.has_value()) {
+        for (const auto& [name, binding_shape] : authored_bindings) {
+            std::vector<TopoDS_Edge> source_edges;
+            if (binding_shape.ShapeType() == TopAbs_EDGE) {
+                source_edges.push_back(TopoDS::Edge(binding_shape));
+            } else {
+                TopTools_IndexedMapOfShape binding_wires;
+                TopExp::MapShapes(binding_shape, TopAbs_WIRE, binding_wires);
+                if (binding_shape.ShapeType() == TopAbs_WIRE) {
+                    binding_wires.Clear();
+                    binding_wires.Add(binding_shape);
+                }
+                if (binding_wires.Extent() != 1) {
+                    continue;
+                }
+                BRepTools_WireExplorer explorer(TopoDS::Wire(binding_wires.FindKey(1)));
+                while (explorer.More()) {
+                    source_edges.push_back(TopoDS::Edge(explorer.Current()));
+                    explorer.Next();
+                }
             }
-        }
-        if (source_edges.empty()) {
-            continue;
-        }
-        std::vector<std::string> ordered_target_ids;
-        bool complete_mapping = true;
-        for (const TopoDS_Edge& source_edge : source_edges) {
-            try {
-                const TopoDS_Shape copied = private_topology.ModifiedShape(source_edge);
-                const int copied_index = copied.IsNull() ? 0 : edge_map.FindIndex(copied);
-                if (copied_index <= 0) {
+            if (source_edges.empty()) {
+                continue;
+            }
+            std::vector<std::string> ordered_target_ids;
+            bool complete_mapping = true;
+            for (const TopoDS_Edge& source_edge : source_edges) {
+                try {
+                    const TopoDS_Shape copied = private_topology->ModifiedShape(source_edge);
+                    const int copied_index = copied.IsNull() ? 0 : edge_map.FindIndex(copied);
+                    if (copied_index <= 0) {
+                        complete_mapping = false;
+                        break;
+                    }
+                    ordered_target_ids.push_back(
+                        edge_target_ids[static_cast<std::size_t>(copied_index - 1)]);
+                } catch (...) {
                     complete_mapping = false;
                     break;
                 }
-                const TopoDS_Edge copied_edge = TopoDS::Edge(edge_map.FindKey(copied_index));
-                ordered_target_ids.push_back(
-                    edge_target_id(part_id, copied_index - 1, copied_edge));
-            } catch (...) {
-                complete_mapping = false;
-                break;
             }
+            if (!complete_mapping || ordered_target_ids.empty()) {
+                continue;
+            }
+            out.object();
+            out.key("name");
+            out.text(name);
+            out.key("targetIds");
+            out.array();
+            for (const std::string& target_id : ordered_target_ids) {
+                out.text(target_id);
+            }
+            out.end();
+            out.end();
         }
-        if (!complete_mapping || ordered_target_ids.empty()) {
-            continue;
-        }
-        out.object();
-        out.key("name");
-        out.text(name);
-        out.key("targetIds");
-        out.array();
-        for (std::size_t index = 0; index < ordered_target_ids.size(); ++index) {
-            out.text(ordered_target_ids[index]);
-        }
-        out.end();
-        out.end();
     }
     out.end();
+
     out.key("vertices");
     out.array();
     struct AuthoredBindingTopologyIndex {
@@ -1468,79 +1576,79 @@ std::string write_part_topology(
         std::vector<BRepAdaptor_Surface> source_surfaces;
     };
     std::vector<AuthoredBindingTopologyIndex> authored_binding_indices;
-    authored_binding_indices.reserve(authored_bindings.size());
-    for (const auto& [name, binding_shape] : authored_bindings) {
-        AuthoredBindingTopologyIndex index;
-        index.name = name;
-        const TopoDS_Shape indexed_binding_shape = binding_shape;
-        const auto index_subshapes = [&](TopAbs_ShapeEnum shape_type,
-                                         TopTools_IndexedMapOfShape& copied_shapes) {
-            TopTools_IndexedMapOfShape source_shapes;
-            TopExp::MapShapes(indexed_binding_shape, shape_type, source_shapes);
-            for (int ordinal = 1; ordinal <= source_shapes.Extent(); ++ordinal) {
-                const TopoDS_Shape source_shape = source_shapes.FindKey(ordinal);
-                if (shape_type == TopAbs_FACE) {
+    if (private_topology.has_value()) {
+        authored_binding_indices.reserve(authored_bindings.size());
+        for (const auto& [name, binding_shape] : authored_bindings) {
+            AuthoredBindingTopologyIndex index;
+            index.name = name;
+            const TopoDS_Shape indexed_binding_shape = binding_shape;
+            const auto index_subshapes = [&](TopAbs_ShapeEnum shape_type,
+                                             TopTools_IndexedMapOfShape& copied_shapes) {
+                TopTools_IndexedMapOfShape source_shapes;
+                TopExp::MapShapes(indexed_binding_shape, shape_type, source_shapes);
+                for (int ordinal = 1; ordinal <= source_shapes.Extent(); ++ordinal) {
+                    const TopoDS_Shape source_shape = source_shapes.FindKey(ordinal);
+                    if (shape_type == TopAbs_FACE) {
+                        try {
+                            index.source_surfaces.emplace_back(TopoDS::Face(source_shape), Standard_False);
+                        } catch (...) {
+                        }
+                    }
                     try {
-                        index.source_surfaces.emplace_back(TopoDS::Face(source_shape), Standard_False);
+                        const TopoDS_Shape copied = private_topology->ModifiedShape(source_shape);
+                        if (!copied.IsNull() && copied.ShapeType() == shape_type) {
+                            copied_shapes.Add(copied);
+                        }
                     } catch (...) {
                     }
                 }
-                try {
-                    const TopoDS_Shape copied = private_topology.ModifiedShape(source_shape);
-                    if (!copied.IsNull() && copied.ShapeType() == shape_type) {
-                        copied_shapes.Add(copied);
-                    }
-                } catch (...) {
-                }
-            }
-        };
-        index_subshapes(TopAbs_VERTEX, index.copied_vertices);
-        index_subshapes(TopAbs_EDGE, index.copied_edges);
-        index_subshapes(TopAbs_FACE, index.copied_faces);
-        authored_binding_indices.push_back(std::move(index));
+            };
+            index_subshapes(TopAbs_VERTEX, index.copied_vertices);
+            index_subshapes(TopAbs_EDGE, index.copied_edges);
+            index_subshapes(TopAbs_FACE, index.copied_faces);
+            authored_binding_indices.push_back(std::move(index));
+        }
     }
     auto write_authored_bindings = [&](const TopoDS_Shape& target) {
         out.key("authoredBindings");
         out.array();
-
-        std::optional<BRepAdaptor_Surface> target_surface;
-        for (const AuthoredBindingTopologyIndex& index : authored_binding_indices) {
-            bool matched = target.ShapeType() == TopAbs_VERTEX
-                ? index.copied_vertices.FindIndex(target) > 0
-                : target.ShapeType() == TopAbs_EDGE
-                    ? index.copied_edges.FindIndex(target) > 0
-                    : target.ShapeType() == TopAbs_FACE &&
-                        index.copied_faces.FindIndex(target) > 0;
-            if (!matched && target.ShapeType() == TopAbs_FACE && !index.source_surfaces.empty()) {
-                try {
-                    if (!target_surface) {
-                        // Comparing support surfaces does not use the face's trimmed UV bounds.
-                        target_surface.emplace(TopoDS::Face(target), Standard_False);
+        if (!authored_binding_indices.empty()) {
+            std::optional<BRepAdaptor_Surface> target_surface;
+            for (const AuthoredBindingTopologyIndex& index : authored_binding_indices) {
+                bool matched = target.ShapeType() == TopAbs_VERTEX
+                    ? index.copied_vertices.FindIndex(target) > 0
+                    : target.ShapeType() == TopAbs_EDGE
+                        ? index.copied_edges.FindIndex(target) > 0
+                        : target.ShapeType() == TopAbs_FACE &&
+                            index.copied_faces.FindIndex(target) > 0;
+                if (!matched && target.ShapeType() == TopAbs_FACE && !index.source_surfaces.empty()) {
+                    try {
+                        if (!target_surface) {
+                            target_surface.emplace(TopoDS::Face(target), Standard_False);
+                        }
+                        matched = std::any_of(
+                            index.source_surfaces.begin(), index.source_surfaces.end(),
+                            [&](const BRepAdaptor_Surface& source_surface) {
+                                return faces_share_support_surface(*target_surface, source_surface);
+                            });
+                    } catch (...) {
                     }
-                    matched = std::any_of(
-                        index.source_surfaces.begin(), index.source_surfaces.end(),
-                        [&](const BRepAdaptor_Surface& source_surface) {
-                            return faces_share_support_surface(*target_surface, source_surface);
-                        });
-                } catch (...) {
                 }
+                if (!matched) continue;
+                out.text(index.name);
             }
-            if (!matched) continue;
-            out.text(index.name);
         }
         out.end();
     };
 
-    TopTools_IndexedMapOfShape vertex_map;
-    TopExp::MapShapes(mesh_shape, TopAbs_VERTEX, vertex_map);
     for (int vertex_ordinal = 1; vertex_ordinal <= vertex_map.Extent(); ++vertex_ordinal) {
         try {
-            const TopoDS_Vertex vertex = TopoDS::Vertex(vertex_map.FindKey(vertex_ordinal));
-            const gp_Pnt point = BRep_Tool::Pnt(vertex);
             const int vertex_index = vertex_ordinal - 1;
+            const TopoDS_Vertex vertex = TopoDS::Vertex(vertex_map.FindKey(vertex_ordinal));
+            const gp_Pnt& point = vertex_points[static_cast<std::size_t>(vertex_index)];
             out.object();
             out.key("targetId");
-            out.text(vertex_target_id(part_id, vertex_index, vertex));
+            out.text(vertex_target_ids[static_cast<std::size_t>(vertex_index)]);
             out.key("vertexIndex");
             out.integer(vertex_index);
             out.key("label");
@@ -1566,71 +1674,60 @@ std::string write_part_topology(
 
     for (int edge_ordinal = 1; edge_ordinal <= edge_map.Extent(); ++edge_ordinal) {
         try {
-            TopoDS_Edge edge = TopoDS::Edge(edge_map.FindKey(edge_ordinal));
-            BRepAdaptor_Curve curve(edge);
-            double first_param = curve.FirstParameter();
-            double last_param = curve.LastParameter();
-            if (!std::isfinite(first_param) || !std::isfinite(last_param)) {
-                continue;
-            }
-            gp_Pnt start = curve.Value(first_param);
-            gp_Pnt end = curve.Value(last_param);
-            int edge_index = edge_ordinal - 1;
+            const int edge_index = edge_ordinal - 1;
+            const CachedEdgeGeom& geom = edge_geoms[static_cast<std::size_t>(edge_index)];
+            if (!geom.valid) continue;
+            const TopoDS_Edge edge = TopoDS::Edge(edge_map.FindKey(edge_ordinal));
             out.object();
             out.key("targetId");
-            out.text(edge_target_id(part_id, edge_index, edge));
+            out.text(edge_target_ids[static_cast<std::size_t>(edge_index)]);
             out.key("edgeIndex");
             out.integer(edge_index);
             out.key("label");
             out.text(label + ".Edge" + std::to_string(edge_ordinal));
             out.key("start");
-            write_topology_point(out, start);
+            write_topology_point(out, geom.start);
             out.key("end");
-            write_topology_point(out, end);
+            write_topology_point(out, geom.end);
             TopoDS_Vertex first_vertex_shape;
             TopoDS_Vertex last_vertex_shape;
             TopExp::Vertices(edge, first_vertex_shape, last_vertex_shape);
             out.key("vertexTargetIds");
             out.array();
-
             for (const TopoDS_Vertex& endpoint : {first_vertex_shape, last_vertex_shape}) {
                 if (endpoint.IsNull()) continue;
                 const int vertex_ordinal = vertex_map.FindIndex(endpoint);
                 if (vertex_ordinal <= 0) continue;
-                out.text(vertex_target_id(
-                    part_id,
-                    vertex_ordinal - 1,
-                    TopoDS::Vertex(vertex_map.FindKey(vertex_ordinal))));
+                out.text(vertex_target_ids[static_cast<std::size_t>(vertex_ordinal - 1)]);
             }
             out.end();
-            if (curve.GetType() == GeomAbs_Line) {
+            if (geom.curve_type == GeomAbs_Line) {
                 out.key("exactGeometry");
                 out.object();
                 out.key("kind");
                 out.text("lineEdge");
                 out.key("start");
-                write_topology_point(out, start);
+                write_topology_point(out, geom.start);
                 out.key("end");
-                write_topology_point(out, end);
+                write_topology_point(out, geom.end);
                 out.end();
-            } else if (curve.GetType() == GeomAbs_Circle) {
-                const gp_Circ circle = curve.Circle();
+            } else if (geom.curve_type == GeomAbs_Circle) {
                 out.key("exactGeometry");
                 out.object();
                 out.key("kind");
                 out.text("circleEdge");
                 out.key("center");
-                write_topology_point(out, circle.Location());
+                write_topology_point(out, geom.circle.Location());
                 out.key("normal");
-                write_topology_direction(out, circle.Axis().Direction());
+                write_topology_direction(out, geom.circle.Axis().Direction());
                 out.key("xDirection");
-                write_topology_direction(out, circle.XAxis().Direction());
+                write_topology_direction(out, geom.circle.XAxis().Direction());
                 out.key("radius");
-                out.number(circle.Radius());
+                out.number(geom.circle.Radius());
                 out.key("firstParameter");
-                out.number(first_param);
+                out.number(geom.first_param);
                 out.key("lastParameter");
-                out.number(last_param);
+                out.number(geom.last_param);
                 out.end();
             }
             write_authored_bindings(edge);
@@ -1643,34 +1740,20 @@ std::string write_part_topology(
     out.key("faces");
     out.array();
 
-    int face_index = 0;
-    std::vector<std::array<gp_Pnt, 3>> boundary_triangles;
-    std::vector<int> triangle_face_group_indices;
-    ecky::Sha256 source_geometry_hash;
-    source_geometry_hash.update("ecky-analysis-boundary-source-v1");
-    source_geometry_hash.update("|");
-    source_geometry_hash.update(part_id);
-    source_geometry_hash.update("|");
-    source_geometry_hash.update(label);
-    source_geometry_hash.update("|");
-    auto write_face_boundary_edge_target_ids = [&](const TopoDS_Face& face) {
-        std::vector<std::vector<std::string>> loops;
+    auto collect_face_boundary_loops = [&](const TopoDS_Face& face) {
+        std::vector<std::vector<int>> loops;
         bool complete = true;
         for (TopExp_Explorer wire_explorer(face, TopAbs_WIRE);
              wire_explorer.More(); wire_explorer.Next()) {
-            std::vector<std::string> loop;
+            std::vector<int> loop;
             BRepTools_WireExplorer edge_explorer(TopoDS::Wire(wire_explorer.Current()), face);
             while (edge_explorer.More()) {
-                const TopoDS_Edge edge = TopoDS::Edge(edge_explorer.Current());
-                const int edge_index = edge_map.FindIndex(edge);
+                const int edge_index = edge_map.FindIndex(edge_explorer.Current());
                 if (edge_index <= 0) {
                     complete = false;
                     break;
                 }
-                loop.push_back(edge_target_id(
-                    part_id,
-                    edge_index - 1,
-                    TopoDS::Edge(edge_map.FindKey(edge_index))));
+                loop.push_back(edge_index - 1);
                 edge_explorer.Next();
             }
             if (!complete || loop.empty()) {
@@ -1679,41 +1762,60 @@ std::string write_part_topology(
             }
             loops.push_back(std::move(loop));
         }
+        if (!complete) loops.clear();
+        return loops;
+    };
+    auto write_face_boundary_loops = [&](const std::vector<std::vector<int>>& loops) {
         out.key("boundaryEdgeTargetIds");
         out.array();
-        if (complete) {
-            for (std::size_t loop_index = 0; loop_index < loops.size(); ++loop_index) {
-                out.array();
-                for (std::size_t edge_index = 0; edge_index < loops[loop_index].size(); ++edge_index) {
-                    out.text(loops[loop_index][edge_index]);
-                }
-                out.end();
+        for (const auto& loop : loops) {
+            out.array();
+            for (int edge_idx : loop) {
+                out.text(edge_target_ids[static_cast<std::size_t>(edge_idx)]);
             }
+            out.end();
         }
         out.end();
     };
-    for (TopExp_Explorer explorer(mesh_shape, TopAbs_FACE); explorer.More(); explorer.Next(), ++face_index) {
-        if (face_index % 256 == 0) report_faces(face_index);
-        try {
-            TopoDS_Face face = TopoDS::Face(explorer.Current());
-            GProp_GProps props;
-            BRepGProp::SurfaceProperties(face, props);
-            gp_Pnt center = props.CentreOfMass();
-            double area = props.Mass();
-            const std::string face_target = face_target_id(part_id, face_index, face);
 
-            double normal_x = 0.0;
-            double normal_y = 0.0;
-            double normal_z = 0.0;
+    struct ComputedFaceRecord {
+        bool valid = false;
+        int face_index = 0;
+        TopoDS_Face face;
+        gp_Pnt center;
+        double area = 0.0;
+        std::string face_target;
+        double normal_x = 0.0;
+        double normal_y = 0.0;
+        double normal_z = 0.0;
+        enum class ExactKind { None, Plane, Cylinder } exact_kind = ExactKind::None;
+        gp_Pln plane;
+        gp_Cylinder cylinder;
+        std::vector<std::vector<int>> boundary_loops;
+    };
+
+    std::vector<TopoDS_Face> face_list;
+    for (TopExp_Explorer explorer(mesh_shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        face_list.push_back(TopoDS::Face(explorer.Current()));
+    }
+    std::vector<ComputedFaceRecord> computed_faces(face_list.size());
+    const auto compute_one_face = [&](std::size_t idx) {
+        ComputedFaceRecord& rec = computed_faces[idx];
+        rec.face_index = static_cast<int>(idx);
+        rec.face = face_list[idx];
+        try {
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(rec.face, props);
+            rec.center = props.CentreOfMass();
+            rec.area = props.Mass();
+            rec.face_target = face_target_id_from_props(part_id, rec.face_index, rec.center, rec.area);
+
+            BRepAdaptor_Surface surface(rec.face, Standard_False);
             try {
-                double u_min = 0.0;
-                double u_max = 0.0;
-                double v_min = 0.0;
-                double v_max = 0.0;
-                BRepTools::UVBounds(face, u_min, u_max, v_min, v_max);
-                if (std::isfinite(u_min) && std::isfinite(u_max) && std::isfinite(v_min) &&
-                    std::isfinite(v_max)) {
-                    BRepAdaptor_Surface surface(face, Standard_False);
+                double u_min = 0.0, u_max = 0.0, v_min = 0.0, v_max = 0.0;
+                BRepTools::UVBounds(rec.face, u_min, u_max, v_min, v_max);
+                if (std::isfinite(u_min) && std::isfinite(u_max) &&
+                    std::isfinite(v_min) && std::isfinite(v_max)) {
                     gp_Pnt surface_point;
                     gp_Vec du;
                     gp_Vec dv;
@@ -1721,112 +1823,206 @@ std::string write_part_topology(
                     gp_Vec normal = du.Crossed(dv);
                     if (normal.Magnitude() > 1.0e-9) {
                         normal.Normalize();
-                        normal_x = normal.X();
-                        normal_y = normal.Y();
-                        normal_z = normal.Z();
+                        rec.normal_x = normal.X();
+                        rec.normal_y = normal.Y();
+                        rec.normal_z = normal.Z();
                     }
                 }
             } catch (...) {
             }
-
-            out.object();
-            out.key("targetId");
-            out.text(face_target);
-            out.key("faceIndex");
-            out.integer(face_index);
-            out.key("label");
-            out.text(label + ".Face" + std::to_string(face_index + 1));
-            out.key("center");
-            write_topology_point(out, center);
-            out.key("normal");
-            out.array();
-            out.number(normal_x);
-
-            out.number(normal_y);
-
-            out.number(normal_z);
-            out.end();
-            out.key("area");
-            out.number(area);
             try {
-                BRepAdaptor_Surface exact_surface(face, Standard_False);
-                if (exact_surface.GetType() == GeomAbs_Plane) {
-                    const gp_Pln plane = exact_surface.Plane();
-                    out.key("exactGeometry");
-                    out.object();
-                    out.key("kind");
-                    out.text("planeFace");
-                    out.key("origin");
-                    write_topology_point(out, plane.Location());
-                    out.key("normal");
-                    write_topology_direction(out, plane.Axis().Direction());
-                    write_face_boundary_edge_target_ids(face);
-                    out.end();
-                } else if (exact_surface.GetType() == GeomAbs_Cylinder) {
-                    const gp_Cylinder cylinder = exact_surface.Cylinder();
-                    out.key("exactGeometry");
-                    out.object();
-                    out.key("kind");
-                    out.text("cylinderFace");
-                    out.key("axisOrigin");
-                    write_topology_point(out, cylinder.Location());
-                    out.key("axisDirection");
-                    write_topology_direction(out, cylinder.Axis().Direction());
-                    out.key("radius");
-                    out.number(cylinder.Radius());
-                    write_face_boundary_edge_target_ids(face);
-                    out.end();
+                if (surface.GetType() == GeomAbs_Plane) {
+                    rec.exact_kind = ComputedFaceRecord::ExactKind::Plane;
+                    rec.plane = surface.Plane();
+                } else if (surface.GetType() == GeomAbs_Cylinder) {
+                    rec.exact_kind = ComputedFaceRecord::ExactKind::Cylinder;
+                    rec.cylinder = surface.Cylinder();
                 }
             } catch (...) {
             }
-            write_face_boundary_edge_target_ids(face);
-            write_authored_bindings(face);
-            out.end();
-
-            source_geometry_hash.update(face_target);
-            source_geometry_hash.update("|");
-            source_geometry_hash.update(std::to_string(face_index));
-            source_geometry_hash.update("|");
-            source_geometry_hash.update(ecky::canonical_f64(area));
-            source_geometry_hash.update("|");
-
-            TopLoc_Location location;
-            Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
-            if (triangulation.IsNull()) {
-                continue;
-            }
-            gp_Trsf transform = location.Transformation();
-            for (Standard_Integer triangle_index = 1;
-                 triangle_index <= triangulation->NbTriangles();
-                 ++triangle_index) {
-                Standard_Integer n1 = 0;
-                Standard_Integer n2 = 0;
-                Standard_Integer n3 = 0;
-                triangulation->Triangle(triangle_index).Get(n1, n2, n3);
-                gp_Pnt p1 = triangulation->Node(n1).Transformed(transform);
-                gp_Pnt p2 = triangulation->Node(n2).Transformed(transform);
-                gp_Pnt p3 = triangulation->Node(n3).Transformed(transform);
-                if (face.Orientation() == TopAbs_REVERSED) std::swap(p2, p3);
-                const gp_Vec normal = gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3));
-                if (normal.SquareMagnitude() <= 1.0e-18) {
-                    continue;
-                }
-                boundary_triangles.push_back({p1, p2, p3});
-                triangle_face_group_indices.push_back(face_index);
-                for (const gp_Pnt& vertex : boundary_triangles.back()) {
-                    source_geometry_hash.update(ecky::canonical_f64(vertex.X()));
-                    source_geometry_hash.update("|");
-                    source_geometry_hash.update(ecky::canonical_f64(vertex.Y()));
-                    source_geometry_hash.update("|");
-                    source_geometry_hash.update(ecky::canonical_f64(vertex.Z()));
-                    source_geometry_hash.update("|");
-                }
-            }
+            rec.boundary_loops = collect_face_boundary_loops(rec.face);
+            rec.valid = true;
         } catch (...) {
+            rec.valid = false;
+        }
+    };
+
+    const std::size_t face_threads = face_list.size() >= 16 && face_worker_budget > 1
+        ? std::min<std::size_t>(face_worker_budget, (face_list.size() + 7) / 8)
+        : 1;
+    if (face_threads <= 1) {
+        for (std::size_t idx = 0; idx < face_list.size(); ++idx) {
+            if (idx % 256 == 0) report_faces(idx);
+            compute_one_face(idx);
+        }
+    } else {
+        std::atomic<std::size_t> next_face{0};
+        std::vector<std::thread> workers;
+        workers.reserve(face_threads);
+        for (std::size_t w = 0; w < face_threads; ++w) {
+            workers.emplace_back([&]() {
+                while (true) {
+                    const std::size_t idx = next_face.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= face_list.size()) break;
+                    compute_one_face(idx);
+                }
+            });
+        }
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
         }
     }
 
+    common.face_hash_meta.reserve(computed_faces.size());
+    for (const ComputedFaceRecord& rec : computed_faces) {
+        if (!rec.valid) continue;
+        out.object();
+        out.key("targetId");
+        out.text(rec.face_target);
+        out.key("faceIndex");
+        out.integer(rec.face_index);
+        out.key("label");
+        out.text(label + ".Face" + std::to_string(rec.face_index + 1));
+        out.key("center");
+        write_topology_point(out, rec.center);
+        out.key("normal");
+        out.array();
+        out.number(rec.normal_x);
+        out.number(rec.normal_y);
+        out.number(rec.normal_z);
+        out.end();
+        out.key("area");
+        out.number(rec.area);
+        if (rec.exact_kind == ComputedFaceRecord::ExactKind::Plane) {
+            out.key("exactGeometry");
+            out.object();
+            out.key("kind");
+            out.text("planeFace");
+            out.key("origin");
+            write_topology_point(out, rec.plane.Location());
+            out.key("normal");
+            write_topology_direction(out, rec.plane.Axis().Direction());
+            write_face_boundary_loops(rec.boundary_loops);
+            out.end();
+        } else if (rec.exact_kind == ComputedFaceRecord::ExactKind::Cylinder) {
+            out.key("exactGeometry");
+            out.object();
+            out.key("kind");
+            out.text("cylinderFace");
+            out.key("axisOrigin");
+            write_topology_point(out, rec.cylinder.Location());
+            out.key("axisDirection");
+            write_topology_direction(out, rec.cylinder.Axis().Direction());
+            out.key("radius");
+            out.number(rec.cylinder.Radius());
+            write_face_boundary_loops(rec.boundary_loops);
+            out.end();
+        }
+        write_face_boundary_loops(rec.boundary_loops);
+        write_authored_bindings(rec.face);
+        out.end();
+
+        common.face_hash_meta.push_back({rec.face_index, rec.face_target, rec.area});
+    }
+
     out.end();
+    out.end();
+    const std::string encoded = out.take_data();
+    // Strip the 5-byte map32 prefix (0xdf + 4-byte count) so callers can append
+    // mesh-specific fields into the same top-level map without recomputing BRep metadata.
+    common.shared_entry_count = 10;
+    common.shared_entries_msgpack.assign(encoded.data() + 5, encoded.size() - 5);
+    return common;
+}
+
+std::string emit_part_topology_from_common(
+    ecky::TopologyMessagePack& out,
+    const PartTopologyCommon& common,
+    const TopoDS_Shape& triangulated_shape,
+    const std::optional<std::string>& source_geometry_digest_override
+) {
+    const bool compute_digest = !source_geometry_digest_override.has_value();
+    ecky::Sha256 source_geometry_hash;
+    if (compute_digest) {
+        source_geometry_hash.update("ecky-analysis-boundary-source-v1|", 32);
+        source_geometry_hash.update(common.part_id);
+        source_geometry_hash.update("|", 1);
+        source_geometry_hash.update(common.label);
+        source_geometry_hash.update("|", 1);
+    }
+
+    std::size_t estimated_triangles = 0;
+    for (TopExp_Explorer explorer(triangulated_shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        TopLoc_Location location;
+        Handle(Poly_Triangulation) tri =
+            BRep_Tool::Triangulation(TopoDS::Face(explorer.Current()), location);
+        if (!tri.IsNull()) estimated_triangles += static_cast<std::size_t>(tri->NbTriangles());
+    }
+    std::vector<std::array<gp_Pnt, 3>> boundary_triangles;
+    std::vector<int> triangle_face_group_indices;
+    boundary_triangles.reserve(estimated_triangles);
+    triangle_face_group_indices.reserve(estimated_triangles);
+    std::vector<gp_Pnt> face_nodes;
+
+    std::size_t meta_cursor = 0;
+    int face_index = 0;
+    for (TopExp_Explorer explorer(triangulated_shape, TopAbs_FACE); explorer.More(); explorer.Next(), ++face_index) {
+        while (meta_cursor < common.face_hash_meta.size() &&
+               common.face_hash_meta[meta_cursor].face_index < face_index) {
+            ++meta_cursor;
+        }
+        const bool has_meta = meta_cursor < common.face_hash_meta.size() &&
+            common.face_hash_meta[meta_cursor].face_index == face_index;
+        if (!has_meta) continue;
+        if (compute_digest) {
+            const auto& meta = common.face_hash_meta[meta_cursor];
+            source_geometry_hash.update(meta.face_target);
+            source_geometry_hash.update("|", 1);
+            source_geometry_hash.update(std::to_string(face_index));
+            source_geometry_hash.update("|", 1);
+            ecky::update_canonical_f64(source_geometry_hash, meta.area);
+            source_geometry_hash.update("|", 1);
+        }
+        TopoDS_Face face = TopoDS::Face(explorer.Current());
+        TopLoc_Location location;
+        Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
+        if (triangulation.IsNull()) continue;
+        const gp_Trsf transform = location.Transformation();
+        const Standard_Integer nb_nodes = triangulation->NbNodes();
+        face_nodes.resize(static_cast<std::size_t>(nb_nodes) + 1);
+        for (Standard_Integer node_index = 1; node_index <= nb_nodes; ++node_index) {
+            face_nodes[static_cast<std::size_t>(node_index)] =
+                triangulation->Node(node_index).Transformed(transform);
+        }
+        const bool reversed = face.Orientation() == TopAbs_REVERSED;
+        for (Standard_Integer triangle_index = 1;
+             triangle_index <= triangulation->NbTriangles();
+             ++triangle_index) {
+            Standard_Integer n1 = 0, n2 = 0, n3 = 0;
+            triangulation->Triangle(triangle_index).Get(n1, n2, n3);
+            const gp_Pnt& p1 = face_nodes[static_cast<std::size_t>(n1)];
+            const gp_Pnt& p2 = face_nodes[static_cast<std::size_t>(reversed ? n3 : n2)];
+            const gp_Pnt& p3 = face_nodes[static_cast<std::size_t>(reversed ? n2 : n3)];
+            const gp_Vec normal = gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3));
+            if (normal.SquareMagnitude() <= 1.0e-18) continue;
+            boundary_triangles.push_back({p1, p2, p3});
+            triangle_face_group_indices.push_back(face_index);
+            if (compute_digest) {
+                for (const gp_Pnt& vertex : boundary_triangles.back()) {
+                    ecky::update_canonical_f64(source_geometry_hash, vertex.X());
+                    source_geometry_hash.update("|", 1);
+                    ecky::update_canonical_f64(source_geometry_hash, vertex.Y());
+                    source_geometry_hash.update("|", 1);
+                    ecky::update_canonical_f64(source_geometry_hash, vertex.Z());
+                    source_geometry_hash.update("|", 1);
+                }
+            }
+        }
+    }
+
+    out.reserve(common.shared_entries_msgpack.size() + boundary_triangles.size() * 110 + 128);
+    out.object();
+    out.append_raw_map_entries(common.shared_entries_msgpack, common.shared_entry_count);
     out.key("triangles");
     out.array();
     auto write_triangle_vertex = [&](const gp_Pnt& point) {
@@ -1836,15 +2032,12 @@ std::string write_part_topology(
         out.number(point.Z());
         out.end();
     };
-    for (std::size_t index = 0; index < boundary_triangles.size(); ++index) {
-        const auto& triangle = boundary_triangles[index];
+    for (const auto& triangle : boundary_triangles) {
         out.object();
         out.key("vertices");
         out.array();
         write_triangle_vertex(triangle[0]);
-
         write_triangle_vertex(triangle[1]);
-
         write_triangle_vertex(triangle[2]);
         out.end();
         out.end();
@@ -1852,15 +2045,13 @@ std::string write_part_topology(
     out.end();
     out.key("triangleFaceGroupIndices");
     out.array();
-    for (std::size_t index = 0; index < triangle_face_group_indices.size(); ++index) {
-        out.integer(triangle_face_group_indices[index]);
+    for (int group_index : triangle_face_group_indices) {
+        out.integer(group_index);
     }
-    const std::string computed_source_geometry_digest =
-        "sha256:" + source_geometry_hash.finish_hex();
-    const std::string& source_geometry_digest = source_geometry_digest_override.has_value()
-        ? *source_geometry_digest_override
-        : computed_source_geometry_digest;
     out.end();
+    const std::string source_geometry_digest = source_geometry_digest_override.has_value()
+        ? *source_geometry_digest_override
+        : ("sha256:" + source_geometry_hash.finish_hex());
     out.key("sourceGeometryDigest");
     out.text(source_geometry_digest);
     out.end();
@@ -1873,32 +2064,33 @@ std::string write_part_topology(
 static constexpr double kAnalysisBoundaryLinearDeflection = 0.25;
 static constexpr double kAnalysisBoundaryAngularDeflection = 0.30;
 
-std::map<std::string, std::string> write_topology_report(
-    const fs::path& topology_path,
-    const Plan& plan,
-    const std::vector<ShapeRecord>& parts,
-    double boundary_linear_deflection,
-    double boundary_angular_deflection,
-    const std::optional<fs::path>& cache_root,
-    ecky::RenderCacheTransaction* cache_transaction,
-    ExecutionContext& context,
-    std::string_view progress_phase,
-    const std::map<std::string, std::string>& source_geometry_digest_overrides = {}
+std::string encode_mesh_domain_topology_part(const ShapeRecord& part) {
+    ecky::TopologyMessagePack out;
+    out.object();
+    out.key("partId");
+    out.text(part.part_id);
+    out.key("label");
+    out.text(part.label);
+    out.key("representation");
+    out.text("meshDomain");
+    out.key("edges");
+    out.array();
+    out.end();
+    out.key("faces");
+    out.array();
+    out.end();
+    out.end();
+    return out.take_data();
+}
+
+void write_topology_file_from_fragments(
+    const fs::path& path,
+    double linear_deflection,
+    double angular_deflection,
+    const std::vector<std::string>& part_fragments
 ) {
-    if (plan.parts.size() != parts.size()) {
-        throw EvalError("topology report plan/shape part count mismatch");
-    }
-    if (cache_root.has_value() != (cache_transaction != nullptr)) {
-        throw EvalError("topology cache transaction must match cache configuration");
-    }
-    std::ofstream file(topology_path, std::ios::binary);
-    if (!file) {
-        throw IoError("failed to open topology file");
-    }
-    const auto write_bytes = [&](const std::string& bytes) {
-        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!file.good()) throw IoError("failed to write topology file");
-    };
+    std::ofstream file(path, std::ios::binary);
+    if (!file) throw IoError("failed to open topology file");
     ecky::TopologyMessagePack prefix;
     prefix.object();
     prefix.key("schemaVersion");
@@ -1906,14 +2098,41 @@ std::map<std::string, std::string> write_topology_report(
     prefix.key("tessellationPolicy");
     prefix.object();
     prefix.key("linearDeflectionMm");
-    prefix.number(boundary_linear_deflection);
+    prefix.number(linear_deflection);
     prefix.key("angularDeflectionRad");
-    prefix.number(boundary_angular_deflection);
+    prefix.number(angular_deflection);
     prefix.end();
     prefix.key("parts");
-    prefix.array_prefix(parts.size());
+    prefix.array_prefix(part_fragments.size());
     prefix.end();
-    write_bytes(prefix.data());
+    file.write(prefix.data().data(), static_cast<std::streamsize>(prefix.data().size()));
+    for (const std::string& fragment : part_fragments) {
+        file.write(fragment.data(), static_cast<std::streamsize>(fragment.size()));
+    }
+    file.close();
+    if (!file.good()) throw IoError("failed to close topology file");
+}
+
+void write_both_topology_reports(
+    const fs::path& topology_path,
+    const fs::path& analysis_boundary_path,
+    const Plan& plan,
+    const std::vector<ShapeRecord>& parts,
+    const std::vector<std::optional<TopoDS_Shape>>& production_triangulated_shapes,
+    double topology_linear_deflection,
+    double topology_angular_deflection,
+    const std::optional<fs::path>& cache_root,
+    ecky::RenderCacheTransaction* cache_transaction,
+    ExecutionContext& context,
+    bool already_validated
+) {
+    if (plan.parts.size() != parts.size()) {
+        throw EvalError("topology report plan/shape part count mismatch");
+    }
+    if (cache_root.has_value() != (cache_transaction != nullptr)) {
+        throw EvalError("topology cache transaction must match cache configuration");
+    }
+    const auto started_at = std::chrono::steady_clock::now();
     std::vector<std::size_t> face_counts(parts.size(), 0);
     std::size_t total_faces = 0;
     for (std::size_t index = 0; index < parts.size(); ++index) {
@@ -1923,79 +2142,158 @@ std::map<std::string, std::string> write_topology_report(
         }
         total_faces += face_counts[index];
     }
-    std::size_t completed_faces = 0;
-    emit_render_progress(progress_phase, completed_faces, total_faces);
-    std::map<std::string, std::string> source_geometry_digests;
-    for (std::size_t part_index = 0; part_index < parts.size(); ++part_index) {
+    emit_render_progress("topology", 0, total_faces);
+
+    std::vector<std::string> topo_fragments(parts.size());
+    std::vector<std::string> analysis_fragments(parts.size());
+    std::atomic<std::size_t> next_part_index{0};
+    std::atomic<std::size_t> completed_faces{0};
+    std::mutex error_mutex;
+    std::exception_ptr first_error;
+
+    const Standard_Boolean mesher_parallel =
+        context.worker_budget > 1 ? Standard_True : Standard_False;
+
+    const std::size_t part_worker_count = std::min<std::size_t>(
+        parts.size(), std::max<std::size_t>(1, context.worker_budget));
+    const std::uint32_t per_part_face_budget = static_cast<std::uint32_t>(
+        std::max<std::size_t>(1, context.worker_budget / std::max<std::size_t>(1, part_worker_count)));
+
+    const auto process_part = [&](std::size_t part_index) {
         const auto& part = parts[part_index];
-        if (part.kind == ShapeRecord::Kind::Shape) {
-            const auto override_it = source_geometry_digest_overrides.find(part.part_id);
-            const std::optional<std::string> source_geometry_digest_override =
-                override_it == source_geometry_digest_overrides.end()
-                    ? std::nullopt
-                    : std::optional<std::string>(override_it->second);
-            const std::string cache_key = topology_fragment_cache_key(
-                plan.parts[part_index],
-                context,
-                boundary_linear_deflection,
-                boundary_angular_deflection,
-                source_geometry_digest_override);
-            std::optional<CachedTopologyFragment> fragment;
-            if (cache_root.has_value()) {
-                fragment = read_cached_topology_fragment(*cache_root, cache_key, context);
-                std::lock_guard<std::mutex> lock(context.mutex);
-                if (fragment.has_value()) ++context.topology_cache_hit_count;
-                else ++context.topology_cache_miss_count;
-            }
-            if (!fragment.has_value()) {
-                ecky::TopologyMessagePack fragment_writer;
-                const std::string source_geometry_digest = write_part_topology(
-                    fragment_writer,
-                    part.part_id,
-                    part.label,
-                    part.shape,
-                    part.authored_bindings,
-                    boundary_linear_deflection,
-                    boundary_angular_deflection,
-                    source_geometry_digest_override,
-                    [&](std::size_t faces) {
-                        emit_render_progress(progress_phase, completed_faces + faces, total_faces);
-                    });
-                fragment = CachedTopologyFragment{
-                    fragment_writer.take_data(), source_geometry_digest};
-                if (cache_transaction != nullptr) {
-                    write_cached_topology_fragment(
-                        cache_transaction->staging_root(), cache_key, *fragment, context);
-                    std::lock_guard<std::mutex> lock(context.mutex);
-                    ++context.topology_cache_write_count;
-                }
-            }
-            write_bytes(fragment->messagepack);
-            source_geometry_digests[part.part_id] = fragment->source_geometry_digest;
-        } else {
-            ecky::TopologyMessagePack out;
-            out.object();
-            out.key("partId");
-            out.text(part.part_id);
-            out.key("label");
-            out.text(part.label);
-            out.key("representation");
-            out.text("meshDomain");
-            out.key("edges");
-            out.array();
-            out.end();
-            out.key("faces");
-            out.array();
-            out.end();
-            out.end();
-            write_bytes(out.data());
+        if (part.kind != ShapeRecord::Kind::Shape) {
+            const std::string mesh_payload = encode_mesh_domain_topology_part(part);
+            topo_fragments[part_index] = mesh_payload;
+            analysis_fragments[part_index] = mesh_payload;
+            return;
         }
-        completed_faces += face_counts[part_index];
-        emit_render_progress(progress_phase, completed_faces, total_faces);
+        const std::string topo_cache_key = topology_fragment_cache_key(
+            plan.parts[part_index], context,
+            topology_linear_deflection, topology_angular_deflection, std::nullopt);
+        std::optional<CachedTopologyFragment> topo_fragment;
+        if (cache_root.has_value()) {
+            topo_fragment = read_cached_topology_fragment(*cache_root, topo_cache_key, context);
+            std::lock_guard<std::mutex> lock(context.mutex);
+            if (topo_fragment.has_value()) ++context.topology_cache_hit_count;
+            else ++context.topology_cache_miss_count;
+        }
+
+        std::optional<PartTopologyCommon> common;
+        auto ensure_common = [&]() -> const PartTopologyCommon& {
+            if (!common.has_value()) {
+                const TopoDS_Shape* pre_tri =
+                    part_index < production_triangulated_shapes.size() &&
+                    production_triangulated_shapes[part_index].has_value()
+                        ? &*production_triangulated_shapes[part_index]
+                        : nullptr;
+                common = build_part_topology_common(
+                    part.part_id, part.label, part.shape, part.authored_bindings,
+                    pre_tri, already_validated, per_part_face_budget, [&](std::size_t) {});
+            }
+            return *common;
+        };
+
+        if (!topo_fragment.has_value()) {
+            const PartTopologyCommon& built = ensure_common();
+            TopoDS_Shape tri_shape = built.base_shape;
+            if (!built.base_shape_has_production_triangulation && !tri_shape.IsNull()) {
+                BRepMesh_IncrementalMesh mesher(
+                    tri_shape, topology_linear_deflection, Standard_False,
+                    topology_angular_deflection, mesher_parallel);
+                (void)mesher;
+            }
+            ecky::TopologyMessagePack writer;
+            const std::string digest = emit_part_topology_from_common(
+                writer, built, tri_shape, std::nullopt);
+            topo_fragment = CachedTopologyFragment{writer.take_data(), digest};
+            if (cache_transaction != nullptr) {
+                write_cached_topology_fragment(
+                    cache_transaction->staging_root(), topo_cache_key, *topo_fragment, context);
+                std::lock_guard<std::mutex> lock(context.mutex);
+                ++context.topology_cache_write_count;
+            }
+        }
+        topo_fragments[part_index] = topo_fragment->messagepack;
+        const std::string source_digest = topo_fragment->source_geometry_digest;
+
+        const std::string analysis_cache_key = topology_fragment_cache_key(
+            plan.parts[part_index], context,
+            kAnalysisBoundaryLinearDeflection, kAnalysisBoundaryAngularDeflection,
+            source_digest);
+        std::optional<CachedTopologyFragment> analysis_fragment;
+        if (cache_root.has_value()) {
+            analysis_fragment = read_cached_topology_fragment(*cache_root, analysis_cache_key, context);
+            std::lock_guard<std::mutex> lock(context.mutex);
+            if (analysis_fragment.has_value()) ++context.topology_cache_hit_count;
+            else ++context.topology_cache_miss_count;
+        }
+        if (!analysis_fragment.has_value()) {
+            const PartTopologyCommon& built = ensure_common();
+            BRepBuilderAPI_Copy coarse_copy(part.shape, Standard_False, Standard_False);
+            const TopoDS_Shape coarse_shape = coarse_copy.Shape();
+            if (!coarse_shape.IsNull()) {
+                BRepMesh_IncrementalMesh coarse_mesher(
+                    coarse_shape, kAnalysisBoundaryLinearDeflection, Standard_False,
+                    kAnalysisBoundaryAngularDeflection, mesher_parallel);
+                (void)coarse_mesher;
+            }
+            ecky::TopologyMessagePack writer;
+            const std::string digest = emit_part_topology_from_common(
+                writer, built, coarse_shape, source_digest);
+            analysis_fragment = CachedTopologyFragment{writer.take_data(), digest};
+            if (cache_transaction != nullptr) {
+                write_cached_topology_fragment(
+                    cache_transaction->staging_root(), analysis_cache_key, *analysis_fragment, context);
+                std::lock_guard<std::mutex> lock(context.mutex);
+                ++context.topology_cache_write_count;
+            }
+        }
+        analysis_fragments[part_index] = analysis_fragment->messagepack;
+        const std::size_t done = completed_faces.fetch_add(face_counts[part_index]) + face_counts[part_index];
+        emit_render_progress("topology", done, total_faces);
+    };
+
+    const std::size_t worker_count = std::min<std::size_t>(
+        parts.size(), std::max<std::size_t>(1, context.worker_budget));
+    if (worker_count <= 1) {
+        for (std::size_t i = 0; i < parts.size(); ++i) process_part(i);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(worker_count);
+        for (std::size_t w = 0; w < worker_count; ++w) {
+            workers.emplace_back([&]() {
+                while (true) {
+                    const std::size_t index = next_part_index.fetch_add(1);
+                    if (index >= parts.size()) break;
+                    try {
+                        process_part(index);
+                    } catch (...) {
+                        std::lock_guard<std::mutex> lock(error_mutex);
+                        if (!first_error) first_error = std::current_exception();
+                    }
+                }
+            });
+        }
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+        if (first_error) std::rethrow_exception(first_error);
     }
-    file.close();
-    if (!file.good()) throw IoError("failed to close topology file");
-    return source_geometry_digests;
+
+    write_topology_file_from_fragments(
+        topology_path, topology_linear_deflection, topology_angular_deflection, topo_fragments);
+    const auto topo_done_at = std::chrono::steady_clock::now();
+    write_topology_file_from_fragments(
+        analysis_boundary_path, kAnalysisBoundaryLinearDeflection,
+        kAnalysisBoundaryAngularDeflection, analysis_fragments);
+    emit_render_progress("analysisBoundary", total_faces, total_faces);
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        topo_done_at - started_at).count();
+    const auto anal_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - topo_done_at).count();
+    std::lock_guard<std::mutex> lock(context.mutex);
+    context.topology_elapsed_ms = total_ms;
+    context.analysis_boundary_elapsed_ms = anal_ms;
 }
 
 Arg require_ref_arg(const std::vector<Arg>& args, std::size_t index, const std::string& op) {
@@ -4155,6 +4453,7 @@ PreparedUnionResult prepare_four_way_union(
     BOPAlgo_PaveFiller filler;
     filler.SetArguments(arguments);
     filler.SetFuzzyValue(1.0e-5);
+    filler.SetUseOBB(Standard_True);
     BooleanParallelLease parallel_lease(context);
     filler.SetRunParallel(parallel_lease.runs_parallel());
     filler.Perform();
@@ -4165,6 +4464,8 @@ PreparedUnionResult prepare_four_way_union(
         if (indices.empty()) throw EvalError("prepared union group is empty");
         BOPAlgo_Builder builder;
         builder.SetArguments(arguments);
+        builder.SetRunParallel(parallel_lease.runs_parallel());
+        builder.SetUseOBB(Standard_True);
         builder.PerformWithFiller(filler);
         if (builder.HasErrors()) {
             throw EvalError("Direct OCCT union could not use prepared intersections");
@@ -4208,6 +4509,7 @@ TopoDS_Shape fuse_shapes(const std::vector<TopoDS_Shape>& shapes, ExecutionConte
     BOPAlgo_PaveFiller filler;
     filler.SetArguments(arguments);
     filler.SetFuzzyValue(1.0e-5);
+    filler.SetUseOBB(Standard_True);
     BooleanParallelLease parallel_lease(context);
     filler.SetRunParallel(parallel_lease.runs_parallel());
     filler.Perform();
@@ -4216,6 +4518,8 @@ TopoDS_Shape fuse_shapes(const std::vector<TopoDS_Shape>& shapes, ExecutionConte
     }
     BOPAlgo_Builder builder;
     builder.SetArguments(arguments);
+    builder.SetRunParallel(parallel_lease.runs_parallel());
+    builder.SetUseOBB(Standard_True);
     builder.PerformWithFiller(filler);
     if (builder.HasErrors()) {
         throw EvalError("Direct OCCT boolean `union` could not materialize prepared intersections");
@@ -4537,24 +4841,47 @@ TopoDS_Shape clip_by_cut(
     const double Z0 = std::min(bz0, z[0]) - pad;
     const double Z1 = std::max(bz1, z[1]) + pad;
 
-    TopoDS_Shape result = shape;
-    auto cut_away = [&](double ax, double ay, double az, double bx, double by, double bz) {
-        if (ax >= bx || ay >= by || az >= bz) {
+    TopTools_ListOfShape slab_tools;
+    std::vector<TopoDS_Shape> slab_storage;
+    auto queue_slab = [&](bool protrudes, double ax, double ay, double az, double bx, double by, double bz) {
+        if (!protrudes || ax >= bx || ay >= by || az >= bz) {
             return;
         }
-        TopoDS_Shape tool = BRepPrimAPI_MakeBox(gp_Pnt(ax, ay, az), gp_Pnt(bx, by, bz)).Shape();
+        slab_storage.push_back(BRepPrimAPI_MakeBox(gp_Pnt(ax, ay, az), gp_Pnt(bx, by, bz)).Shape());
+        slab_tools.Append(slab_storage.back());
+    };
+    constexpr double kEps = 1.0e-7;
+    queue_slab(bx0 < x[0] - kEps, X0, Y0, Z0, x[0], Y1, Z1);  // x below
+    queue_slab(bx1 > x[1] + kEps, x[1], Y0, Z0, X1, Y1, Z1);  // x above
+    queue_slab(by0 < y[0] - kEps, X0, Y0, Z0, X1, y[0], Z1);  // y below
+    queue_slab(by1 > y[1] + kEps, X0, y[1], Z0, X1, Y1, Z1);  // y above
+    queue_slab(bz0 < z[0] - kEps, X0, Y0, Z0, X1, Y1, z[0]);  // z below
+    queue_slab(bz1 > z[1] + kEps, X0, Y0, z[1], X1, Y1, Z1);  // z above
+    if (slab_storage.empty()) {
+        return shape;
+    }
+    // Try single multi-tool cut with OBB first; fall back to sequential cuts if OCCT rejects batch.
+    {
+        TopTools_ListOfShape args;
+        args.Append(shape);
+        BRepAlgoAPI_Cut batch_cut;
+        batch_cut.SetArguments(args);
+        batch_cut.SetTools(slab_tools);
+        batch_cut.SetUseOBB(true);
+        batch_cut.Build();
+        if (batch_cut.IsDone() && !batch_cut.Shape().IsNull() && shape_has_solid(batch_cut.Shape())) {
+            return batch_cut.Shape();
+        }
+    }
+    TopoDS_Shape result = shape;
+    for (const TopoDS_Shape& tool : slab_storage) {
         BRepAlgoAPI_Cut cut(result, tool);
+        cut.SetUseOBB(true);
         cut.Build();
         if (cut.IsDone()) {
             result = cut.Shape();
         }
-    };
-    cut_away(X0, Y0, Z0, x[0], Y1, Z1);  // x below
-    cut_away(x[1], Y0, Z0, X1, Y1, Z1);  // x above
-    cut_away(X0, Y0, Z0, X1, y[0], Z1);  // y below
-    cut_away(X0, y[1], Z0, X1, Y1, Z1);  // y above
-    cut_away(X0, Y0, Z0, X1, Y1, z[0]);  // z below
-    cut_away(X0, Y0, z[1], X1, Y1, Z1);  // z above
+    }
     return result;
 }
 
@@ -4566,7 +4893,10 @@ TopoDS_Shape clip_box_shape(
 ) {
     TopoDS_Shape clip_box =
         BRepPrimAPI_MakeBox(gp_Pnt(x[0], y[0], z[0]), gp_Pnt(x[1], y[1], z[1])).Shape();
-    TopoDS_Shape result = BRepAlgoAPI_Common(shape, clip_box).Shape();
+    BRepAlgoAPI_Common common(shape, clip_box);
+    common.SetUseOBB(true);
+    common.Build();
+    TopoDS_Shape result = common.IsDone() ? common.Shape() : TopoDS_Shape();
     // BRepAlgoAPI_Common can silently collapse a valid solid to nothing
     // (faceted swept helixes are the common offender). Fall back to carving the
     // outside material away with Cut before treating it as truly empty.
@@ -4616,16 +4946,19 @@ TopoDS_Shape clip_thread_envelope_shape(
         ? BRepPrimAPI_MakeCylinder(bottom_major_radius, length).Shape()
         : BRepPrimAPI_MakeCone(bottom_major_radius, top_major_radius, length).Shape();
     BRepAlgoAPI_Common radial_common(axial_result, envelope);
+    radial_common.SetUseOBB(true);
     radial_common.Build();
     TopoDS_Shape result = axial_result;
+    bool result_validated = false;
     if (radial_common.IsDone() && shape_has_solid(radial_common.Shape()) &&
         BRepCheck_Analyzer(radial_common.Shape()).IsValid()) {
         result = radial_common.Shape();
+        result_validated = true;
     }
     if (!shape_has_solid(result)) {
         throw EvalError("clip-thread-envelope removed the external thread solid");
     }
-    if (!BRepCheck_Analyzer(result).IsValid()) {
+    if (!result_validated && !BRepCheck_Analyzer(result).IsValid()) {
         ShapeFix_Shape fixer(result);
         fixer.Perform();
         const TopoDS_Shape fixed = fixer.Shape();
@@ -4686,6 +5019,7 @@ TopoDS_Shape clip_plane_shape(
         BRepPrimAPI_MakeBox(tool_axis, 2.0 * extent, 2.0 * extent, 2.0 * extent).Shape();
 
     BRepAlgoAPI_Common common(shape, half_space_tool);
+    common.SetUseOBB(true);
     common.Build();
     if (!common.IsDone()) {
         throw EvalError("clip-plane boolean intersection failed");
@@ -5331,15 +5665,23 @@ TopoDS_Shape translate_shape(const TopoDS_Shape& shape, double x, double y, doub
 }
 
 TopoDS_Shape rotate_shape(const TopoDS_Shape& shape, double x_degrees, double y_degrees, double z_degrees) {
-    gp_Trsf trsf_x;
-    trsf_x.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), x_degrees * M_PI / 180.0);
-    TopoDS_Shape after_x = BRepBuilderAPI_Transform(shape, trsf_x, true).Shape();
-    gp_Trsf trsf_y;
-    trsf_y.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), y_degrees * M_PI / 180.0);
-    TopoDS_Shape after_y = BRepBuilderAPI_Transform(after_x, trsf_y, true).Shape();
-    gp_Trsf trsf_z;
-    trsf_z.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), z_degrees * M_PI / 180.0);
-    return BRepBuilderAPI_Transform(after_y, trsf_z, true).Shape();
+    constexpr double kDegToRad = M_PI / 180.0;
+    gp_Trsf combined;
+    bool has_rotation = false;
+    auto apply_axis = [&](const gp_Dir& axis, double degrees) {
+        if (std::abs(degrees) <= 1.0e-12) return;
+        gp_Trsf step;
+        step.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), axis), degrees * kDegToRad);
+        combined = has_rotation ? step.Multiplied(combined) : step;
+        has_rotation = true;
+    };
+    apply_axis(gp_Dir(1, 0, 0), x_degrees);
+    apply_axis(gp_Dir(0, 1, 0), y_degrees);
+    apply_axis(gp_Dir(0, 0, 1), z_degrees);
+    if (!has_rotation) {
+        return BRepBuilderAPI_Copy(shape, Standard_False, Standard_False).Shape();
+    }
+    return BRepBuilderAPI_Transform(shape, combined, true).Shape();
 }
 
 TopoDS_Shape scale_shape(const TopoDS_Shape& shape, double x, double y, double z) {
@@ -5884,19 +6226,54 @@ manifold::Manifold make_indexed_manifold(const Command& command, ExecutionContex
     return result;
 }
 
+struct ExactPointKey {
+    std::uint64_t x = 0;
+    std::uint64_t y = 0;
+    std::uint64_t z = 0;
+    bool operator==(const ExactPointKey& other) const noexcept {
+        return x == other.x && y == other.y && z == other.z;
+    }
+};
+
+struct ExactPointKeyHash {
+    std::size_t operator()(const ExactPointKey& k) const noexcept {
+        std::uint64_t h = k.x * 0x9e3779b97f4a7c15ULL;
+        h ^= k.y * 0xbf58476d1ce4e5b9ULL + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h ^= k.z * 0x94d049bb133111ebULL + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return static_cast<std::size_t>(h);
+    }
+};
+
+inline std::uint64_t canonical_double_bits(double v) noexcept {
+    if (v == 0.0) v = 0.0;
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
 manifold::Manifold manifold_from_occt_shape(
     const TopoDS_Shape& shape, const std::string& op, ExecutionContext& context
 ) {
     StageExecutionTimer stage_timer(context, "mesh");
-    BRepMesh_IncrementalMesh mesher(shape, 0.04, Standard_False, 0.1, Standard_True);
+    // Private topology prevents concurrent readers of a shared slot from racing
+    // on OCCT face triangulation pointers.
+    BRepBuilderAPI_Copy private_copy(shape, Standard_False, Standard_False);
+    const TopoDS_Shape mesh_shape = private_copy.Shape();
+    const Standard_Boolean mesher_parallel =
+        context.worker_budget > 1 ? Standard_True : Standard_False;
+    BRepMesh_IncrementalMesh mesher(mesh_shape, 0.04, Standard_False, 0.1, mesher_parallel);
     (void)mesher;
     manifold::MeshGL64 mesh;
     mesh.numProp = 3;
-    std::map<std::string, std::uint64_t> vertex_ids;
+    std::unordered_map<ExactPointKey, std::uint64_t, ExactPointKeyHash> vertex_ids;
+    std::vector<std::uint64_t> face_node_ids;
     auto vertex_id = [&](const gp_Pnt& point) {
-        std::ostringstream key;
-        key << std::setprecision(17) << point.X() << ':' << point.Y() << ':' << point.Z();
-        auto [it, inserted] = vertex_ids.emplace(key.str(), vertex_ids.size());
+        const ExactPointKey key{
+            canonical_double_bits(point.X()),
+            canonical_double_bits(point.Y()),
+            canonical_double_bits(point.Z()),
+        };
+        auto [it, inserted] = vertex_ids.emplace(key, vertex_ids.size());
         if (inserted) {
             mesh.vertProperties.push_back(point.X());
             mesh.vertProperties.push_back(point.Y());
@@ -5904,19 +6281,26 @@ manifold::Manifold manifold_from_occt_shape(
         }
         return it->second;
     };
-    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    for (TopExp_Explorer explorer(mesh_shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
         const Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
         if (triangulation.IsNull()) continue;
         const gp_Trsf transform = location.Transformation();
+        const Standard_Integer nb_nodes = triangulation->NbNodes();
+        face_node_ids.resize(static_cast<std::size_t>(nb_nodes) + 1);
+        for (Standard_Integer node_index = 1; node_index <= nb_nodes; ++node_index) {
+            face_node_ids[static_cast<std::size_t>(node_index)] =
+                vertex_id(triangulation->Node(node_index).Transformed(transform));
+        }
+        const bool reversed = face.Orientation() == TopAbs_REVERSED;
         for (Standard_Integer index = 1; index <= triangulation->NbTriangles(); ++index) {
             Standard_Integer a, b, c;
             triangulation->Triangle(index).Get(a, b, c);
-            std::uint64_t ia = vertex_id(triangulation->Node(a).Transformed(transform));
-            std::uint64_t ib = vertex_id(triangulation->Node(b).Transformed(transform));
-            std::uint64_t ic = vertex_id(triangulation->Node(c).Transformed(transform));
-            if (face.Orientation() == TopAbs_REVERSED) std::swap(ib, ic);
+            std::uint64_t ia = face_node_ids[static_cast<std::size_t>(a)];
+            std::uint64_t ib = face_node_ids[static_cast<std::size_t>(b)];
+            std::uint64_t ic = face_node_ids[static_cast<std::size_t>(c)];
+            if (reversed) std::swap(ib, ic);
             mesh.triVerts.push_back(ia);
             mesh.triVerts.push_back(ib);
             mesh.triVerts.push_back(ic);
@@ -6688,6 +7072,17 @@ bool command_has_proven_immutable_inputs(const Command& command) {
     return kSafe.find(command.op) != kSafe.end();
 }
 
+bool command_is_globally_exclusive(const Command& command) {
+    return command.op == "import-step" || command.op == "import-profile" ||
+        command.op == "import-stl";
+}
+
+bool command_forwards_input_tshape(const Command& command) {
+    return command.op == "compound" || command.op == "profile" ||
+        command.op == "make-face" ||
+        (command.op == "union" && command.args.size() <= 1);
+}
+
 struct DagNode {
     std::size_t part_index = 0;
     std::size_t command_index = 0;
@@ -6863,12 +7258,16 @@ std::string canonical_selector_payload(const SelectorPayload& payload) {
 }
 
 std::string read_binary_file(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) throw IoError("cannot read execution identity input `" + path.string() + "`");
-    std::ostringstream bytes;
-    bytes << input.rdbuf();
-    if (!input.good() && !input.eof()) throw IoError("cannot finish execution identity input `" + path.string() + "`");
-    return bytes.str();
+    const std::streamsize size = input.tellg();
+    if (size < 0) throw IoError("cannot size execution identity input `" + path.string() + "`");
+    input.seekg(0, std::ios::beg);
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (size > 0 && !input.read(bytes.data(), size)) {
+        throw IoError("cannot finish execution identity input `" + path.string() + "`");
+    }
+    return bytes;
 }
 
 ecky::ExecutionIdentityInput execution_identity_base(const std::string& op, const ExecutionContext& context) {
@@ -7051,7 +7450,7 @@ std::optional<CachedTopologyFragment> read_cached_topology_fragment(
               stored_size >> source_geometry_digest) ||
             schema != kSelectiveCacheSchema || stored_key != key ||
             stored_representation != "topologyMessagePack" ||
-            !fs::is_regular_file(artifact) || file_digest(artifact) != stored_digest ||
+            !fs::is_regular_file(artifact) ||
             std::to_string(fs::file_size(artifact)) != stored_size) {
             fs::remove(artifact);
             fs::remove(metadata);
@@ -7060,6 +7459,13 @@ std::optional<CachedTopologyFragment> read_cached_topology_fragment(
             return std::nullopt;
         }
         std::string messagepack = read_binary_file(artifact);
+        if ("sha256:" + ecky::sha256_hex(messagepack) != stored_digest) {
+            fs::remove(artifact);
+            fs::remove(metadata);
+            std::lock_guard<std::mutex> lock(context.mutex);
+            ++context.cache_rejection_count;
+            return std::nullopt;
+        }
         const auto now = fs::file_time_type::clock::now();
         std::error_code touch_error;
         fs::last_write_time(artifact, now, touch_error);
@@ -7085,17 +7491,47 @@ void write_cached_topology_fragment(
     fs::create_directories(cache_dir);
     const fs::path artifact = cache_dir / (key + ".msgpack");
     const fs::path metadata = cache_dir / (key + ".meta");
+    static std::atomic<std::uint64_t> topo_tmp_counter{0};
+    const std::string suffix = ".tmp-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(topo_tmp_counter.fetch_add(1, std::memory_order_relaxed));
+    const fs::path artifact_tmp = artifact.string() + suffix;
+    const fs::path metadata_tmp = metadata.string() + suffix;
+    const std::string digest = "sha256:" + ecky::sha256_hex(fragment.messagepack);
     {
-        std::ofstream output(artifact, std::ios::binary);
+        std::ofstream output(artifact_tmp, std::ios::binary);
         output.write(fragment.messagepack.data(), static_cast<std::streamsize>(fragment.messagepack.size()));
-        if (!output.good()) throw IoError("failed to stage topology cache artifact");
+        if (!output.good()) {
+            std::error_code ignored;
+            fs::remove(artifact_tmp, ignored);
+            throw IoError("failed to stage topology cache artifact");
+        }
     }
-    const std::string digest = file_digest(artifact);
     {
-        std::ofstream meta(metadata);
+        std::ofstream meta(metadata_tmp);
         meta << kSelectiveCacheSchema << ' ' << key << " topologyMessagePack " << digest << ' '
-             << fs::file_size(artifact) << ' ' << fragment.source_geometry_digest << '\n';
-        if (!meta.good()) throw IoError("failed to stage topology cache metadata");
+             << fragment.messagepack.size() << ' ' << fragment.source_geometry_digest << '\n';
+        if (!meta.good()) {
+            std::error_code ignored;
+            fs::remove(artifact_tmp, ignored);
+            fs::remove(metadata_tmp, ignored);
+            throw IoError("failed to stage topology cache metadata");
+        }
+    }
+    std::error_code error;
+    fs::rename(artifact_tmp, artifact, error);
+    if (error) {
+        std::error_code ignored;
+        fs::remove(artifact_tmp, ignored);
+        fs::remove(metadata_tmp, ignored);
+        throw IoError("failed to publish staged topology cache artifact");
+    }
+    fs::rename(metadata_tmp, metadata, error);
+    if (error) {
+        std::error_code ignored;
+        fs::remove(metadata_tmp, ignored);
+        fs::remove(artifact, ignored);
+        throw IoError("failed to publish staged topology cache metadata");
     }
     std::lock_guard<std::mutex> lock(context.mutex);
     ++context.cache_write_count;
@@ -7117,7 +7553,7 @@ std::optional<TopoDS_Shape> read_cached_shape(
         if (!(meta >> schema >> stored_key >> stored_representation >> stored_digest >> stored_size) ||
             schema != kSelectiveCacheSchema || stored_key != key ||
             stored_representation != "analyticBrep" ||
-            !fs::is_regular_file(artifact) || file_digest(artifact) != stored_digest ||
+            !fs::is_regular_file(artifact) ||
             std::to_string(fs::file_size(artifact)) != stored_size) {
             fs::remove(artifact);
             fs::remove(metadata);
@@ -7127,12 +7563,24 @@ std::optional<TopoDS_Shape> read_cached_shape(
             }
             return std::nullopt;
         }
+        const std::string bytes = read_binary_file(artifact);
+        if ("sha256:" + ecky::sha256_hex(bytes) != stored_digest) {
+            fs::remove(artifact);
+            fs::remove(metadata);
+            {
+                std::lock_guard<std::mutex> lock(context.mutex);
+                ++context.cache_rejection_count;
+            }
+            return std::nullopt;
+        }
         TopoDS_Shape shape;
+        std::istringstream stream(bytes);
         // The writer admits only BRepCheck-valid shapes. On read, metadata size
         // plus SHA-256 protects those bytes and BinTools proves decodability.
         // Re-running deep BRepCheck here turns an unchanged multipart render
         // into a full-model traversal and defeats selective recomputation.
-        if (!BinTools::Read(shape, artifact.string().c_str()) || shape.IsNull()) {
+        BinTools::Read(shape, stream);
+        if (shape.IsNull()) {
             fs::remove(artifact);
             fs::remove(metadata);
             {
@@ -7159,6 +7607,8 @@ std::optional<TopoDS_Shape> read_cached_shape(
 }
 
 std::uintmax_t configured_cache_budget_bytes() {
+    const std::int64_t override_bytes = g_cache_budget_override.load(std::memory_order_relaxed);
+    if (override_bytes >= 0) return static_cast<std::uintmax_t>(override_bytes);
     const char* raw = std::getenv("ECKY_DIRECT_OCCT_CACHE_BYTES");
     if (!raw || !*raw) return 512ULL * 1024ULL * 1024ULL;
     try { return std::stoull(raw); }
@@ -7207,20 +7657,32 @@ void write_cached_shape(
     ExecutionContext& context
 ) {
     if (shape.IsNull() || !BRepCheck_Analyzer(shape).IsValid()) return;
+    std::ostringstream serialized(std::ios::binary);
+    BinTools::Write(shape, serialized, Standard_False, Standard_False, BinTools_FormatVersion_CURRENT);
+    const std::string bytes = serialized.str();
+    if (bytes.empty()) return;
+    const std::string digest = "sha256:" + ecky::sha256_hex(bytes);
     const fs::path cache_dir = root / kind;
     fs::create_directories(cache_dir);
     const fs::path artifact = cache_dir / (key + ".brepbin");
     const fs::path metadata = cache_dir / (key + ".meta");
-    const std::string suffix = ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    static std::atomic<std::uint64_t> tmp_counter{0};
+    const std::string suffix = ".tmp-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(tmp_counter.fetch_add(1, std::memory_order_relaxed));
     const fs::path artifact_tmp = artifact.string() + suffix;
     const fs::path metadata_tmp = metadata.string() + suffix;
-    if (!BinTools::Write(shape, artifact_tmp.string().c_str())) return;
-    const std::string digest = file_digest(artifact_tmp);
+    {
+        std::ofstream output(artifact_tmp, std::ios::binary);
+        if (!output) return;
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!output.good()) { fs::remove(artifact_tmp); return; }
+    }
     {
         std::ofstream meta(metadata_tmp);
         if (!meta) { fs::remove(artifact_tmp); return; }
         meta << kSelectiveCacheSchema << ' ' << key << " analyticBrep " << digest << ' '
-             << fs::file_size(artifact_tmp) << '\n';
+             << bytes.size() << '\n';
     }
     std::error_code error;
     fs::rename(artifact_tmp, artifact, error);
@@ -7239,7 +7701,9 @@ std::string serialize_cached_manifold(const manifold::Manifold& value) {
         mesh.triVerts.size() % 3 != 0) {
         throw EvalError("mesh cache write received invalid indexed geometry");
     }
-    std::string bytes("ECKYMESH", 8);
+    std::string bytes;
+    bytes.reserve(32 + (mesh.vertProperties.size() + mesh.triVerts.size()) * 8);
+    bytes.append("ECKYMESH", 8);
     const auto append_u64 = [&](std::uint64_t value_to_append) {
         for (int offset = 0; offset < 8; ++offset) {
             bytes.push_back(static_cast<char>((value_to_append >> (offset * 8)) & 0xff));
@@ -7329,11 +7793,14 @@ std::optional<manifold::Manifold> read_cached_manifold(
         if (!(meta >> schema >> stored_key >> stored_representation >> stored_digest >> stored_size) ||
             schema != kSelectiveCacheSchema || stored_key != key ||
             stored_representation != "meshDomain" || !fs::is_regular_file(artifact) ||
-            file_digest(artifact) != stored_digest ||
             std::to_string(fs::file_size(artifact)) != stored_size) {
             throw EvalError("mesh cache metadata mismatch");
         }
-        manifold::Manifold result = deserialize_cached_manifold(read_binary_file(artifact));
+        const std::string bytes = read_binary_file(artifact);
+        if ("sha256:" + ecky::sha256_hex(bytes) != stored_digest) {
+            throw EvalError("mesh cache digest mismatch");
+        }
+        manifold::Manifold result = deserialize_cached_manifold(bytes);
         const auto now = fs::file_time_type::clock::now();
         std::error_code touch_error;
         fs::last_write_time(artifact, now, touch_error);
@@ -7361,10 +7828,13 @@ void write_cached_manifold(
     fs::create_directories(cache_dir);
     const fs::path artifact = cache_dir / (key + ".meshbin");
     const fs::path metadata = cache_dir / (key + ".meta");
+    static std::atomic<std::uint64_t> manifold_tmp_counter{0};
     const std::string suffix = ".tmp-" + std::to_string(
-        std::chrono::steady_clock::now().time_since_epoch().count());
+        std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(manifold_tmp_counter.fetch_add(1, std::memory_order_relaxed));
     const fs::path artifact_tmp = artifact.string() + suffix;
     const fs::path metadata_tmp = metadata.string() + suffix;
+    const std::string digest = "sha256:" + ecky::sha256_hex(bytes);
     {
         std::ofstream output(artifact_tmp, std::ios::binary);
         if (!output) return;
@@ -7374,7 +7844,6 @@ void write_cached_manifold(
             return;
         }
     }
-    const std::string digest = file_digest(artifact_tmp);
     {
         std::ofstream meta(metadata_tmp);
         if (!meta) {
@@ -7382,7 +7851,7 @@ void write_cached_manifold(
             return;
         }
         meta << kSelectiveCacheSchema << ' ' << key << " meshDomain " << digest << ' '
-             << fs::file_size(artifact_tmp) << '\n';
+             << bytes.size() << '\n';
     }
     std::error_code error;
     fs::rename(artifact_tmp, artifact, error);
@@ -7691,234 +8160,520 @@ std::vector<ShapeRecord> evaluate_plan(
             }
         }
     }
-    std::set<std::size_t> ready;
-    for (std::size_t index = 0; index < nodes.size(); ++index) {
-        if (required[index] && nodes[index].unmet_dependencies == 0) ready.insert(index);
-    }
-    std::size_t completed_count = 0;
-    while (!ready.empty()) {
-        std::vector<std::size_t> batch;
-        const std::size_t first = *ready.begin();
-        if (nodes[first].exclusive) {
-            batch.push_back(first);
-        } else {
-            for (std::size_t candidate : ready) {
-                if (nodes[candidate].exclusive) continue;
-                batch.push_back(candidate);
-                if (batch.size() == context.worker_budget) break;
-            }
-            if (batch.empty()) batch.push_back(first);
+    // Compute canonical TShape root lineage per slot so commands in the same
+    // part that operate on disjoint geometry can run concurrently while any
+    // commands that share an input TShape (directly or via compound/forwarding)
+    // coordinate with read/write conflict locks.
+    std::vector<std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>> slot_tshape_roots(
+        plan.parts.size());
+    for (std::size_t part_index = 0; part_index < plan.parts.size(); ++part_index) {
+        for (const auto& [cached_slot, _] : slots[part_index]) {
+            slot_tshape_roots[part_index][cached_slot] = {cached_slot};
         }
-        for (std::size_t index : batch) ready.erase(index);
-        {
-            std::lock_guard<std::mutex> lock(context.mutex);
-            context.active_dag_nodes = static_cast<std::uint32_t>(batch.size());
-            context.peak_dag_concurrency = std::max(
-                context.peak_dag_concurrency, context.active_dag_nodes);
-            context.peak_total_allocated_cpu_units = std::max(
-                context.peak_total_allocated_cpu_units, context.active_dag_nodes);
-        }
-        std::vector<std::future<CompletedDagNode>> running;
-        running.reserve(batch.size());
-        for (std::size_t node_index : batch) {
-            const DagNode& node = nodes[node_index];
-            const Part& part = plan.parts[node.part_index];
-            const Command& command = part.commands[node.command_index];
-            const std::map<std::uint64_t, SlotValue> inputs = slots[node.part_index];
-            std::vector<PartialBooleanGroupPlan> task_groups;
-            std::map<std::uint32_t, SlotValue> task_cached_groups;
-            for (const PartialBooleanGroupPlan& group :
-                 cache_root.has_value() && context.parallel_policy == ParallelPolicy::Adaptive
-                     ? plan.partial_boolean_groups
-                     : std::vector<PartialBooleanGroupPlan>{}) {
-                if (group.part_key != part.part_id || group.parent_output != command.output) continue;
-                task_groups.push_back(group);
-                const std::string group_id = partial_group_id(node.part_index, command.output, group.ordinal);
-                if (auto hit = cached_partial_groups.find(group_id); hit != cached_partial_groups.end()) {
-                    task_cached_groups.emplace(group.ordinal, hit->second);
-                }
-            }
-            running.push_back(std::async(std::launch::async, [&, node_index, inputs, task_groups, task_cached_groups]() {
-                const DagNode& task = nodes[node_index];
-                const Part& task_part = plan.parts[task.part_index];
-                const Command& task_command = task_part.commands[task.command_index];
-                try {
-                    const auto command_started_at = std::chrono::steady_clock::now();
-                    SlotValue value;
-                    std::vector<std::pair<std::string, SlotValue>> partial_outputs;
-                    if (task_command.op == "union" && task_groups.size() == 2 &&
-                        task_command.args.size() == 4) {
-                        const bool hybrid = std::any_of(
-                            task_groups.begin(), task_groups.end(),
-                            [](const PartialBooleanGroupPlan& group) {
-                                return group.representation ==
-                                    GeometryRepresentation::MeshDomain;
-                            });
-                        if (task_cached_groups.size() == 2) {
-                            value = union_geometry_values(
-                                {task_cached_groups.at(0), task_cached_groups.at(1)}, context);
-                        } else if (task_cached_groups.size() == 1) {
-                            const std::uint32_t hit_ordinal = task_cached_groups.begin()->first;
-                            const std::uint32_t dirty_ordinal = hit_ordinal == 0 ? 1 : 0;
-                            const PartialBooleanGroupPlan& dirty_group = *std::find_if(
-                                task_groups.begin(), task_groups.end(), [&](const auto& group) {
-                                    return group.ordinal == dirty_ordinal;
-                                });
-                            std::vector<SlotValue> dirty_operands;
-                            for (std::uint32_t input_index : dirty_group.input_indices) {
-                                dirty_operands.push_back(lookup_geometry_slot(
-                                    inputs,
-                                    task_command.args[input_index].ref_value,
-                                    "union"));
-                            }
-                            SlotValue dirty = union_geometry_values(dirty_operands, context);
-                            require_geometry_representation(
-                                dirty, dirty_group.representation,
-                                "partial Boolean group `" + dirty_group.key + "`");
-                            record_partial_group_recompute(
-                                context, task_part.part_id, task_command.output, dirty_group.key);
-                            const std::string dirty_id = partial_group_id(
-                                task.part_index, task_command.output, dirty_ordinal);
-                            partial_outputs.emplace_back(
-                                partial_group_cache_keys.at(dirty_id), dirty);
-                            value = hit_ordinal == 0
-                                ? union_geometry_values(
-                                    {task_cached_groups.begin()->second, dirty}, context)
-                                : union_geometry_values(
-                                    {dirty, task_cached_groups.begin()->second}, context);
-                        } else if (hybrid) {
-                            std::map<std::uint32_t, SlotValue> group_results;
-                            for (const PartialBooleanGroupPlan& group : task_groups) {
-                                std::vector<SlotValue> group_operands;
-                                for (std::uint32_t input_index : group.input_indices) {
-                                    group_operands.push_back(lookup_geometry_slot(
-                                        inputs,
-                                        task_command.args[input_index].ref_value,
-                                        "union"));
-                                }
-                                SlotValue group_result = union_geometry_values(
-                                    group_operands, context);
-                                require_geometry_representation(
-                                    group_result, group.representation,
-                                    "partial Boolean group `" + group.key + "`");
-                                record_partial_group_recompute(
-                                    context, task_part.part_id, task_command.output, group.key);
-                                const std::string group_id = partial_group_id(
-                                    task.part_index, task_command.output, group.ordinal);
-                                partial_outputs.emplace_back(
-                                    partial_group_cache_keys.at(group_id), group_result);
-                                group_results.emplace(group.ordinal, std::move(group_result));
-                            }
-                            value = union_geometry_values(
-                                {group_results.at(0), group_results.at(1)}, context);
-                        } else {
-                            std::vector<TopoDS_Shape> operands;
-                            for (const Arg& arg : task_command.args) {
-                                operands.push_back(lookup_shape(inputs, arg.ref_value, "union"));
-                            }
-                            {
-                                std::lock_guard<std::mutex> lock(context.mutex);
-                                ++context.four_way_intersection_count;
-                            }
-                            PreparedUnionResult prepared = prepare_four_way_union(
-                                operands, task_groups, context);
-                            value = SlotValue::shape_value(prepared.full);
-                            for (const PartialBooleanGroupPlan& group : task_groups) {
-                                record_partial_group_recompute(
-                                    context, task_part.part_id, task_command.output, group.key);
-                                const std::string group_id = partial_group_id(
-                                    task.part_index, task_command.output, group.ordinal);
-                                partial_outputs.emplace_back(
-                                    partial_group_cache_keys.at(group_id),
-                                    SlotValue::shape_value(prepared.groups.at(group.ordinal)));
-                            }
-                        }
+        for (const Command& command : plan.parts[part_index].commands) {
+            if (slot_tshape_roots[part_index].count(command.output)) continue;
+            if (command_forwards_input_tshape(command)) {
+                std::vector<std::uint64_t> lineage;
+                lineage.push_back(command.output);
+                for (std::uint64_t ref : command_refs(command)) {
+                    auto it = slot_tshape_roots[part_index].find(ref);
+                    if (it != slot_tshape_roots[part_index].end()) {
+                        lineage.insert(lineage.end(), it->second.begin(), it->second.end());
                     } else {
-                        const bool force_mesh_booleans =
-                            task_part.representation == GeometryRepresentation::MeshDomain &&
-                            std::none_of(
-                                plan.partial_boolean_groups.begin(),
-                                plan.partial_boolean_groups.end(),
-                                [&](const PartialBooleanGroupPlan& group) {
-                                    return group.part_key == task_part.part_id;
-                                });
-                        value = evaluate_command(
-                            task_command,
-                            inputs,
-                            task_part.part_id,
-                            force_mesh_booleans,
-                            context);
+                        lineage.push_back(ref);
                     }
-                    if (task_command.op == "union" || task_command.op == "difference" ||
-                        task_command.op == "intersection") {
-                        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - command_started_at).count();
-                        std::lock_guard<std::mutex> lock(context.mutex);
-                        context.command_timing_evidence.push_back(CommandTimingEvidence{
-                            task_part.part_id + ":" + std::to_string(task_command.output),
-                            task_command.op,
-                            static_cast<std::uint64_t>(std::max<std::int64_t>(0, elapsed_ms)),
-                        });
-                    }
-                    return CompletedDagNode{
-                        node_index, std::move(value), std::move(partial_outputs)};
-                } catch (const Standard_Failure& error) {
-                    const char* raw = error.GetMessageString();
-                    throw OcctRuntimeError(
-                        "Direct OCCT part `" + task_part.part_id + "` command #" +
-                        std::to_string(task.command_index) + " output slot " +
-                        std::to_string(task_command.output) + " op `" + task_command.op +
-                        "` failed: " + (raw ? raw : "unknown OCCT failure"));
                 }
-            }));
+                std::sort(lineage.begin(), lineage.end());
+                lineage.erase(std::unique(lineage.begin(), lineage.end()), lineage.end());
+                slot_tshape_roots[part_index].emplace(command.output, std::move(lineage));
+            } else {
+                slot_tshape_roots[part_index].emplace(
+                    command.output, std::vector<std::uint64_t>{command.output});
+            }
         }
-        for (auto& future : running) {
-            CompletedDagNode result = future.get();
-            const DagNode& node = nodes[result.node_index];
-            const Part& part = plan.parts[node.part_index];
-            const Command& command = part.commands[node.command_index];
-            if (cache_root.has_value() && command_cache_admitted(command) &&
-                result.value.kind == SlotValue::Kind::Shape) {
+    }
+
+    std::vector<std::vector<std::uint64_t>> node_conflict_keys(nodes.size());
+    std::vector<bool> node_global_exclusive(nodes.size(), false);
+    for (std::size_t node_index = 0; node_index < nodes.size(); ++node_index) {
+        if (!required[node_index]) continue;
+        const DagNode& node = nodes[node_index];
+        const Command& command = plan.parts[node.part_index].commands[node.command_index];
+        node_global_exclusive[node_index] = command_is_globally_exclusive(command);
+        std::vector<std::uint64_t> keys;
+        for (std::uint64_t ref : execution_refs(node.part_index, command)) {
+            auto it = slot_tshape_roots[node.part_index].find(ref);
+            if (it != slot_tshape_roots[node.part_index].end()) {
+                keys.insert(keys.end(), it->second.begin(), it->second.end());
+            } else {
+                keys.push_back(ref);
+            }
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        node_conflict_keys[node_index] = std::move(keys);
+    }
+
+    const auto run_dag_node = [&](
+        std::size_t node_index,
+        const std::map<std::uint64_t, SlotValue>& inputs,
+        const std::vector<PartialBooleanGroupPlan>& task_groups,
+        const std::map<std::uint32_t, SlotValue>& task_cached_groups
+    ) -> CompletedDagNode {
+        const DagNode& task = nodes[node_index];
+        const Part& task_part = plan.parts[task.part_index];
+        const Command& task_command = task_part.commands[task.command_index];
+        try {
+            const auto command_started_at = std::chrono::steady_clock::now();
+            SlotValue value;
+            std::vector<std::pair<std::string, SlotValue>> partial_outputs;
+            if (task_command.op == "union" && task_groups.size() == 2 &&
+                task_command.args.size() == 4) {
+                const bool hybrid = std::any_of(
+                    task_groups.begin(), task_groups.end(),
+                    [](const PartialBooleanGroupPlan& group) {
+                        return group.representation == GeometryRepresentation::MeshDomain;
+                    });
+                if (task_cached_groups.size() == 2) {
+                    value = union_geometry_values(
+                        {task_cached_groups.at(0), task_cached_groups.at(1)}, context);
+                } else if (task_cached_groups.size() == 1) {
+                    const std::uint32_t hit_ordinal = task_cached_groups.begin()->first;
+                    const std::uint32_t dirty_ordinal = hit_ordinal == 0 ? 1 : 0;
+                    const PartialBooleanGroupPlan& dirty_group = *std::find_if(
+                        task_groups.begin(), task_groups.end(), [&](const auto& group) {
+                            return group.ordinal == dirty_ordinal;
+                        });
+                    std::vector<SlotValue> dirty_operands;
+                    for (std::uint32_t input_index : dirty_group.input_indices) {
+                        dirty_operands.push_back(lookup_geometry_slot(
+                            inputs,
+                            task_command.args[input_index].ref_value,
+                            "union"));
+                    }
+                    SlotValue dirty = union_geometry_values(dirty_operands, context);
+                    require_geometry_representation(
+                        dirty, dirty_group.representation,
+                        "partial Boolean group `" + dirty_group.key + "`");
+                    record_partial_group_recompute(
+                        context, task_part.part_id, task_command.output, dirty_group.key);
+                    const std::string dirty_id = partial_group_id(
+                        task.part_index, task_command.output, dirty_ordinal);
+                    partial_outputs.emplace_back(
+                        partial_group_cache_keys.at(dirty_id), dirty);
+                    value = hit_ordinal == 0
+                        ? union_geometry_values(
+                            {task_cached_groups.begin()->second, dirty}, context)
+                        : union_geometry_values(
+                            {dirty, task_cached_groups.begin()->second}, context);
+                } else if (hybrid) {
+                    std::map<std::uint32_t, SlotValue> group_results;
+                    for (const PartialBooleanGroupPlan& group : task_groups) {
+                        std::vector<SlotValue> group_operands;
+                        for (std::uint32_t input_index : group.input_indices) {
+                            group_operands.push_back(lookup_geometry_slot(
+                                inputs,
+                                task_command.args[input_index].ref_value,
+                                "union"));
+                        }
+                        SlotValue group_result = union_geometry_values(group_operands, context);
+                        require_geometry_representation(
+                            group_result, group.representation,
+                            "partial Boolean group `" + group.key + "`");
+                        record_partial_group_recompute(
+                            context, task_part.part_id, task_command.output, group.key);
+                        const std::string group_id = partial_group_id(
+                            task.part_index, task_command.output, group.ordinal);
+                        partial_outputs.emplace_back(
+                            partial_group_cache_keys.at(group_id), group_result);
+                        group_results.emplace(group.ordinal, std::move(group_result));
+                    }
+                    value = union_geometry_values(
+                        {group_results.at(0), group_results.at(1)}, context);
+                } else {
+                    std::vector<TopoDS_Shape> operands;
+                    for (const Arg& arg : task_command.args) {
+                        operands.push_back(lookup_shape(inputs, arg.ref_value, "union"));
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(context.mutex);
+                        ++context.four_way_intersection_count;
+                    }
+                    PreparedUnionResult prepared = prepare_four_way_union(
+                        operands, task_groups, context);
+                    value = SlotValue::shape_value(prepared.full);
+                    for (const PartialBooleanGroupPlan& group : task_groups) {
+                        record_partial_group_recompute(
+                            context, task_part.part_id, task_command.output, group.key);
+                        const std::string group_id = partial_group_id(
+                            task.part_index, task_command.output, group.ordinal);
+                        partial_outputs.emplace_back(
+                            partial_group_cache_keys.at(group_id),
+                            SlotValue::shape_value(prepared.groups.at(group.ordinal)));
+                    }
+                }
+            } else {
+                const bool force_mesh_booleans =
+                    task_part.representation == GeometryRepresentation::MeshDomain &&
+                    std::none_of(
+                        plan.partial_boolean_groups.begin(),
+                        plan.partial_boolean_groups.end(),
+                        [&](const PartialBooleanGroupPlan& group) {
+                            return group.part_key == task_part.part_id;
+                        });
+                value = evaluate_command(
+                    task_command,
+                    inputs,
+                    task_part.part_id,
+                    force_mesh_booleans,
+                    context);
+            }
+            if (task_command.op == "union" || task_command.op == "difference" ||
+                task_command.op == "intersection") {
+                const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - command_started_at).count();
+                std::lock_guard<std::mutex> lock(context.mutex);
+                context.command_timing_evidence.push_back(CommandTimingEvidence{
+                    task_part.part_id + ":" + std::to_string(task_command.output),
+                    task_command.op,
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0, elapsed_ms)),
+                });
+            }
+            if (cache_root.has_value() && command_cache_admitted(task_command) &&
+                value.kind == SlotValue::Kind::Shape) {
                 write_cached_shape(
                     cache_transaction->staging_root(), "commands",
-                    command_cache_keys[node.part_index][node.command_index], result.value.shape, context);
+                    command_cache_keys[task.part_index][task.command_index], value.shape, context);
             }
             if (cache_root.has_value()) {
-                for (const auto& [key, value] : result.partial_boolean_outputs) {
+                for (const auto& [key, partial_value] : partial_outputs) {
                     write_cached_geometry(
                         cache_transaction->staging_root(), "partial-booleans",
-                        key, value, context);
+                        key, partial_value, context);
                     std::lock_guard<std::mutex> lock(context.mutex);
                     ++context.partial_boolean_cache_write_count;
                 }
             }
-            slots[node.part_index].emplace(command.output, std::move(result.value));
+            return CompletedDagNode{
+                node_index, std::move(value), std::move(partial_outputs)};
+        } catch (const Standard_Failure& error) {
+            const char* raw = error.GetMessageString();
+            throw OcctRuntimeError(
+                "Direct OCCT part `" + task_part.part_id + "` command #" +
+                std::to_string(task.command_index) + " output slot " +
+                std::to_string(task_command.output) + " op `" + task_command.op +
+                "` failed: " + (raw ? raw : "unknown OCCT failure"));
+        }
+    };
+
+    const auto gather_task_inputs = [&](std::size_t node_index) {
+        const DagNode& node = nodes[node_index];
+        const Part& part = plan.parts[node.part_index];
+        const Command& command = part.commands[node.command_index];
+        std::map<std::uint64_t, SlotValue> inputs;
+        for (std::uint64_t ref : execution_refs(node.part_index, command)) {
+            auto it = slots[node.part_index].find(ref);
+            if (it != slots[node.part_index].end()) {
+                inputs.emplace(ref, it->second);
+            }
+        }
+        return inputs;
+    };
+
+    const auto gather_task_partial_groups = [&](
+        std::size_t node_index,
+        std::vector<PartialBooleanGroupPlan>& task_groups,
+        std::map<std::uint32_t, SlotValue>& task_cached_groups
+    ) {
+        if (!cache_root.has_value() || context.parallel_policy != ParallelPolicy::Adaptive) return;
+        const DagNode& node = nodes[node_index];
+        const Part& part = plan.parts[node.part_index];
+        const Command& command = part.commands[node.command_index];
+        for (const PartialBooleanGroupPlan& group : plan.partial_boolean_groups) {
+            if (group.part_key != part.part_id || group.parent_output != command.output) continue;
+            task_groups.push_back(group);
+            const std::string group_id = partial_group_id(
+                node.part_index, command.output, group.ordinal);
+            if (auto hit = cached_partial_groups.find(group_id); hit != cached_partial_groups.end()) {
+                task_cached_groups.emplace(group.ordinal, hit->second);
+            }
+        }
+    };
+
+    std::set<std::size_t> ready;
+    for (std::size_t index = 0; index < nodes.size(); ++index) {
+        if (required[index] && nodes[index].unmet_dependencies == 0) ready.insert(index);
+    }
+
+    std::size_t completed_count = 0;
+    const auto commit_completed_node = [&](CompletedDagNode&& result) {
+        const DagNode& node = nodes[result.node_index];
+        const Part& part = plan.parts[node.part_index];
+        const Command& command = part.commands[node.command_index];
+        slots[node.part_index].emplace(command.output, std::move(result.value));
+        {
+            std::lock_guard<std::mutex> lock(context.mutex);
+            ++context.part_executed_commands[part.part_id];
+            context.part_executed_command_ids[part.part_id].push_back(
+                part.part_id + ":" + std::to_string(command.output));
+        }
+        for (std::uint64_t ref : execution_refs(node.part_index, command)) {
+            auto remaining = remaining_uses[node.part_index].find(ref);
+            if (remaining == remaining_uses[node.part_index].end() || remaining->second == 0) {
+                throw EvalError("slot consumer count underflow for slot " + std::to_string(ref));
+            }
+            --remaining->second;
+            if (remaining->second == 0 && ref != part.root) {
+                auto value = slots[node.part_index].find(ref);
+                if (value != slots[node.part_index].end()) {
+                    slots[node.part_index].erase(value);
+                    std::lock_guard<std::mutex> lock(context.mutex);
+                    ++context.released_slot_count;
+                }
+            }
+        }
+        ++completed_count;
+        for (std::size_t dependent : node.dependents) {
+            if (--nodes[dependent].unmet_dependencies == 0) ready.insert(dependent);
+        }
+    };
+
+    const std::size_t pool_size = std::min<std::size_t>(
+        required_count, std::max<std::size_t>(1, context.worker_budget));
+    if (pool_size <= 1) {
+        while (!ready.empty()) {
+            const std::size_t node_index = *ready.begin();
+            ready.erase(ready.begin());
             {
                 std::lock_guard<std::mutex> lock(context.mutex);
-                ++context.part_executed_commands[part.part_id];
-                context.part_executed_command_ids[part.part_id].push_back(
-                    part.part_id + ":" + std::to_string(command.output));
+                context.active_dag_nodes = 1;
+                context.peak_dag_concurrency = std::max<std::uint32_t>(
+                    context.peak_dag_concurrency, 1);
+                context.peak_total_allocated_cpu_units = std::max<std::uint32_t>(
+                    context.peak_total_allocated_cpu_units, 1);
             }
-            for (std::uint64_t ref : execution_refs(node.part_index, command)) {
-                auto remaining = remaining_uses[node.part_index].find(ref);
-                if (remaining == remaining_uses[node.part_index].end() || remaining->second == 0) {
-                    throw EvalError("slot consumer count underflow for slot " + std::to_string(ref));
+            const std::map<std::uint64_t, SlotValue> inputs = gather_task_inputs(node_index);
+            std::vector<PartialBooleanGroupPlan> task_groups;
+            std::map<std::uint32_t, SlotValue> task_cached_groups;
+            gather_task_partial_groups(node_index, task_groups, task_cached_groups);
+            CompletedDagNode result = run_dag_node(
+                node_index, inputs, task_groups, task_cached_groups);
+            {
+                std::lock_guard<std::mutex> lock(context.mutex);
+                context.active_dag_nodes = 0;
+            }
+            commit_completed_node(std::move(result));
+        }
+    } else {
+        struct ScheduledTask {
+            std::size_t node_index = 0;
+            std::map<std::uint64_t, SlotValue> inputs;
+            std::vector<PartialBooleanGroupPlan> task_groups;
+            std::map<std::uint32_t, SlotValue> task_cached_groups;
+        };
+        struct FinishedTask {
+            std::size_t node_index = 0;
+            std::optional<CompletedDagNode> completed;
+            std::exception_ptr error;
+        };
+
+        std::mutex work_mutex;
+        std::condition_variable work_cv;
+        std::deque<ScheduledTask> work_queue;
+        bool stop_workers = false;
+
+        std::mutex sched_mutex;
+        std::condition_variable sched_cv;
+        std::vector<FinishedTask> completed_queue;
+        bool lease_released_signal = false;
+
+        {
+            std::lock_guard<std::mutex> lock(context.mutex);
+            context.on_nested_lease_released = [&]() {
+                {
+                    std::lock_guard<std::mutex> sched_lock(sched_mutex);
+                    lease_released_signal = true;
                 }
-                --remaining->second;
-                if (remaining->second == 0 && ref != part.root) {
-                    auto value = slots[node.part_index].find(ref);
-                    if (value != slots[node.part_index].end()) {
-                        slots[node.part_index].erase(value);
+                sched_cv.notify_one();
+            };
+        }
+        struct LeaseCallbackGuard {
+            ExecutionContext& ctx;
+            ~LeaseCallbackGuard() {
+                std::lock_guard<std::mutex> lock(ctx.mutex);
+                ctx.on_nested_lease_released = nullptr;
+                ctx.active_dag_nodes = 0;
+            }
+        } lease_callback_guard{context};
+
+        std::vector<std::thread> workers;
+        workers.reserve(pool_size);
+        for (std::size_t w = 0; w < pool_size; ++w) {
+            workers.emplace_back([&]() {
+                while (true) {
+                    ScheduledTask task;
+                    {
+                        std::unique_lock<std::mutex> lock(work_mutex);
+                        work_cv.wait(lock, [&]() {
+                            return stop_workers || !work_queue.empty();
+                        });
+                        if (stop_workers && work_queue.empty()) return;
+                        task = std::move(work_queue.front());
+                        work_queue.pop_front();
+                    }
+                    FinishedTask finished;
+                    finished.node_index = task.node_index;
+                    try {
+                        finished.completed = run_dag_node(
+                            task.node_index, task.inputs,
+                            task.task_groups, task.task_cached_groups);
+                    } catch (...) {
+                        finished.error = std::current_exception();
+                    }
+                    {
                         std::lock_guard<std::mutex> lock(context.mutex);
-                        ++context.released_slot_count;
+                        if (context.active_dag_nodes > 0) --context.active_dag_nodes;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(sched_mutex);
+                        completed_queue.push_back(std::move(finished));
+                    }
+                    sched_cv.notify_one();
+                }
+            });
+        }
+
+        std::vector<std::unordered_map<std::uint64_t, std::size_t>> active_readers(
+            plan.parts.size());
+        std::vector<std::unordered_map<std::uint64_t, std::size_t>> active_writers(
+            plan.parts.size());
+        bool global_exclusive_active = false;
+        std::size_t in_flight_count = 0;
+        std::exception_ptr first_error;
+
+        const auto can_dispatch_conflicts = [&](std::size_t node_index) -> bool {
+            if (global_exclusive_active) return false;
+            if (node_global_exclusive[node_index]) return in_flight_count == 0;
+            const DagNode& node = nodes[node_index];
+            const auto& readers = active_readers[node.part_index];
+            const auto& writers = active_writers[node.part_index];
+            for (std::uint64_t key : node_conflict_keys[node_index]) {
+                auto writer = writers.find(key);
+                if (writer != writers.end() && writer->second > 0) return false;
+                if (node.exclusive) {
+                    auto reader = readers.find(key);
+                    if (reader != readers.end() && reader->second > 0) return false;
+                }
+            }
+            return true;
+        };
+
+        const auto acquire_conflicts = [&](std::size_t node_index) {
+            if (node_global_exclusive[node_index]) {
+                global_exclusive_active = true;
+                return;
+            }
+            const DagNode& node = nodes[node_index];
+            auto& table = node.exclusive
+                ? active_writers[node.part_index]
+                : active_readers[node.part_index];
+            for (std::uint64_t key : node_conflict_keys[node_index]) {
+                ++table[key];
+            }
+        };
+
+        const auto release_conflicts = [&](std::size_t node_index) {
+            if (node_global_exclusive[node_index]) {
+                global_exclusive_active = false;
+                return;
+            }
+            const DagNode& node = nodes[node_index];
+            auto& table = node.exclusive
+                ? active_writers[node.part_index]
+                : active_readers[node.part_index];
+            for (std::uint64_t key : node_conflict_keys[node_index]) {
+                auto it = table.find(key);
+                if (it != table.end()) {
+                    if (--it->second == 0) table.erase(it);
+                }
+            }
+        };
+
+        while ((!ready.empty() && !first_error) || in_flight_count > 0) {
+            if (!first_error && !ready.empty()) {
+                std::vector<std::size_t> dispatched;
+                for (std::size_t candidate : ready) {
+                    if (!can_dispatch_conflicts(candidate)) continue;
+                    bool admitted = false;
+                    {
+                        std::lock_guard<std::mutex> lock(context.mutex);
+                        const std::uint32_t total_used =
+                            context.active_dag_nodes + context.nested_kernel_units_in_use;
+                        if (in_flight_count == 0 || total_used < context.worker_budget) {
+                            ++context.active_dag_nodes;
+                            context.peak_dag_concurrency = std::max(
+                                context.peak_dag_concurrency, context.active_dag_nodes);
+                            context.peak_total_allocated_cpu_units = std::max(
+                                context.peak_total_allocated_cpu_units,
+                                context.active_dag_nodes + context.nested_kernel_units_in_use);
+                            admitted = true;
+                        }
+                    }
+                    if (!admitted) break;
+                    acquire_conflicts(candidate);
+                    ++in_flight_count;
+                    dispatched.push_back(candidate);
+                    ScheduledTask task;
+                    task.node_index = candidate;
+                    task.inputs = gather_task_inputs(candidate);
+                    gather_task_partial_groups(
+                        candidate, task.task_groups, task.task_cached_groups);
+                    {
+                        std::lock_guard<std::mutex> lock(work_mutex);
+                        work_queue.push_back(std::move(task));
+                    }
+                    work_cv.notify_one();
+                }
+                for (std::size_t index : dispatched) ready.erase(index);
+            }
+
+            if (in_flight_count == 0) break;
+
+            std::vector<FinishedTask> drained;
+            {
+                std::unique_lock<std::mutex> lock(sched_mutex);
+                sched_cv.wait(lock, [&]() {
+                    return !completed_queue.empty() || lease_released_signal;
+                });
+                lease_released_signal = false;
+                drained.swap(completed_queue);
+            }
+            for (FinishedTask& finished : drained) {
+                --in_flight_count;
+                release_conflicts(finished.node_index);
+                if (finished.error) {
+                    if (!first_error) first_error = finished.error;
+                    continue;
+                }
+                if (!first_error && finished.completed.has_value()) {
+                    try {
+                        commit_completed_node(std::move(*finished.completed));
+                    } catch (...) {
+                        first_error = std::current_exception();
                     }
                 }
             }
-            ++completed_count;
-            for (std::size_t dependent : node.dependents) {
-                if (--nodes[dependent].unmet_dependencies == 0) ready.insert(dependent);
-            }
         }
+
+        {
+            std::lock_guard<std::mutex> lock(work_mutex);
+            stop_workers = true;
+        }
+        work_cv.notify_all();
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+        if (first_error) std::rethrow_exception(first_error);
     }
     if (completed_count != required_count) throw EvalError("command graph contains a dependency cycle");
 
@@ -8986,24 +9741,33 @@ static constexpr double stl_angular_deflection_for_linear(double linear) {
 constexpr double kStlWeldTolerance = 1.0e-6;
 
 // Snap a point to the coordinates of a previously seen point within the weld
-// tolerance (spatial hash over grid cells, checking neighbor cells so pairs
-// straddling a cell boundary still merge).
+// tolerance (spatial hash over integer grid cells, checking neighbor cells so
+// pairs straddling a cell boundary still merge).
 class StlVertexWelder {
 public:
     gp_Pnt weld(const gp_Pnt& point) {
         const std::int64_t cx = cell(point.X());
         const std::int64_t cy = cell(point.Y());
         const std::int64_t cz = cell(point.Z());
+        constexpr double kTolSq = kStlWeldTolerance * kStlWeldTolerance;
+        // Fast-path: check exact cell first before 26 neighbors.
+        if (auto bucket = buckets_.find(CellKey{cx, cy, cz}); bucket != buckets_.end()) {
+            for (const gp_Pnt& candidate : bucket->second) {
+                if (point.SquareDistance(candidate) <= kTolSq) {
+                    return candidate;
+                }
+            }
+        }
         for (std::int64_t dx = -1; dx <= 1; ++dx) {
             for (std::int64_t dy = -1; dy <= 1; ++dy) {
                 for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                    auto bucket = buckets_.find(key(cx + dx, cy + dy, cz + dz));
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    auto bucket = buckets_.find(CellKey{cx + dx, cy + dy, cz + dz});
                     if (bucket == buckets_.end()) {
                         continue;
                     }
                     for (const gp_Pnt& candidate : bucket->second) {
-                        if (point.SquareDistance(candidate) <=
-                            kStlWeldTolerance * kStlWeldTolerance) {
+                        if (point.SquareDistance(candidate) <= kTolSq) {
                             return candidate;
                         }
                     }
@@ -9014,20 +9778,37 @@ public:
             point.X() == 0.0 ? 0.0 : point.X(),
             point.Y() == 0.0 ? 0.0 : point.Y(),
             point.Z() == 0.0 ? 0.0 : point.Z());
-        buckets_[key(cx, cy, cz)].push_back(snapped);
+        buckets_[CellKey{cx, cy, cz}].push_back(snapped);
         return snapped;
     }
 
 private:
+    struct CellKey {
+        std::int64_t x = 0;
+        std::int64_t y = 0;
+        std::int64_t z = 0;
+        bool operator==(const CellKey& other) const noexcept {
+            return x == other.x && y == other.y && z == other.z;
+        }
+    };
+
+    struct CellKeyHash {
+        std::size_t operator()(const CellKey& k) const noexcept {
+            std::uint64_t h = static_cast<std::uint64_t>(k.x) * 73856093ULL;
+            h ^= static_cast<std::uint64_t>(k.y) * 19349663ULL;
+            h ^= static_cast<std::uint64_t>(k.z) * 83492791ULL;
+            h ^= (h >> 33);
+            h *= 0xff51afd7ed558ccdULL;
+            h ^= (h >> 33);
+            return static_cast<std::size_t>(h);
+        }
+    };
+
     static std::int64_t cell(double value) {
         return static_cast<std::int64_t>(std::floor(value / kStlWeldTolerance));
     }
 
-    static std::string key(std::int64_t x, std::int64_t y, std::int64_t z) {
-        return std::to_string(x) + ":" + std::to_string(y) + ":" + std::to_string(z);
-    }
-
-    std::map<std::string, std::vector<gp_Pnt>> buckets_;
+    std::unordered_map<CellKey, std::vector<gp_Pnt>, CellKeyHash> buckets_;
 };
 
 constexpr std::size_t kPartMeshReservationBytes = 256ULL * 1024ULL * 1024ULL;
@@ -9066,7 +9847,7 @@ std::string part_mesh_runtime_policy_identity(
 
 ecky::PartMesh tessellate_brep_part_mesh(
     const TopoDS_Shape& shape, const std::string& part_id, ExecutionContext& context,
-    PartMeshQuality quality
+    PartMeshQuality quality, TopoDS_Shape* out_triangulated_shape = nullptr
 ) {
     StageExecutionTimer stage_timer(context, "mesh");
     const bool preview = quality == PartMeshQuality::Preview;
@@ -9090,13 +9871,31 @@ ecky::PartMesh tessellate_brep_part_mesh(
 
     ecky::PartMesh mesh;
     mesh.part_id = part_id;
+    std::size_t estimated_triangles = 0;
+    for (TopExp_Explorer face_explorer(mesh_shape, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
+        TopLoc_Location location;
+        Handle(Poly_Triangulation) triangulation =
+            BRep_Tool::Triangulation(TopoDS::Face(face_explorer.Current()), location);
+        if (!triangulation.IsNull()) {
+            estimated_triangles += static_cast<std::size_t>(triangulation->NbTriangles());
+        }
+    }
+    mesh.triangles.reserve(estimated_triangles);
     StlVertexWelder welder;
+    std::vector<gp_Pnt> welded_nodes;
     for (TopExp_Explorer face_explorer(mesh_shape, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
         TopoDS_Face face = TopoDS::Face(face_explorer.Current());
         TopLoc_Location location;
         Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
         if (triangulation.IsNull()) continue;
         const gp_Trsf transform = location.Transformation();
+        const Standard_Integer nb_nodes = triangulation->NbNodes();
+        welded_nodes.resize(static_cast<std::size_t>(nb_nodes) + 1);
+        for (Standard_Integer node_index = 1; node_index <= nb_nodes; ++node_index) {
+            welded_nodes[static_cast<std::size_t>(node_index)] =
+                welder.weld(triangulation->Node(node_index).Transformed(transform));
+        }
+        const bool reversed = face.Orientation() == TopAbs_REVERSED;
         for (Standard_Integer triangle_index = 1;
              triangle_index <= triangulation->NbTriangles();
              ++triangle_index) {
@@ -9104,10 +9903,9 @@ ecky::PartMesh tessellate_brep_part_mesh(
             Standard_Integer n2 = 0;
             Standard_Integer n3 = 0;
             triangulation->Triangle(triangle_index).Get(n1, n2, n3);
-            gp_Pnt p1 = welder.weld(triangulation->Node(n1).Transformed(transform));
-            gp_Pnt p2 = welder.weld(triangulation->Node(n2).Transformed(transform));
-            gp_Pnt p3 = welder.weld(triangulation->Node(n3).Transformed(transform));
-            if (face.Orientation() == TopAbs_REVERSED) std::swap(p2, p3);
+            const gp_Pnt& p1 = welded_nodes[static_cast<std::size_t>(n1)];
+            const gp_Pnt& p2 = welded_nodes[static_cast<std::size_t>(reversed ? n3 : n2)];
+            const gp_Pnt& p3 = welded_nodes[static_cast<std::size_t>(reversed ? n2 : n3)];
             const gp_Vec normal = gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3));
             if (normal.SquareMagnitude() <= 1.0e-18) continue;
             ecky::MeshTriangle triangle;
@@ -9122,6 +9920,9 @@ ecky::PartMesh tessellate_brep_part_mesh(
     }
     if (mesh.resident_bytes() > kPartMeshReservationBytes) {
         throw EvalError("part mesh exceeded the 256 MiB bounded mesh reservation; split the part or raise the reservation policy");
+    }
+    if (out_triangulated_shape != nullptr) {
+        *out_triangulated_shape = mesh_shape;
     }
     return mesh;
 }
@@ -9173,13 +9974,19 @@ void write_part_mesh_stl_file(const fs::path& path, const std::vector<const ecky
     }
     std::ofstream out(path, std::ios::binary);
     if (!out) throw IoError("failed to write STL");
-    const std::string header(80, '\0');
-    out.write(header.data(), 80);
+    std::array<char, 84> header{};
     const std::uint32_t count = static_cast<std::uint32_t>(triangle_count);
-    out.write(reinterpret_cast<const char*>(&count), 4);
-    const auto write_float = [&](double value) {
-        const float float_value = static_cast<float>(value);
-        out.write(reinterpret_cast<const char*>(&float_value), 4);
+    std::memcpy(header.data() + 80, &count, 4);
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+
+    constexpr std::size_t kRecordBytes = 50;
+    constexpr std::size_t kChunkRecords = 2048;
+    std::vector<char> chunk(kChunkRecords * kRecordBytes);
+    std::size_t chunk_offset = 0;
+    const auto flush_chunk = [&]() {
+        if (chunk_offset == 0) return;
+        out.write(chunk.data(), static_cast<std::streamsize>(chunk_offset));
+        chunk_offset = 0;
     };
     for (const ecky::PartMesh* mesh : meshes) {
         for (const ecky::MeshTriangle& triangle : mesh->triangles) {
@@ -9191,14 +9998,20 @@ void write_part_mesh_stl_file(const fs::path& path, const std::vector<const ecky
             double nz = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
             const double magnitude = std::sqrt(nx * nx + ny * ny + nz * nz);
             if (magnitude > 0.0) { nx /= magnitude; ny /= magnitude; nz /= magnitude; }
-            write_float(nx); write_float(ny); write_float(nz);
-            write_float(p1.x); write_float(p1.y); write_float(p1.z);
-            write_float(p2.x); write_float(p2.y); write_float(p2.z);
-            write_float(p3.x); write_float(p3.y); write_float(p3.z);
-            const std::uint16_t attribute = 0;
-            out.write(reinterpret_cast<const char*>(&attribute), 2);
+            const float vals[12] = {
+                static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz),
+                static_cast<float>(p1.x), static_cast<float>(p1.y), static_cast<float>(p1.z),
+                static_cast<float>(p2.x), static_cast<float>(p2.y), static_cast<float>(p2.z),
+                static_cast<float>(p3.x), static_cast<float>(p3.y), static_cast<float>(p3.z),
+            };
+            std::memcpy(chunk.data() + chunk_offset, vals, 48);
+            chunk[chunk_offset + 48] = 0;
+            chunk[chunk_offset + 49] = 0;
+            chunk_offset += kRecordBytes;
+            if (chunk_offset == chunk.size()) flush_chunk();
         }
     }
+    flush_chunk();
     if (!out.good()) throw IoError("failed to write STL: I/O error after writing part mesh triangles");
 }
 
@@ -9208,16 +10021,22 @@ std::vector<ecky::PartMesh> build_part_meshes(
     const std::optional<fs::path>& cache_root,
     ecky::RenderCacheTransaction* cache_transaction,
     ExecutionContext& context,
-    PartMeshQuality quality
+    PartMeshQuality quality,
+    std::vector<std::optional<TopoDS_Shape>>* out_triangulated_shapes = nullptr
 ) {
-    struct InFlightMesh {
+    struct CompletedMeshJob {
         std::size_t part_index = 0;
         std::string identity;
-        std::future<ecky::PartMesh> result;
+        std::optional<ecky::PartMesh> mesh;
+        std::optional<TopoDS_Shape> triangulated_shape;
+        std::exception_ptr error;
     };
 
     std::vector<std::optional<ecky::PartMesh>> meshes(parts.size());
     std::vector<std::string> identities(parts.size());
+    if (out_triangulated_shapes != nullptr) {
+        out_triangulated_shapes->assign(parts.size(), std::nullopt);
+    }
     std::unique_ptr<ecky::PartMeshCache> cache;
     std::unique_ptr<ecky::PartMeshCache> staged_cache;
     if (cache_root.has_value()) {
@@ -9238,51 +10057,134 @@ std::vector<ecky::PartMesh> build_part_meshes(
         }
     }
 
-    ecky::PartMeshMemoryBudget memory_budget(configured_part_mesh_memory_budget_bytes());
-    std::vector<InFlightMesh> in_flight;
-    std::size_t next_part = 0;
-    while (next_part < parts.size() || !in_flight.empty()) {
-        while (next_part < parts.size() &&
-               in_flight.size() < context.mesh_outer_worker_budget) {
-            const std::size_t index = next_part++;
-            if (meshes[index].has_value()) continue;
-            auto lease = memory_budget.try_reserve(kPartMeshReservationBytes);
-            if (!lease.has_value()) {
-                --next_part;
-                break;
+    std::vector<std::size_t> missing_parts;
+    missing_parts.reserve(parts.size());
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        if (!meshes[index].has_value()) missing_parts.push_back(index);
+    }
+
+    if (missing_parts.size() == 1 || context.mesh_outer_worker_budget <= 1) {
+        for (std::size_t index : missing_parts) {
+            const ShapeRecord& part = parts[index];
+            ecky::PartMesh mesh;
+            if (part.kind == ShapeRecord::Kind::Manifold) {
+                const manifold::Manifold m = quality == PartMeshQuality::Preview
+                    ? part.manifold.Simplify(kPreviewLinearDeflection)
+                    : part.manifold;
+                mesh = manifold_part_mesh(m, part.part_id, context);
+            } else {
+                TopoDS_Shape tri_shape;
+                mesh = tessellate_brep_part_mesh(
+                    part.shape, part.part_id, context, quality,
+                    out_triangulated_shapes != nullptr ? &tri_shape : nullptr);
+                if (out_triangulated_shapes != nullptr && !tri_shape.IsNull()) {
+                    (*out_triangulated_shapes)[index] = std::move(tri_shape);
+                }
             }
-            const ShapeRecord part = parts[index];
-            in_flight.push_back({
-                index,
-                identities[index],
-                std::async(std::launch::async, [part, &context, quality, lease = std::move(*lease)]() mutable {
-                    if (part.kind == ShapeRecord::Kind::Manifold) {
-                        const manifold::Manifold mesh = quality == PartMeshQuality::Preview
-                            ? part.manifold.Simplify(kPreviewLinearDeflection)
-                            : part.manifold;
-                        return manifold_part_mesh(mesh, part.part_id, context);
-                    }
-                    return tessellate_brep_part_mesh(part.shape, part.part_id, context, quality);
-                })
-            });
-        }
-        if (in_flight.empty()) {
-            if (next_part == parts.size()) break;
-            throw EvalError("part mesh scheduler cannot admit one mesh under the configured memory budget");
-        }
-        InFlightMesh completed = std::move(in_flight.front());
-        in_flight.erase(in_flight.begin());
-        ecky::PartMesh mesh = completed.result.get();
-        if (staged_cache) {
-            staged_cache->write(completed.identity, mesh);
+            if (staged_cache) {
+                staged_cache->write(identities[index], mesh);
+                std::lock_guard<std::mutex> lock(context.mutex);
+                ++context.cache_write_count;
+            }
+            meshes[index] = std::move(mesh);
             std::lock_guard<std::mutex> lock(context.mutex);
-            ++context.cache_write_count;
+            ++context.mesh_build_count;
+            context.part_mesh_evidence[part.part_id] = {
+                identities[index], static_cast<std::uint64_t>(meshes[index]->triangles.size())};
         }
-        meshes[completed.part_index] = std::move(mesh);
-        std::lock_guard<std::mutex> lock(context.mutex);
-        ++context.mesh_build_count;
-        context.part_mesh_evidence[parts[completed.part_index].part_id] = {
-            completed.identity, static_cast<std::uint64_t>(meshes[completed.part_index]->triangles.size())};
+    } else if (!missing_parts.empty()) {
+        ecky::PartMeshMemoryBudget memory_budget(configured_part_mesh_memory_budget_bytes());
+        std::mutex queue_mutex;
+        std::condition_variable queue_cv;
+        std::vector<CompletedMeshJob> completed_jobs;
+        std::vector<std::thread> workers;
+        std::size_t next_missing = 0;
+        std::size_t in_flight_count = 0;
+        std::exception_ptr first_error;
+
+        const auto launch_ready = [&]() {
+            while (next_missing < missing_parts.size() &&
+                   in_flight_count < context.mesh_outer_worker_budget) {
+                const std::size_t index = missing_parts[next_missing];
+                auto lease = memory_budget.try_reserve(kPartMeshReservationBytes);
+                if (!lease.has_value()) break;
+                ++next_missing;
+                ++in_flight_count;
+                const ShapeRecord part = parts[index];
+                const std::string identity = identities[index];
+                const bool capture_tri = out_triangulated_shapes != nullptr;
+                workers.emplace_back([part, index, identity, quality, capture_tri, &context,
+                                      lease = std::move(*lease), &queue_mutex, &queue_cv,
+                                      &completed_jobs]() mutable {
+                    CompletedMeshJob job;
+                    job.part_index = index;
+                    job.identity = identity;
+                    try {
+                        if (part.kind == ShapeRecord::Kind::Manifold) {
+                            const manifold::Manifold m = quality == PartMeshQuality::Preview
+                                ? part.manifold.Simplify(kPreviewLinearDeflection)
+                                : part.manifold;
+                            job.mesh = manifold_part_mesh(m, part.part_id, context);
+                        } else {
+                            TopoDS_Shape tri_shape;
+                            job.mesh = tessellate_brep_part_mesh(
+                                part.shape, part.part_id, context, quality,
+                                capture_tri ? &tri_shape : nullptr);
+                            if (capture_tri && !tri_shape.IsNull()) {
+                                job.triangulated_shape = std::move(tri_shape);
+                            }
+                        }
+                    } catch (...) {
+                        job.error = std::current_exception();
+                    }
+                    // Release memory lease before notifying scheduler so waiting parts admit immediately.
+                    lease = ecky::PartMeshMemoryBudget::Lease{};
+                    {
+                        std::lock_guard<std::mutex> lock(queue_mutex);
+                        completed_jobs.push_back(std::move(job));
+                    }
+                    queue_cv.notify_one();
+                });
+            }
+        };
+
+        while (next_missing < missing_parts.size() || in_flight_count > 0) {
+            if (!first_error) launch_ready();
+            if (in_flight_count == 0) {
+                if (first_error || next_missing == missing_parts.size()) break;
+                throw EvalError("part mesh scheduler cannot admit one mesh under the configured memory budget");
+            }
+            std::vector<CompletedMeshJob> drained;
+            {
+                std::unique_lock<std::mutex> lock(queue_mutex);
+                queue_cv.wait(lock, [&]() { return !completed_jobs.empty(); });
+                drained.swap(completed_jobs);
+            }
+            for (CompletedMeshJob& job : drained) {
+                --in_flight_count;
+                if (job.error) {
+                    if (!first_error) first_error = job.error;
+                    continue;
+                }
+                if (staged_cache) {
+                    staged_cache->write(job.identity, *job.mesh);
+                    std::lock_guard<std::mutex> lock(context.mutex);
+                    ++context.cache_write_count;
+                }
+                if (out_triangulated_shapes != nullptr && job.triangulated_shape.has_value()) {
+                    (*out_triangulated_shapes)[job.part_index] = std::move(*job.triangulated_shape);
+                }
+                meshes[job.part_index] = std::move(*job.mesh);
+                std::lock_guard<std::mutex> lock(context.mutex);
+                ++context.mesh_build_count;
+                context.part_mesh_evidence[parts[job.part_index].part_id] = {
+                    job.identity, static_cast<std::uint64_t>(meshes[job.part_index]->triangles.size())};
+            }
+        }
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+        if (first_error) std::rethrow_exception(first_error);
     }
 
     std::vector<ecky::PartMesh> result;
@@ -9387,21 +10289,25 @@ std::string read_text_file(const fs::path& path) {
     return buffer.str();
 }
 
+std::string format_error_json(
+    const std::string& klass,
+    const std::string& code,
+    const std::string& message,
+    const std::string& details
+) {
+    return "{\"class\":" + quote_json_string(klass) +
+        ",\"code\":" + quote_json_string(code) +
+        ",\"message\":" + quote_json_string(message) +
+        ",\"details\":" + quote_json_string(details) + "}";
+}
+
 void write_error_json(
     const std::string& klass,
     const std::string& code,
     const std::string& message,
     const std::string& details
 ) {
-    std::cerr << "{\"class\":";
-    std::cerr << quote_json_string(klass);
-    std::cerr << ",\"code\":";
-    std::cerr << quote_json_string(code);
-    std::cerr << ",\"message\":";
-    std::cerr << quote_json_string(message);
-    std::cerr << ",\"details\":";
-    std::cerr << quote_json_string(details);
-    std::cerr << "}" << std::endl;
+    std::cerr << format_error_json(klass, code, message, details) << std::endl;
 }
 
 void run_occt_export_stage(
@@ -9421,109 +10327,13 @@ void run_occt_export_stage(
     }
 }
 
-int run(int argc, char** argv, ExecutionContext& context) {
-    context.worker_budget = configured_worker_budget();
-    context.parallel_policy = configured_parallel_policy();
-    context.report_started_at = std::chrono::steady_clock::now();
-    context.set_stage("parse-arguments");
-    fs::path plan_path;
-    fs::path profile_request_path;
-    fs::path drawing_request_path;
-    bool preview = false;
-    constexpr const char* usage = "usage: direct-occt-runner (--plan PLAN [--preview] | --derive-profile REQUEST.json | --project-drawing REQUEST.json) --out DIR";
-    fs::path out_dir;
-    for (int index = 1; index < argc; ++index) {
-        std::string arg = argv[index];
-        if (arg == "--help") {
-            std::cout << "direct-occt-runner --plan PLAN --out DIR\n"
-                         "direct-occt-runner --derive-profile REQUEST.json --out DIR\n"
-                         "direct-occt-runner --project-drawing REQUEST.json --out DIR\n";
-            return 0;
-        }
-        if (arg == "--version") {
-            std::cout << "direct-occt-runner 0.1.0\n";
-            return 0;
-        }
-        if (arg == "--plan" && index + 1 < argc) {
-            plan_path = argv[++index];
-            continue;
-        }
-        if (arg == "--derive-profile" && index + 1 < argc) {
-            profile_request_path = argv[++index];
-            continue;
-        }
-        if (arg == "--project-drawing" && index + 1 < argc) {
-            drawing_request_path = argv[++index];
-            continue;
-        }
-        if (arg == "--preview") {
-            preview = true;
-            continue;
-        }
-        if (arg == "--out" && index + 1 < argc) {
-            out_dir = argv[++index];
-            continue;
-        }
-        throw ParseError(usage);
-    }
-
-    const int selected_modes = static_cast<int>(!plan_path.empty()) +
-                              static_cast<int>(!profile_request_path.empty()) +
-                              static_cast<int>(!drawing_request_path.empty());
-    if (selected_modes != 1 || out_dir.empty() || (preview && plan_path.empty())) {
-        throw ParseError(usage);
-    }
-
-    std::error_code runner_path_error;
-    const fs::path runner_path = fs::canonical(fs::path(argv[0]), runner_path_error);
-    if (runner_path_error) {
-        throw IoError("cannot resolve running Direct OCCT binary for cache identity: " +
-                      runner_path_error.message());
-    }
-    context.runner_binary_digest = "sha256:" + ecky::sha256_hex(read_binary_file(runner_path));
-
-    if (!profile_request_path.empty()) {
-        context.set_stage("read-profile-request");
-        std::string request_text = read_text_file(profile_request_path);
-        yyjson_read_err request_error;
-        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> request_document(
-            yyjson_read_opts(request_text.data(), request_text.size(), YYJSON_READ_NOFLAG, nullptr,
-                             &request_error),
-            yyjson_doc_free);
-        if (!request_document) {
-            throw ParseError("profile request JSON parse failed at byte " +
-                             std::to_string(request_error.pos) + ": " +
-                             std::string(request_error.msg ? request_error.msg : "unknown parse error"));
-        }
-        const ProfileDerivationRequest request = parse_profile_derivation_request(
-            yyjson_doc_get_root(request_document.get()));
-        context.set_stage("derive-exact-profile");
-        derive_exact_profile(request, out_dir);
-        context.set_stage("complete");
-        return 0;
-    }
-
-    if (!drawing_request_path.empty()) {
-        context.set_stage("read-drawing-projection-request");
-        std::string request_text = read_text_file(drawing_request_path);
-        yyjson_read_err request_error;
-        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> request_document(
-            yyjson_read_opts(request_text.data(), request_text.size(), YYJSON_READ_NOFLAG, nullptr,
-                             &request_error),
-            yyjson_doc_free);
-        if (!request_document) {
-            throw ParseError("drawing projection request JSON parse failed at byte " +
-                             std::to_string(request_error.pos) + ": " +
-                             std::string(request_error.msg ? request_error.msg : "unknown parse error"));
-        }
-        const ProfileDrawingRequest request = parse_profile_drawing_request(
-            yyjson_doc_get_root(request_document.get()));
-        context.set_stage("project-exact-drawing");
-        project_exact_drawing(request, out_dir);
-        context.set_stage("complete");
-        return 0;
-    }
-
+int execute_plan_request(
+    const fs::path& plan_path,
+    const fs::path& out_dir,
+    bool preview,
+    const std::optional<fs::path>& cache_root,
+    ExecutionContext& context
+) {
     context.set_stage("read-plan");
     std::string plan_text = read_text_file(plan_path);
     context.set_stage("parse-plan");
@@ -9540,9 +10350,11 @@ int run(int argc, char** argv, ExecutionContext& context) {
     }
     const Plan plan = parse_plan(yyjson_doc_get_root(document.get()));
     configure_mesh_parallelism_budget(plan.parts.size(), context);
-    const std::optional<fs::path> cache_root = selective_cache_root();
     std::optional<ecky::RenderCacheTransaction> cache_transaction;
-    if (cache_root.has_value()) cache_transaction.emplace(*cache_root);
+    if (cache_root.has_value()) {
+        fs::create_directories(*cache_root);
+        cache_transaction.emplace(*cache_root);
+    }
     context.set_stage("evaluate-plan");
     const std::vector<ShapeRecord> parts = evaluate_plan(
         plan, cache_root, cache_transaction ? &*cache_transaction : nullptr, context);
@@ -9550,13 +10362,48 @@ int run(int argc, char** argv, ExecutionContext& context) {
     // A completed boolean can still contain invalid topology. Validate final
     // analytic parts before writing artifacts or committing the cache transaction.
     context.set_stage("validate-export-parts");
-    for (const ShapeRecord& part : parts) {
-        if (part.kind == ShapeRecord::Kind::Shape &&
-            (part.shape.IsNull() || !BRepCheck_Analyzer(part.shape).IsValid())) {
-            throw EvalError(
-                "Direct OCCT part `" + part.part_id +
-                "` has an invalid BRep; inspect boolean overlaps and coincident surfaces"
-            );
+    if (parts.size() > 1 && context.worker_budget > 1) {
+        std::atomic<std::size_t> next_index{0};
+        std::mutex error_mutex;
+        std::exception_ptr first_error;
+        const std::size_t worker_count = std::min<std::size_t>(
+            parts.size(), context.worker_budget);
+        std::vector<std::thread> workers;
+        workers.reserve(worker_count);
+        for (std::size_t w = 0; w < worker_count; ++w) {
+            workers.emplace_back([&]() {
+                while (true) {
+                    const std::size_t i = next_index.fetch_add(1);
+                    if (i >= parts.size()) break;
+                    const ShapeRecord& part = parts[i];
+                    if (part.kind != ShapeRecord::Kind::Shape) continue;
+                    try {
+                        if (part.shape.IsNull() || !BRepCheck_Analyzer(part.shape).IsValid()) {
+                            throw EvalError(
+                                "Direct OCCT part `" + part.part_id +
+                                "` has an invalid BRep; inspect boolean overlaps and coincident surfaces"
+                            );
+                        }
+                    } catch (...) {
+                        std::lock_guard<std::mutex> lock(error_mutex);
+                        if (!first_error) first_error = std::current_exception();
+                    }
+                }
+            });
+        }
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+        if (first_error) std::rethrow_exception(first_error);
+    } else {
+        for (const ShapeRecord& part : parts) {
+            if (part.kind == ShapeRecord::Kind::Shape &&
+                (part.shape.IsNull() || !BRepCheck_Analyzer(part.shape).IsValid())) {
+                throw EvalError(
+                    "Direct OCCT part `" + part.part_id +
+                    "` has an invalid BRep; inspect boolean overlaps and coincident surfaces"
+                );
+            }
         }
     }
 
@@ -9609,9 +10456,10 @@ int run(int argc, char** argv, ExecutionContext& context) {
     // Every part contributes one immutable triangle stream. Analytic BRep parts
     // tessellate through the bounded/cacheable OCCT path; mesh-domain parts copy
     // their canonical Manifold triangles without a remesh or cross-part union.
+    std::vector<std::optional<TopoDS_Shape>> production_triangulated_shapes;
     std::vector<ecky::PartMesh> part_meshes = build_part_meshes(
         plan, parts, cache_root, cache_transaction ? &*cache_transaction : nullptr,
-        context, PartMeshQuality::Production);
+        context, PartMeshQuality::Production, &production_triangulated_shapes);
     std::vector<const ecky::PartMesh*> preview_meshes;
     preview_meshes.reserve(part_meshes.size());
     for (const ecky::PartMesh& mesh : part_meshes) preview_meshes.push_back(&mesh);
@@ -9636,73 +10484,88 @@ int run(int argc, char** argv, ExecutionContext& context) {
         return part.kind == ShapeRecord::Kind::Manifold;
     });
 
+    // Build private TShape copies for STEP export before launching concurrent
+    // post-meshReady export/topology workers so STEPControl_Writer never shares
+    // mutable OCCT topology flags with BRepMesh or topology queries.
+    std::vector<TopoDS_Shape> step_export_shapes;
     if (!mesh_only) {
         context.set_stage("assemble-export-shape");
-        std::vector<TopoDS_Shape> export_shapes;
-        export_shapes.reserve(parts.size());
+        step_export_shapes.reserve(parts.size());
         for (const ShapeRecord& part : parts) {
             if (part.kind == ShapeRecord::Kind::Manifold) {
-                export_shapes.push_back(tessellated_step_shape_from_manifold(part.manifold));
+                step_export_shapes.push_back(tessellated_step_shape_from_manifold(part.manifold));
                 std::lock_guard<std::mutex> lock(context.mutex);
                 ++context.tessellated_step_part_count;
             } else {
-                export_shapes.push_back(part.shape);
+                step_export_shapes.push_back(
+                    BRepBuilderAPI_Copy(part.shape, Standard_False, Standard_False).Shape());
             }
         }
-        run_occt_export_stage("write-step", [&]() {
-            StageExecutionTimer stage_timer(context, "export");
-            write_step_file(step_path, export_shapes);
-        }, context);
     }
 
-// Write per-part binary STL files so multipart export (3MF / zip) has
-// distinct geometry per part instead of duplicating the merged mesh. Same
-// adaptive tessellation policy as the merged preview/export path.
-    if (parts.size() > 1) {
+    const auto run_step_export = [&]() {
+        if (mesh_only) return;
+        run_occt_export_stage("write-step", [&]() {
+            StageExecutionTimer stage_timer(context, "export");
+            write_step_file(step_path, step_export_shapes);
+        }, context);
+    };
+
+    const auto run_part_stl_export = [&]() {
+        if (parts.size() <= 1) return;
         const fs::path parts_dir = out_dir / "parts";
         fs::create_directories(parts_dir);
         for (std::size_t i = 0; i < parts.size(); ++i) {
             std::string name = parts[i].part_id;
-            if (name.empty()) {
-                name = parts[i].label;
-            }
-            if (name.empty()) {
-                name = "part_" + std::to_string(i);
-            }
+            if (name.empty()) name = parts[i].label;
+            if (name.empty()) name = "part_" + std::to_string(i);
             const fs::path part_stl = parts_dir / (name + ".stl");
             run_occt_export_stage("write-part-stl:" + name, [&]() {
                 StageExecutionTimer stage_timer(context, "export");
                 write_part_mesh_stl_file(part_stl, {&part_meshes[i]});
             }, context);
         }
-    }
-    context.set_stage("write-topology");
-    const auto topology_started = std::chrono::steady_clock::now();
-    const std::map<std::string, std::string> source_geometry_digests =
-        write_topology_report(
+    };
+
+    const auto run_topology_export = [&]() {
+        context.set_stage("write-topology");
+        write_both_topology_reports(
             topology_path,
+            analysis_boundary_path,
             plan,
             parts,
+            production_triangulated_shapes,
             kStlLinearDeflection,
             stl_angular_deflection_for_linear(kStlLinearDeflection),
             cache_root,
             cache_transaction ? &*cache_transaction : nullptr,
-            context, "topology");
-    context.topology_elapsed_ms = elapsed_ms_since(topology_started);
-    context.set_stage("write-analysis-boundary");
-    const auto analysis_started = std::chrono::steady_clock::now();
-    write_topology_report(
-        analysis_boundary_path,
-        plan,
-        parts,
-        kAnalysisBoundaryLinearDeflection,
-        kAnalysisBoundaryAngularDeflection,
-        cache_root,
-        cache_transaction ? &*cache_transaction : nullptr,
-        context,
-        "analysisBoundary",
-        source_geometry_digests);
-    context.analysis_boundary_elapsed_ms = elapsed_ms_since(analysis_started);
+            context,
+            /*already_validated=*/true);
+    };
+
+    if (context.worker_budget > 1) {
+        std::mutex export_error_mutex;
+        std::exception_ptr export_error;
+        const auto guarded = [&](auto&& fn) {
+            try {
+                fn();
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(export_error_mutex);
+                if (!export_error) export_error = std::current_exception();
+            }
+        };
+        std::thread step_thread([&]() { guarded(run_step_export); });
+        std::thread part_stl_thread([&]() { guarded(run_part_stl_export); });
+        guarded(run_topology_export);
+        if (step_thread.joinable()) step_thread.join();
+        if (part_stl_thread.joinable()) part_stl_thread.join();
+        if (export_error) std::rethrow_exception(export_error);
+    } else {
+        run_step_export();
+        run_part_stl_export();
+        run_topology_export();
+    }
+
     emit_render_progress("publishing", 0, 0);
     context.set_stage("write-stage-report");
     write_stage_report(stage_report_path, context);
@@ -9712,6 +10575,271 @@ int run(int argc, char** argv, ExecutionContext& context) {
     }
     context.set_stage("complete");
     return 0;
+}
+
+int run_serve_loop(const std::string& runner_binary_digest) {
+    std::cout << "ecky-serve-ready\n" << std::flush;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+
+        ExecutionContext req_context;
+        req_context.runner_binary_digest = runner_binary_digest;
+        req_context.worker_budget = configured_worker_budget();
+        req_context.parallel_policy = configured_parallel_policy();
+        req_context.report_started_at = std::chrono::steady_clock::now();
+        req_context.set_stage("parse-serve-request");
+
+        int exit_code = 0;
+        std::string error_json;
+        struct ServeOverrideGuard {
+            ~ServeOverrideGuard() {
+                g_render_progress_override.store(-1, std::memory_order_relaxed);
+                g_cache_budget_override.store(-1, std::memory_order_relaxed);
+            }
+        } override_guard;
+
+        try {
+            yyjson_read_err json_error;
+            std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+                yyjson_read_opts(line.data(), line.size(), YYJSON_READ_NOFLAG, nullptr, &json_error),
+                yyjson_doc_free);
+            if (!doc) {
+                throw ParseError("serve request JSON parse failed");
+            }
+            yyjson_val* root = yyjson_doc_get_root(doc.get());
+            if (!root || !yyjson_is_obj(root)) {
+                throw ParseError("serve request must be a JSON object");
+            }
+            yyjson_val* plan_val = yyjson_obj_get(root, "plan");
+            yyjson_val* out_val = yyjson_obj_get(root, "out");
+            if (!plan_val || !yyjson_is_str(plan_val) || !out_val || !yyjson_is_str(out_val)) {
+                throw ParseError("serve request requires string fields `plan` and `out`");
+            }
+            const fs::path plan_path(yyjson_get_str(plan_val));
+            const fs::path out_dir(yyjson_get_str(out_val));
+            yyjson_val* preview_val = yyjson_obj_get(root, "preview");
+            const bool preview = preview_val && yyjson_is_bool(preview_val) && yyjson_get_bool(preview_val);
+
+            std::optional<fs::path> cache_root;
+            yyjson_val* cache_val = yyjson_obj_get(root, "cacheDir");
+            if (cache_val && yyjson_is_str(cache_val)) {
+                const char* raw_cache = yyjson_get_str(cache_val);
+                if (raw_cache && *raw_cache) cache_root = fs::path(raw_cache);
+            }
+            yyjson_val* progress_val = yyjson_obj_get(root, "renderProgress");
+            if (progress_val && yyjson_is_bool(progress_val)) {
+                g_render_progress_override.store(
+                    yyjson_get_bool(progress_val) ? 1 : 0, std::memory_order_relaxed);
+            }
+            yyjson_val* workers_val = yyjson_obj_get(root, "workers");
+            if (workers_val && yyjson_is_uint(workers_val)) {
+                const auto parsed = static_cast<unsigned long>(yyjson_get_uint(workers_val));
+                req_context.worker_budget = static_cast<std::uint32_t>(
+                    std::clamp<unsigned long>(parsed, 1, 64));
+            }
+            yyjson_val* policy_val = yyjson_obj_get(root, "parallelPolicy");
+            if (policy_val && yyjson_is_str(policy_val)) {
+                const std::string policy_str(yyjson_get_str(policy_val));
+                if (policy_str == "adaptive") {
+                    req_context.parallel_policy = ParallelPolicy::Adaptive;
+                } else if (policy_str == "outer-only") {
+                    req_context.parallel_policy = ParallelPolicy::OuterOnly;
+                } else if (!policy_str.empty()) {
+                    throw ParseError(
+                        "parallelPolicy must be `outer-only` or `adaptive`");
+                }
+            }
+            yyjson_val* cache_bytes_val = yyjson_obj_get(root, "cacheBytes");
+            if (cache_bytes_val && yyjson_is_uint(cache_bytes_val)) {
+                g_cache_budget_override.store(
+                    static_cast<std::int64_t>(yyjson_get_uint(cache_bytes_val)),
+                    std::memory_order_relaxed);
+            }
+
+            exit_code = execute_plan_request(
+                plan_path, out_dir, preview, cache_root, req_context);
+        } catch (const ParseError& error) {
+            exit_code = 1;
+            error_json = format_error_json("parse_error", "parse_failed", error.what(), error.what());
+        } catch (const SchemaError& error) {
+            exit_code = 2;
+            error_json = format_error_json("schema_error", "schema_mismatch", error.what(), error.what());
+        } catch (const EvalError& error) {
+            exit_code = 3;
+            std::string message = error.what();
+            std::string code = "validation_failed";
+            if (message.find("unsupported direct OCCT op `") != std::string::npos) {
+                code = "unsupported_op";
+            } else if (message.find("supports exact `target-id:` / `target-ids:` selectors only") !=
+                           std::string::npos ||
+                       message.find("got unsupported selector payload") != std::string::npos ||
+                       message.find("does not recognize `:") != std::string::npos ||
+                       message.find("keywords unsupported yet") != std::string::npos) {
+                code = "unsupported_selector_form";
+            }
+            error_json = format_error_json("validation_error", code, message, message);
+        } catch (const IoError& error) {
+            exit_code = 4;
+            error_json = format_error_json("io_error", "io_failed", error.what(), error.what());
+        } catch (const OcctRuntimeError& error) {
+            exit_code = 5;
+            error_json = format_error_json("runtime_error", "occt_command_failed", error.what(), error.what());
+        } catch (const StdFail_NotDone& error) {
+            exit_code = 5;
+            const char* raw_message = error.GetMessageString();
+            std::string message = "Direct OCCT stage `" + req_context.stage() +
+                "` failed: " + (raw_message ? raw_message : "unknown OCCT failure");
+            error_json = format_error_json("runtime_error", "occt_not_done", message, message);
+        } catch (const Standard_Failure& error) {
+            exit_code = 5;
+            const char* raw_message = error.GetMessageString();
+            std::string message = "Direct OCCT stage `" + req_context.stage() +
+                "` failed: " + (raw_message ? raw_message : "unknown OCCT failure");
+            error_json = format_error_json("runtime_error", "occt_failure", message, message);
+        } catch (const std::exception& error) {
+            exit_code = 10;
+            error_json = format_error_json("internal_error", "internal_failure", error.what(), error.what());
+        }
+
+        std::cout.flush();
+        std::fflush(stdout);
+        const bool recycle_worker = req_context.tessellated_step_part_count > 0;
+        if (recycle_worker) {
+            std::cout << "ecky-serve-recycle\n";
+        }
+        if (error_json.empty()) {
+            std::cout << "ecky-serve-done " << exit_code << '\n' << std::flush;
+        } else {
+            std::cout << "ecky-serve-done " << exit_code << ' ' << error_json << '\n' << std::flush;
+        }
+        // Recycle the worker process after writing a tessellated AP242 STEP
+        // file so the OS reclaims the intentionally leaked STEPControl_Writer.
+        if (recycle_worker) {
+            break;
+        }
+    }
+    return 0;
+}
+
+int run(int argc, char** argv, ExecutionContext& context) {
+    context.worker_budget = configured_worker_budget();
+    context.parallel_policy = configured_parallel_policy();
+    context.report_started_at = std::chrono::steady_clock::now();
+    context.set_stage("parse-arguments");
+    fs::path plan_path;
+    fs::path profile_request_path;
+    fs::path drawing_request_path;
+    bool preview = false;
+    bool serve = false;
+    constexpr const char* usage = "usage: direct-occt-runner (--serve | (--plan PLAN [--preview] | --derive-profile REQUEST.json | --project-drawing REQUEST.json) --out DIR)";
+    fs::path out_dir;
+    for (int index = 1; index < argc; ++index) {
+        std::string arg = argv[index];
+        if (arg == "--help") {
+            std::cout << "direct-occt-runner --plan PLAN --out DIR\n"
+                         "direct-occt-runner --derive-profile REQUEST.json --out DIR\n"
+                         "direct-occt-runner --project-drawing REQUEST.json --out DIR\n"
+                         "direct-occt-runner --serve\n";
+            return 0;
+        }
+        if (arg == "--version") {
+            std::cout << "direct-occt-runner 0.1.0\n";
+            return 0;
+        }
+        if (arg == "--serve") {
+            serve = true;
+            continue;
+        }
+        if (arg == "--plan" && index + 1 < argc) {
+            plan_path = argv[++index];
+            continue;
+        }
+        if (arg == "--derive-profile" && index + 1 < argc) {
+            profile_request_path = argv[++index];
+            continue;
+        }
+        if (arg == "--project-drawing" && index + 1 < argc) {
+            drawing_request_path = argv[++index];
+            continue;
+        }
+        if (arg == "--preview") {
+            preview = true;
+            continue;
+        }
+        if (arg == "--out" && index + 1 < argc) {
+            out_dir = argv[++index];
+            continue;
+        }
+        throw ParseError(usage);
+    }
+
+    const int selected_modes = static_cast<int>(serve) +
+                              static_cast<int>(!plan_path.empty()) +
+                              static_cast<int>(!profile_request_path.empty()) +
+                              static_cast<int>(!drawing_request_path.empty());
+    if (selected_modes != 1 || (!serve && out_dir.empty()) ||
+        (serve && (!out_dir.empty() || preview)) || (preview && plan_path.empty())) {
+        throw ParseError(usage);
+    }
+
+    std::error_code runner_path_error;
+    const fs::path runner_path = fs::canonical(fs::path(argv[0]), runner_path_error);
+    if (runner_path_error) {
+        throw IoError("cannot resolve running Direct OCCT binary for cache identity: " +
+                      runner_path_error.message());
+    }
+    context.runner_binary_digest = "sha256:" + ecky::sha256_hex(read_binary_file(runner_path));
+
+    if (serve) {
+        return run_serve_loop(context.runner_binary_digest);
+    }
+
+    if (!profile_request_path.empty()) {
+        context.set_stage("read-profile-request");
+        std::string request_text = read_text_file(profile_request_path);
+        yyjson_read_err request_error;
+        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> request_document(
+            yyjson_read_opts(request_text.data(), request_text.size(), YYJSON_READ_NOFLAG, nullptr,
+                             &request_error),
+            yyjson_doc_free);
+        if (!request_document) {
+            throw ParseError("profile request JSON parse failed at byte " +
+                             std::to_string(request_error.pos) + ": " +
+                             std::string(request_error.msg ? request_error.msg : "unknown parse error"));
+        }
+        const ProfileDerivationRequest request = parse_profile_derivation_request(
+            yyjson_doc_get_root(request_document.get()));
+        context.set_stage("derive-exact-profile");
+        derive_exact_profile(request, out_dir);
+        context.set_stage("complete");
+        return 0;
+    }
+
+    if (!drawing_request_path.empty()) {
+        context.set_stage("read-drawing-projection-request");
+        std::string request_text = read_text_file(drawing_request_path);
+        yyjson_read_err request_error;
+        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> request_document(
+            yyjson_read_opts(request_text.data(), request_text.size(), YYJSON_READ_NOFLAG, nullptr,
+                             &request_error),
+            yyjson_doc_free);
+        if (!request_document) {
+            throw ParseError("drawing projection request JSON parse failed at byte " +
+                             std::to_string(request_error.pos) + ": " +
+                             std::string(request_error.msg ? request_error.msg : "unknown parse error"));
+        }
+        const ProfileDrawingRequest request = parse_profile_drawing_request(
+            yyjson_doc_get_root(request_document.get()));
+        context.set_stage("project-exact-drawing");
+        project_exact_drawing(request, out_dir);
+        context.set_stage("complete");
+        return 0;
+    }
+
+    const std::optional<fs::path> cache_root = selective_cache_root();
+    return execute_plan_request(plan_path, out_dir, preview, cache_root, context);
 }
 
 }  // namespace

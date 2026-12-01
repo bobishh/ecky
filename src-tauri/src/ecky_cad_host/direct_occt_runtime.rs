@@ -648,20 +648,24 @@ pub(crate) fn render_core_program_runtime_bundle_with_tier(
             }
         }
         DirectOcctRenderTier::Production => {
-            let geometry_hash = direct_occt_geometry_hash(
+            let effective_params =
+                super::direct_occt_executor::effective_program_parameters(program, parameters);
+            let planned = super::direct_occt::plan_core_program_with_params_and_bindings(
                 program,
+                &effective_params,
+            )?;
+            let geometry_hash = direct_occt_geometry_hash_for_plan(
+                &planned.plan,
                 &params_json,
-                parameters,
                 cad_text_font_path,
                 app,
             )?;
             match read_cached_direct_occt_geometry(app, &geometry_hash, &bundle_dir)? {
                 Some(outcome) => outcome,
                 None => match with_direct_occt_text_font_path(cad_text_font_path, || {
-                    super::direct_occt_executor::export_core_program_step_stl_with_params_runner_first(
-                        program,
-                        parameters,
-                        layout,
+                    super::direct_occt_executor::export_planned_step_stl_with_bindings(
+                        &planned,
+                        &effective_params,
                         &bundle_dir,
                         app,
                     )
@@ -2246,6 +2250,49 @@ fn content_hash_with_runtime_inputs(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RunnerDigestCacheKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn direct_occt_runner_binary_digest(runner_path: &Path) -> AppResult<[u8; 32]> {
+    static CACHE: OnceLock<Mutex<HashMap<RunnerDigestCacheKey, [u8; 32]>>> = OnceLock::new();
+    let cache_key = fs::metadata(runner_path)
+        .ok()
+        .filter(|meta| meta.len() > 64 * 1024)
+        .map(|meta| RunnerDigestCacheKey {
+            path: runner_path.to_path_buf(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        });
+    if let Some(key) = &cache_key {
+        if let Ok(cache) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+            if let Some(digest) = cache.get(key) {
+                return Ok(*digest);
+            }
+        }
+    }
+    let runner_bytes = fs::read(runner_path).map_err(|err| {
+        AppError::persistence(format!(
+            "Cannot read Direct OCCT runner '{}' for geometry cache identity: {}",
+            runner_path.display(),
+            err
+        ))
+    })?;
+    let digest: [u8; 32] = Sha256::digest(&runner_bytes).into();
+    if let Some(key) = cache_key {
+        if let Ok(mut cache) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+            if cache.len() >= 16 {
+                cache.clear();
+            }
+            cache.insert(key, digest);
+        }
+    }
+    Ok(digest)
+}
+
 fn direct_occt_geometry_hash(
     program: &CoreProgram,
     params_json: &str,
@@ -2253,31 +2300,36 @@ fn direct_occt_geometry_hash(
     cad_text_font_path: Option<&str>,
     app: &dyn PathResolver,
 ) -> AppResult<String> {
-    let plan = super::direct_occt::plan_core_program_with_params(program, parameters)?;
+    let effective_params =
+        super::direct_occt_executor::effective_program_parameters(program, parameters);
+    let plan = super::direct_occt::plan_core_program_with_params(program, &effective_params)?;
+    direct_occt_geometry_hash_for_plan(&plan, params_json, cad_text_font_path, app)
+}
+
+fn direct_occt_geometry_hash_for_plan(
+    plan: &super::direct_occt::OcctPlan,
+    params_json: &str,
+    cad_text_font_path: Option<&str>,
+    app: &dyn PathResolver,
+) -> AppResult<String> {
     let runner_path = super::direct_occt_runner::discover_direct_occt_runner_with_mode(app, true)
         .ok_or_else(|| {
         AppError::render("Direct OCCT runner unavailable for geometry cache identity.")
     })?;
-    let runner_bytes = fs::read(&runner_path).map_err(|err| {
-        AppError::persistence(format!(
-            "Cannot read Direct OCCT runner '{}' for geometry cache identity: {}",
-            runner_path.display(),
-            err
-        ))
-    })?;
+    let runner_digest = direct_occt_runner_binary_digest(&runner_path)?;
     let mut hasher = Sha256::new();
     hasher.update(DIRECT_OCCT_GEOMETRY_CACHE_SCHEMA.as_bytes());
     hasher.update(b"|plan|");
     hasher.update(format!("{plan:#?}").as_bytes());
     hasher.update(b"|params|");
     hasher.update(params_json.as_bytes());
-    hasher.update(b"|runner|");
-    hasher.update(runner_bytes);
+    hasher.update(b"|runner-sha256|");
+    hasher.update(runner_digest);
     if let Some(cad_text_font_path) = normalized_cad_text_font_path(cad_text_font_path) {
         hasher.update(b"|font|");
         hasher.update(cad_text_font_path.as_bytes());
     }
-    hash_direct_occt_import_payloads(&mut hasher, &plan)?;
+    hash_direct_occt_import_payloads(&mut hasher, plan)?;
     Ok(format!("{:x}", hasher.finalize()))
 }
 

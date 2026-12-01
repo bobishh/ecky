@@ -140,14 +140,14 @@ pub(crate) fn eval_core_stringish_with_locals(
     runtime::eval_core_stringish_with_locals(node, param_names, env)
 }
 
-fn core_program_uses_ecky_rust_only_cad_ops(program: &CoreProgram) -> bool {
+pub(crate) fn core_program_uses_ecky_rust_only_cad_ops(program: &CoreProgram) -> bool {
     program
         .parts
         .iter()
         .any(|part| core_node_uses_ecky_rust_only_cad_ops(&part.root))
 }
 
-fn core_program_uses_direct_occt_required_cad_ops(program: &CoreProgram) -> bool {
+pub(crate) fn core_program_uses_direct_occt_required_cad_ops(program: &CoreProgram) -> bool {
     program
         .parts
         .iter()

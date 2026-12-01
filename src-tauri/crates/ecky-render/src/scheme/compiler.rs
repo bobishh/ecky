@@ -147,8 +147,31 @@ pub fn compile_to_legacy_source(source: &str) -> CoreResult<String> {
 }
 
 pub fn compile_to_core_program(source: &str) -> CoreResult<CoreProgram> {
+    const COMPILED_PROGRAM_CACHE_CAPACITY: usize = 16;
+    static COMPILED_PROGRAM_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(String, CoreProgram)>>,
+    > = std::sync::OnceLock::new();
+
+    let cache = COMPILED_PROGRAM_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((_, program)) = guard.iter().rev().find(|(cached, _)| cached == source) {
+            return Ok(program.clone());
+        }
+    }
+
     validate_source_budget_before_steel(source)?;
-    compile_to_core_program_on_guarded_stack(source)
+    let program = compile_to_core_program_on_guarded_stack(source)?;
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(cached, _)| cached == source) {
+            guard.remove(pos);
+        }
+        if guard.len() >= COMPILED_PROGRAM_CACHE_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back((source.to_owned(), program.clone()));
+    }
+    Ok(program)
 }
 
 /// Parser/emitter roundtrip for source-authoring tools. Unlike

@@ -1324,6 +1324,7 @@ fn resolve_dispatch_backend(
 #[allow(clippy::too_many_arguments)]
 fn try_render_direct_occt_ecky_ir(
     macro_code: &str,
+    precompiled_program: Option<crate::ecky_core_ir::CoreProgram>,
     parameters: &DesignParams,
     effective_dialect: &MacroDialect,
     previous_manifest: Option<&ModelManifest>,
@@ -1357,9 +1358,12 @@ fn try_render_direct_occt_ecky_ir(
             };
             with_runner_progress(reporter, || {
                 with_runner_cancellation(cancellation, || {
-                    let program = match crate::ecky_scheme::compile_to_core_program(&macro_code) {
-                        Ok(program) => program,
-                        Err(_) => return Ok(None),
+                    let program = match precompiled_program {
+                        Some(program) => program,
+                        None => match crate::ecky_scheme::compile_to_core_program(&macro_code) {
+                            Ok(program) => program,
+                            Err(_) => return Ok(None),
+                        },
                     };
                     let program = crate::topology_target_ids::rebind_program_tagged_selectors(
                         &program,
@@ -1402,6 +1406,10 @@ fn try_render_direct_occt_ecky_ir(
 /// Returns `Ok(None)` when no mesh geometry must cross into OCCT.
 fn try_render_hybrid_poly_brep(
     macro_code: &str,
+    precompiled: Option<(
+        crate::ecky_core_ir::CoreProgram,
+        Vec<crate::ecky_ir::poly_partition::PartPartition>,
+    )>,
     parameters: &DesignParams,
     config: &RenderConfigSnapshot,
     app: &dyn PathResolver,
@@ -1413,12 +1421,18 @@ fn try_render_hybrid_poly_brep(
 
     // Compile + partition analysis needs the large stack (deep trees).
     run_direct_occt_with_large_stack("hybrid-partition", move || {
-        let program = match crate::ecky_scheme::try_compile_to_core_program(&macro_code_owned) {
-            Some(Ok(program)) => program,
-            _ => return Ok(None),
+        let (program, partitions) = match precompiled {
+            Some(pair) => pair,
+            None => {
+                let program =
+                    match crate::ecky_scheme::try_compile_to_core_program(&macro_code_owned) {
+                        Some(Ok(program)) => program,
+                        _ => return Ok(None),
+                    };
+                let partitions = crate::ecky_ir::poly_partition::analyze_program(&program);
+                (program, partitions)
+            }
         };
-
-        let partitions = crate::ecky_ir::poly_partition::analyze_program(&program);
         if !crate::ecky_ir::poly_partition::requires_poly_brep_bridge(&partitions) {
             return Ok(None);
         }
@@ -2484,10 +2498,36 @@ fn render_model_unlocked(
         _ => None,
     };
     let dispatch_source = lowered.as_deref().unwrap_or(macro_code);
-    let direct_occt_capability = if dispatch_backend == GeometryBackend::EckyRust
+    let direct_occt_ready = if dispatch_backend == GeometryBackend::EckyRust
         && effective_dialect == MacroDialect::EckyIrV0
     {
-        Some(crate::runtime_capabilities::probe_direct_occt_runtime(app))
+        match crate::ecky_cad_host::direct_occt_runner::discover_direct_occt_runner_with_mode(
+            app, true,
+        ) {
+            // Skip spawning an upfront `--version` probe subprocess for real
+            // compiled native binaries; execution itself surfaces any launch
+            // failure. Small test stub scripts still probe normally.
+            Some(path) if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 64 * 1024 => true,
+            _ => crate::runtime_capabilities::probe_direct_occt_runtime(app).available,
+        }
+    } else {
+        false
+    };
+
+    let precompiled_ecky = if dispatch_backend == GeometryBackend::EckyRust
+        && effective_dialect == MacroDialect::EckyIrV0
+    {
+        let source_owned = macro_code.to_string();
+        run_direct_occt_with_large_stack("compile-ecky", move || {
+            Ok(
+                crate::ecky_scheme::try_compile_to_core_program(&source_owned)
+                    .and_then(Result::ok)
+                    .map(|program| {
+                        let partitions = crate::ecky_ir::poly_partition::analyze_program(&program);
+                        (program, partitions)
+                    }),
+            )
+        })?
     } else {
         None
     };
@@ -2501,18 +2541,27 @@ fn render_model_unlocked(
     // the solidified poly BRep.
     if dispatch_backend == GeometryBackend::EckyRust && effective_dialect == MacroDialect::EckyIrV0
     {
-        if let Some(hybrid_bundle) =
-            try_render_hybrid_poly_brep(macro_code, parameters, config, app)?
-        {
-            return finalize_render_bundle(hybrid_bundle, parameters, post_processing, app)
-                .map_err(|err| {
-                    attach_diagnostic_context(
-                        err,
-                        Some(macro_code),
-                        parameters,
-                        Some("render:hybrid"),
-                    )
-                });
+        let needs_hybrid = precompiled_ecky.as_ref().is_some_and(|(_, partitions)| {
+            crate::ecky_ir::poly_partition::requires_poly_brep_bridge(partitions)
+        });
+        if needs_hybrid {
+            if let Some(hybrid_bundle) = try_render_hybrid_poly_brep(
+                macro_code,
+                precompiled_ecky.clone(),
+                parameters,
+                config,
+                app,
+            )? {
+                return finalize_render_bundle(hybrid_bundle, parameters, post_processing, app)
+                    .map_err(|err| {
+                        attach_diagnostic_context(
+                            err,
+                            Some(macro_code),
+                            parameters,
+                            Some("render:hybrid"),
+                        )
+                    });
+            }
         }
     }
     let result = match dispatch_backend {
@@ -2522,30 +2571,37 @@ fn render_model_unlocked(
             // ops, the mesh renderer is the designated handler regardless of
             // which config backend was selected.
             let uses_mesh_only_ops = effective_dialect == MacroDialect::EckyIrV0
-                && crate::ecky_ir::source_uses_ecky_rust_only_cad_ops(macro_code);
-            let pure_mesh_source = effective_dialect == MacroDialect::EckyIrV0
-                && source_partitions_are_all_pure_mesh(macro_code);
+                && match precompiled_ecky.as_ref() {
+                    Some((program, _)) => {
+                        crate::ecky_ir::core_program_uses_ecky_rust_only_cad_ops(program)
+                    }
+                    None => crate::ecky_ir::source_uses_ecky_rust_only_cad_ops(macro_code),
+                };
+            let pure_mesh_source =
+                precompiled_ecky
+                    .as_ref()
+                    .is_some_and(|(program, partitions)| {
+                        !program.parts.is_empty()
+                            && partitions.iter().all(|partition| {
+                                partition.strategy
+                                    == crate::ecky_ir::poly_partition::PartRenderStrategy::PureMesh
+                            })
+                    });
             let mesh_only_redirect =
                 resolved_backend != GeometryBackend::EckyRust || uses_mesh_only_ops;
             let uses_direct_occt_required = effective_dialect == MacroDialect::EckyIrV0
-                && crate::ecky_ir::source_uses_direct_occt_required_cad_ops(macro_code);
-            let direct_occt_plan_detail = if effective_dialect == MacroDialect::EckyIrV0 {
-                direct_occt_plan_diagnostic(macro_code, parameters).err()
-            } else {
-                Some("Direct OCCT planner runs only for `.ecky` source.".to_string())
-            };
-            let direct_occt_plannable = direct_occt_plan_detail.is_none();
-            let direct_occt_ready = direct_occt_capability
-                .as_ref()
-                .is_some_and(|capability| capability.available);
+                && match precompiled_ecky.as_ref() {
+                    Some((program, _)) => {
+                        crate::ecky_ir::core_program_uses_direct_occt_required_cad_ops(program)
+                    }
+                    None => crate::ecky_ir::source_uses_direct_occt_required_cad_ops(macro_code),
+                };
             let direct_attempt = if pure_mesh_source {
                 Ok(None)
-            } else if direct_occt_capability
-                .as_ref()
-                .is_some_and(|capability| capability.available)
-            {
+            } else if direct_occt_ready {
                 try_render_direct_occt_ecky_ir(
                     macro_code,
+                    precompiled_ecky.map(|(program, _)| program),
                     parameters,
                     &effective_dialect,
                     previous_manifest,
@@ -2587,6 +2643,12 @@ fn render_model_unlocked(
                             app,
                         )
                     } else {
+                        let direct_occt_plan_detail = if effective_dialect == MacroDialect::EckyIrV0
+                        {
+                            direct_occt_plan_diagnostic(macro_code, parameters).err()
+                        } else {
+                            Some("Direct OCCT planner runs only for `.ecky` source.".to_string())
+                        };
                         let planner_detail = direct_occt_plan_detail
                             .as_deref()
                             .unwrap_or("Direct OCCT planner reason unavailable.");
@@ -2625,6 +2687,13 @@ fn render_model_unlocked(
                             app,
                         )
                     } else {
+                        let direct_occt_plan_detail = if effective_dialect == MacroDialect::EckyIrV0
+                        {
+                            direct_occt_plan_diagnostic(macro_code, parameters).err()
+                        } else {
+                            Some("Direct OCCT planner runs only for `.ecky` source.".to_string())
+                        };
+                        let direct_occt_plannable = direct_occt_plan_detail.is_none();
                         let mut details = if direct_occt_ready && direct_occt_plannable {
                             String::from("Direct OCCT native render failed.")
                         } else {
@@ -2679,21 +2748,6 @@ fn render_model_unlocked(
         .map_err(|err| attach_diagnostic_context(err, Some(macro_code), parameters, Some("render")))
         .and_then(|bundle| persist_authored_source_digest(bundle, macro_code, parameters, app))
         .and_then(|bundle| finalize_render_bundle(bundle, parameters, post_processing, app))
-}
-
-fn source_partitions_are_all_pure_mesh(source: &str) -> bool {
-    let Some(result) = crate::ecky_scheme::try_compile_to_core_program(source) else {
-        return false;
-    };
-    let Ok(program) = result else {
-        return false;
-    };
-    !program.parts.is_empty()
-        && crate::ecky_ir::poly_partition::analyze_program(&program)
-            .iter()
-            .all(|partition| {
-                partition.strategy == crate::ecky_ir::poly_partition::PartRenderStrategy::PureMesh
-            })
 }
 
 fn source_has_selector_tags(source: &str) -> bool {
