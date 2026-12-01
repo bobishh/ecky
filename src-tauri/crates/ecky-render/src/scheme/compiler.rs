@@ -146,30 +146,111 @@ pub fn compile_to_legacy_source(source: &str) -> CoreResult<String> {
     Ok(emit_program(&program))
 }
 
+fn core_program_within_node_budget(program: &CoreProgram, limit: usize) -> bool {
+    let mut stack: Vec<&CoreNode> = Vec::new();
+    for part in &program.parts {
+        stack.push(&part.root);
+    }
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if visited > limit {
+            return false;
+        }
+        match &node.kind {
+            CoreNodeKind::Literal(_) | CoreNodeKind::Reference(_) => {}
+            CoreNodeKind::Build { bindings, result } => {
+                for binding in bindings {
+                    stack.push(&binding.value);
+                }
+                stack.push(result);
+            }
+            CoreNodeKind::Let { bindings, body } => {
+                for binding in bindings {
+                    stack.push(&binding.value);
+                }
+                stack.push(body);
+            }
+            CoreNodeKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                stack.push(condition);
+                stack.push(then_branch);
+                stack.push(else_branch);
+            }
+            CoreNodeKind::Call { args, keywords, .. } => {
+                for arg in args {
+                    stack.push(arg);
+                }
+                for keyword in keywords {
+                    if let crate::core_ir::CoreKeywordValue::Expr(expr) = &keyword.value {
+                        stack.push(expr);
+                    }
+                }
+            }
+            CoreNodeKind::Range { start, end } => {
+                stack.push(start);
+                stack.push(end);
+            }
+            CoreNodeKind::Map { sources, body, .. } => {
+                for source in sources {
+                    stack.push(source);
+                }
+                stack.push(body);
+            }
+            CoreNodeKind::Apply { args, list, .. } => {
+                for arg in args {
+                    stack.push(arg);
+                }
+                stack.push(list);
+            }
+            CoreNodeKind::List(items) | CoreNodeKind::Group(items) => {
+                for item in items {
+                    stack.push(item);
+                }
+            }
+        }
+    }
+    true
+}
+
 pub fn compile_to_core_program(source: &str) -> CoreResult<CoreProgram> {
-    const COMPILED_PROGRAM_CACHE_CAPACITY: usize = 16;
+    const COMPILED_PROGRAM_CACHE_CAPACITY: usize = 4;
+    const COMPILED_PROGRAM_CACHE_MAX_SOURCE_BYTES: usize = 256 * 1024;
+    const COMPILED_PROGRAM_CACHE_MAX_NODES: usize = 4_096;
     static COMPILED_PROGRAM_CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::VecDeque<(String, CoreProgram)>>,
     > = std::sync::OnceLock::new();
 
-    let cache = COMPILED_PROGRAM_CACHE
-        .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some((_, program)) = guard.iter().rev().find(|(cached, _)| cached == source) {
-            return Ok(program.clone());
+    let cacheable_source = source.len() <= COMPILED_PROGRAM_CACHE_MAX_SOURCE_BYTES;
+    if cacheable_source {
+        let cache = COMPILED_PROGRAM_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some((_, program)) = guard.iter().rev().find(|(cached, _)| cached == source) {
+                return Ok(program.clone());
+            }
         }
     }
 
     validate_source_budget_before_steel(source)?;
     let program = compile_to_core_program_on_guarded_stack(source)?;
-    if let Ok(mut guard) = cache.lock() {
-        if let Some(pos) = guard.iter().position(|(cached, _)| cached == source) {
-            guard.remove(pos);
+    if cacheable_source
+        && core_program_within_node_budget(&program, COMPILED_PROGRAM_CACHE_MAX_NODES)
+    {
+        let cache = COMPILED_PROGRAM_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if let Some(pos) = guard.iter().position(|(cached, _)| cached == source) {
+                guard.remove(pos);
+            }
+            if guard.len() >= COMPILED_PROGRAM_CACHE_CAPACITY {
+                guard.pop_front();
+            }
+            guard.push_back((source.to_owned(), program.clone()));
         }
-        if guard.len() >= COMPILED_PROGRAM_CACHE_CAPACITY {
-            guard.pop_front();
-        }
-        guard.push_back((source.to_owned(), program.clone()));
     }
     Ok(program)
 }
@@ -7682,98 +7763,139 @@ fn parse_expanded_fancy_list_node(
                 ));
             }
             let count = parse_positive_count(&args[0], "`lorenz-points` count")?;
-            let mut x = number_literal_node(0.1, next_node, span);
-            let mut y = number_literal_node(0.0, next_node, span);
-            let mut z = number_literal_node(0.0, next_node, span);
-            for _ in 0..count {
-                let sigma = number_literal_node(10.0, next_node, span);
-                let rho = number_literal_node(28.0, next_node, span);
-                let beta = div_number_node(
-                    number_literal_node(8.0, next_node, span),
-                    number_literal_node(3.0, next_node, span),
-                    next_node,
-                    span,
-                );
-                let dx = mul_number_node(
-                    sigma,
-                    sub_number_node(y.clone(), x.clone(), next_node, span),
-                    next_node,
-                    span,
-                );
-                let dy = sub_number_node(
-                    mul_number_node(
-                        x.clone(),
-                        sub_number_node(rho, z.clone(), next_node, span),
-                        next_node,
-                        span,
-                    ),
-                    y.clone(),
-                    next_node,
-                    span,
-                );
-                let dz = sub_number_node(
-                    mul_number_node(x.clone(), y.clone(), next_node, span),
-                    mul_number_node(beta, z.clone(), next_node, span),
-                    next_node,
-                    span,
-                );
-                x = add_number_node(
-                    x,
-                    mul_number_node(parse(&args[1], next_node)?, dx, next_node, span),
-                    next_node,
-                    span,
-                );
-                y = add_number_node(
-                    y,
-                    mul_number_node(parse(&args[1], next_node)?, dy, next_node, span),
-                    next_node,
-                    span,
-                );
-                z = add_number_node(
-                    z,
-                    mul_number_node(parse(&args[1], next_node)?, dz, next_node, span),
-                    next_node,
-                    span,
-                );
+            if let Ok(dt) = expr_number_value(&args[1], "`lorenz-points` dt") {
                 let scale = parse(&args[2], next_node)?;
-                points.push(bounded_point3_node(
-                    mul_number_node(
+                let mut x = 0.1_f64;
+                let mut y = 0.0_f64;
+                let mut z = 0.0_f64;
+                let sigma = 10.0_f64;
+                let rho = 28.0_f64;
+                let beta = 8.0_f64 / 3.0_f64;
+                for _ in 0..count {
+                    let dx = sigma * (y - x);
+                    let dy = x * (rho - z) - y;
+                    let dz = x * y - beta * z;
+                    x += dt * dx;
+                    y += dt * dy;
+                    z += dt * dz;
+                    points.push(bounded_point3_node(
+                        mul_number_node(
+                            scale.clone(),
+                            number_literal_node(x / 30.0, next_node, span),
+                            next_node,
+                            span,
+                        ),
+                        mul_number_node(
+                            scale.clone(),
+                            number_literal_node(y / 30.0, next_node, span),
+                            next_node,
+                            span,
+                        ),
+                        mul_number_node(
+                            scale.clone(),
+                            number_literal_node(z / 50.0, next_node, span),
+                            next_node,
+                            span,
+                        ),
                         scale.clone(),
-                        div_number_node(
+                        next_node,
+                        span,
+                    ));
+                }
+            } else {
+                let mut x = number_literal_node(0.1, next_node, span);
+                let mut y = number_literal_node(0.0, next_node, span);
+                let mut z = number_literal_node(0.0, next_node, span);
+                for _ in 0..count {
+                    let sigma = number_literal_node(10.0, next_node, span);
+                    let rho = number_literal_node(28.0, next_node, span);
+                    let beta = div_number_node(
+                        number_literal_node(8.0, next_node, span),
+                        number_literal_node(3.0, next_node, span),
+                        next_node,
+                        span,
+                    );
+                    let dx = mul_number_node(
+                        sigma,
+                        sub_number_node(y.clone(), x.clone(), next_node, span),
+                        next_node,
+                        span,
+                    );
+                    let dy = sub_number_node(
+                        mul_number_node(
                             x.clone(),
-                            number_literal_node(30.0, next_node, span),
+                            sub_number_node(rho, z.clone(), next_node, span),
                             next_node,
                             span,
                         ),
+                        y.clone(),
                         next_node,
                         span,
-                    ),
-                    mul_number_node(
-                        scale.clone(),
-                        div_number_node(
-                            y.clone(),
-                            number_literal_node(30.0, next_node, span),
+                    );
+                    let dz = sub_number_node(
+                        mul_number_node(x.clone(), y.clone(), next_node, span),
+                        mul_number_node(beta, z.clone(), next_node, span),
+                        next_node,
+                        span,
+                    );
+                    x = add_number_node(
+                        x,
+                        mul_number_node(parse(&args[1], next_node)?, dx, next_node, span),
+                        next_node,
+                        span,
+                    );
+                    y = add_number_node(
+                        y,
+                        mul_number_node(parse(&args[1], next_node)?, dy, next_node, span),
+                        next_node,
+                        span,
+                    );
+                    z = add_number_node(
+                        z,
+                        mul_number_node(parse(&args[1], next_node)?, dz, next_node, span),
+                        next_node,
+                        span,
+                    );
+                    let scale = parse(&args[2], next_node)?;
+                    points.push(bounded_point3_node(
+                        mul_number_node(
+                            scale.clone(),
+                            div_number_node(
+                                x.clone(),
+                                number_literal_node(30.0, next_node, span),
+                                next_node,
+                                span,
+                            ),
                             next_node,
                             span,
                         ),
-                        next_node,
-                        span,
-                    ),
-                    mul_number_node(
-                        scale.clone(),
-                        div_number_node(
-                            z.clone(),
-                            number_literal_node(50.0, next_node, span),
+                        mul_number_node(
+                            scale.clone(),
+                            div_number_node(
+                                y.clone(),
+                                number_literal_node(30.0, next_node, span),
+                                next_node,
+                                span,
+                            ),
                             next_node,
                             span,
                         ),
+                        mul_number_node(
+                            scale.clone(),
+                            div_number_node(
+                                z.clone(),
+                                number_literal_node(50.0, next_node, span),
+                                next_node,
+                                span,
+                            ),
+                            next_node,
+                            span,
+                        ),
+                        scale,
                         next_node,
                         span,
-                    ),
-                    scale,
-                    next_node,
-                    span,
-                ));
+                    ));
+                }
             }
         }
         "rossler-points" => {
@@ -14272,6 +14394,24 @@ mod tests {
         assert!(
             debug_size < 100_000,
             "henon-points duplicated recurrence AST: {debug_size} debug bytes"
+        );
+    }
+
+    #[test]
+    fn lorenz_points_compilation_stays_linear_in_point_count() {
+        let program = compile_to_core_program_from_expanded_ast(
+            r#"
+            (model
+              (part body
+                (path (lorenz-points 12 0.01 18))))
+            "#,
+        )
+        .expect("compile");
+
+        let debug_size = format!("{program:?}").len();
+        assert!(
+            debug_size < 100_000,
+            "lorenz-points duplicated recurrence AST: {debug_size} debug bytes"
         );
     }
 
