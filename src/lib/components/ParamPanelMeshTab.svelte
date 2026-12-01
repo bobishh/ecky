@@ -4,15 +4,11 @@
   let {
     outlineEnabled = true,
     topologyMode = 'mesh',
-    selectionMode = 'orbit',
     onViewerDisplayChange,
-    onViewerSelectionModeChange,
   }: {
     outlineEnabled?: boolean;
     topologyMode?: TopologyMode;
-    selectionMode?: 'orbit' | 'select' | 'measure';
     onViewerDisplayChange?: (display: { outlineEnabled: boolean; topologyMode: TopologyMode }) => void;
-    onViewerSelectionModeChange?: (mode: 'orbit' | 'select' | 'measure') => void;
   } = $props();
 </script>
 
@@ -37,20 +33,6 @@
     >
       {topologyModeLabel(topologyMode)}
     </button>
-  </div>
-
-  <div class="section-label">INTERACTION</div>
-  <div class="mesh-settings__controls">
-    {#each ['orbit', 'select', 'measure'] as mode}
-      <button
-        class="mesh-setting"
-        class:mesh-setting-active={selectionMode === mode}
-        aria-pressed={selectionMode === mode}
-        onclick={() => onViewerSelectionModeChange?.(mode as 'orbit' | 'select' | 'measure')}
-      >
-        {mode.toUpperCase()}
-      </button>
-    {/each}
   </div>
 </section>
 

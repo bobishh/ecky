@@ -223,9 +223,6 @@ import {
     resolveActivePreviewView,
   } from './lib/modelRuntime/previewViews';
   import {
-    provenanceOverlayControls,
-  } from './lib/modelRuntime/ownershipSections';
-  import {
     ensureSemanticManifest,
     materializeControlViews,
   } from './lib/modelRuntime/semanticControls';
@@ -1011,7 +1008,6 @@ import {
   let lastViewportContextKey = $state<string | null>(null);
   let viewerOutlineEnabled = $state(true);
   let viewerTopologyMode = $state<TopologyMode>('mesh');
-  let viewerMode = $state<'orbit' | 'select' | 'measure'>('orbit');
   let showNewProjectChooser = $state(false);
   let showNewProjectImport = $state(false);
   let campaignDefinitions = $state<CampaignDefinitionSummary[]>([]);
@@ -1766,7 +1762,7 @@ import {
   const hasParameterDraft = $derived.by(() => hasActiveParameterDraft($parameterDraft));
   const rawContextManifest = $derived(sessionModelManifest ?? activeVersionMessage?.modelManifest ?? null);
   const contextParamValues = $derived(
-    viewerMode === 'select' || rawContextManifest?.sourceKind === 'importedFcstd'
+    rawContextManifest?.sourceKind === 'importedFcstd'
       ? sharedDraftParameters
       : ($paramPanelState.params || {}),
   );
@@ -1808,30 +1804,10 @@ import {
   const effectivePreviewTransforms = $derived.by<Record<string, ImportedPreviewTransform>>(
     () => mergePreviewTransforms(importedPreviewTransforms, authoredPreviewTransforms),
   );
-  const overlaySelectedPart = $derived.by(() => contextState.overlaySelectedPart);
-  const overlayPreviewOnly = $derived.by(() => contextState.overlayPreviewOnly);
   const availableControlViews = $derived.by<MaterializedSemanticView[]>(
     () => contextState.availableControlViews,
   );
   const activeControlView = $derived.by(() => contextState.activeControlView);
-  const exactProvenanceOverlayControls = $derived.by(() =>
-    provenanceOverlayControls({
-      manifest: activeModelManifest,
-      runtime: activeArtifactBundle,
-      fields: effectiveUiSpec.fields || [],
-      parameters: sharedDraftParameters,
-      target: selectedTarget,
-    }),
-  );
-  const overlayControls = $derived.by(() =>
-    exactProvenanceOverlayControls.length > 0
-      ? exactProvenanceOverlayControls
-      : contextState.overlayControls,
-  );
-  const enableViewportContextOverlay = $derived(
-    viewerMode === 'select' && exactProvenanceOverlayControls.length > 0,
-  );
-  const overlayAdvisories = $derived.by(() => contextState.overlayAdvisories);
   const activeMeasurementCallout = $derived.by(() => contextState.activeMeasurementCallout);
   $effect(() => {
     activeControlViewId = contextState.resolvedActiveControlViewId;
@@ -5907,13 +5883,7 @@ import {
     });
   });
 
-  function handleTargetSelect(
-    target: ContextSelectionTarget | null,
-    options?: { allowMissReset?: boolean },
-  ) {
-    if (!target && viewerMode === 'select' && !options?.allowMissReset) {
-      return;
-    }
+  function handleTargetSelect(target: ContextSelectionTarget | null) {
     const nextTarget = target ?? createGlobalContextTarget(activeModelManifest);
     const partId = deriveSelectedPartId(nextTarget);
     selectedContextTargetId = nextTarget?.targetId ?? null;
@@ -5924,7 +5894,7 @@ import {
 
   function handlePartSelect(partId: string | null) {
     if (!partId) {
-      handleTargetSelect(null, { allowMissReset: true });
+      handleTargetSelect(null);
       return;
     }
     const nextTarget =
@@ -6427,11 +6397,8 @@ ${detail}`,
                 onFemOverlayError={(message) => session.setError(message)}
                 {femDisplay}
                 manifestParts={(hasSketchPreview || activeNativeRender) ? [] : activeModelManifest?.parts ?? []}
-                edgeTargets={hasSketchPreview ? sketchPreview?.artifactBundle?.edgeTargets ?? [] : activeNativeRender ? [] : activeArtifactBundle?.edgeTargets ?? []}
-                faceTargets={hasSketchPreview ? sketchPreview?.artifactBundle?.faceTargets ?? [] : activeNativeRender ? [] : activeArtifactBundle?.faceTargets ?? []}
                 selectionTargets={(hasSketchPreview || activeNativeRender) ? [] : contextSelectionTargets}
                 selectedTarget={(hasSketchPreview || activeNativeRender) ? null : selectedTarget}
-                searchQuery={(hasSketchPreview || activeNativeRender) ? '' : sharedContextSearchQuery}
                 outlineEnabled={viewerOutlineEnabled}
                 persistedCameraState={(hasSketchPreview || activeNativeRender) ? null : persistedViewportCameraState}
                 selectedPartId={(hasSketchPreview || activeNativeRender) ? null : selectedPartId}
@@ -6440,12 +6407,6 @@ ${detail}`,
                 {ghostIsolatedSiblings}
                 onExitIsolation={() => { isolatedPartId = null; }}
                 onToggleGhostIsolatedSiblings={() => { ghostIsolatedSiblings = !ghostIsolatedSiblings; }}
-                overlayPartLabel={(hasSketchPreview || activeNativeRender) ? null : selectedTarget?.label ?? overlaySelectedPart?.label ?? null}
-                overlayPartEditable={(hasSketchPreview || activeNativeRender) ? false : selectedTarget?.editable ?? overlaySelectedPart?.editable ?? false}
-                overlayPreviewOnly={(hasSketchPreview || activeNativeRender) ? false : overlayPreviewOnly}
-                showContextOverlay={!activeNativeRender && enableViewportContextOverlay}
-                overlayControls={(hasSketchPreview || activeNativeRender) ? [] : overlayControls}
-                overlayAdvisories={(hasSketchPreview || activeNativeRender) ? [] : overlayAdvisories}
                 activeMeasurementCallout={(hasSketchPreview || activeNativeRender) ? null : activeMeasurementCallout}
                 previewTransforms={(hasSketchPreview || activeNativeRender) ? {} : effectivePreviewTransforms}
                 {parameterGhostStlUrl}
@@ -6459,11 +6420,6 @@ ${detail}`,
                 onDragHandleChange={handleDragHandleChange}
                 onApplyParameterDraft={applyUnifiedParameterDraft}
                 onCancelParameterDraft={cancelUnifiedParameterDraft}
-                viewerMode={!componentPlacementPreview && !hasSketchPreview && !activeNativeRender ? viewerMode : 'orbit'}
-                onViewerModeChange={!componentPlacementPreview && !hasSketchPreview && !activeNativeRender && hasRenderableModel ? (mode) => { viewerMode = mode; } : undefined}
-                onOverlayChange={handleSemanticControlChange}
-                onControlFocusChange={(focus) => focusedMeasurementControl = focus}
-                onSearchQueryChange={(query) => sharedContextSearchQuery = query}
                 onSelectTarget={handleTargetSelect}
                 onCameraStateChange={handleVisibleViewerCameraChange}
                 onModelLoaded={handleVisibleViewerLoaded}
@@ -6519,23 +6475,11 @@ ${detail}`,
                 modelKey={hiddenViewerSpec?.targetKey ?? null}
                 stlUrl={hiddenViewerSpec?.stlUrl ?? null}
                 viewerAssets={hiddenViewerSpec?.viewerAssets ?? []}
-                edgeTargets={[]}
-                faceTargets={[]}
                 selectionTargets={[]}
                 selectedTarget={null}
-                searchQuery=""
                 selectedPartId={null}
-                overlayPartLabel={null}
-                overlayPartEditable={false}
-                overlayPreviewOnly={false}
-                showContextOverlay={false}
-                overlayControls={[]}
-                overlayAdvisories={[]}
                 activeMeasurementCallout={null}
                 previewTransforms={{}}
-                viewerMode="orbit"
-                onControlFocusChange={() => { focusedMeasurementControl = null; }}
-                onSearchQueryChange={() => {}}
                 onSelectTarget={() => {}}
                 onCameraStateChange={() => {}}
                 onModelLoaded={handleHiddenViewerLoaded}
@@ -6934,12 +6878,10 @@ ${detail}`,
           macroCode={viewportCodeWorkingCopyAligned ? $workingCopy.macroCode : activeVersionMessage?.output?.macroCode ?? ''}
           outlineEnabled={viewerOutlineEnabled}
           topologyMode={viewerTopologyMode}
-          selectionMode={viewerMode}
           onViewerDisplayChange={(display) => {
             viewerOutlineEnabled = display.outlineEnabled;
             viewerTopologyMode = display.topologyMode;
           }}
-          onViewerSelectionModeChange={(mode) => viewerMode = mode}
           onShowCode={() => {
             void openVersionCodeModal({
               code: $workingCopy.macroCode,

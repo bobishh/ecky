@@ -1196,7 +1196,6 @@
               stlUrl={versionLoupe.previewUrl}
               viewerAssets={versionLoupe.viewerAssets}
               manifestParts={versionLoupe.modelManifest?.parts ?? []}
-              showContextOverlay={false}
               onModelLoadError={setVersionLoupeLoadError}
             />
           </div>

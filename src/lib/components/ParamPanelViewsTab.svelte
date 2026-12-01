@@ -90,8 +90,6 @@
     activeViewRelations,
     filteredSemanticSections,
     selectedPart,
-    isSelectMode,
-    selectionTargetCount,
     highlightedParamKey,
     onSelectControlView,
     onOpenCreateViewComposer,
@@ -190,8 +188,6 @@
     activeViewRelations: ActiveViewRelation[];
     filteredSemanticSections: SemanticSection[];
     selectedPart: PartBinding | null;
-    isSelectMode: boolean;
-    selectionTargetCount: number;
     highlightedParamKey: string | null;
     onSelectControlView?: (viewId: string | null) => void;
     onOpenCreateViewComposer?: () => void;
@@ -490,8 +486,6 @@
   <div class="no-params">
     {selectedPart
       ? 'No semantic controls are mapped to this part yet. Open RAW for fallback.'
-      : isSelectMode && selectionTargetCount > 1
-        ? 'Multiple face targets found. Select one in viewport; fallback waits for explicit target.'
-        : 'No semantic controls match your search.'}
+      : 'No semantic controls match your search.'}
   </div>
 {/if}

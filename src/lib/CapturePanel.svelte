@@ -858,7 +858,6 @@
         <Viewer
           modelKey={activePreviewModelKey}
           stlUrl={activePreviewUrl}
-          showContextOverlay={false}
           cropBoxEnabled={captureScanActive && cropEnabled && !guideMode && !planePickerActive && !surfaceTrimActive}
           cropBoxMode={cropMode}
           {cropBounds}

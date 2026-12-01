@@ -1217,6 +1217,15 @@ endsolid mock
     await page.getByRole('button', { name: /(PARAMS|Parameters)/i }).click();
     await expect(page.locator('.param-panel')).toBeVisible({ timeout: 10000 });
     await expect(page.getByPlaceholder('Search controls...')).toBeVisible();
+    await expect(page.locator('.viewer-mode-bar')).toHaveCount(0);
+    await expect(page.locator('.viewer-part-overlay')).toHaveCount(0);
+    await expect(page.locator('.viewer-dimension-guide')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'MESH', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'OUTLINE', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'ORBIT', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'SELECT', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'MEASURE', exact: true })).toHaveCount(0);
 
     await page.getByRole('button', { name: /EDIT CONTROLS/i }).click();
     await expect(page.getByRole('button', { name: /READ FROM MACRO/i })).toBeVisible();

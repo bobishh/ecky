@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { open } from '@tauri-apps/plugin-dialog';
   import { convertFileSrc } from '@tauri-apps/api/core';
   import { onDestroy, onMount, untrack } from 'svelte';
   import * as THREE from 'three';
@@ -11,36 +10,25 @@
   import ViewportTransmutation from './ViewportTransmutation.svelte';
   import { estimateBase64Bytes, profileLog } from './debug/profiler';
   import type {
-    Advisory,
     DesignParams,
-    ParamValue,
     PartBinding,
-    UiField,
     ViewerAsset,
-    ViewerEdgeTarget,
-    ViewerFaceTarget,
     ViewportCameraState,
   } from './types/domain';
-  import {
-    shouldDisplayViewportControlList,
-    type MeasurementControlFocus,
-    type ResolvedMeasurementCallout,
-    type ContextSelectionTarget,
+  import type {
+    ResolvedMeasurementCallout,
+    ContextSelectionTarget,
   } from './modelRuntime/contextualEditing';
   import type { ImportedPreviewTransform } from './modelRuntime/importedRuntime';
-  import type { MaterializedSemanticControl } from './modelRuntime/semanticControls';
   import {
-    cycleTopologyMode,
     meshTopologyOpacity,
     meshTopologyVisible,
-    topologyModeLabel,
     type TopologyMode,
   } from './viewerDisplayMode';
   import { resolveViewerTone, type ViewerTone } from './viewerLook';
   import { resolveViewerAssetUrl } from './viewerAssetUrl';
   import { resolveViewerClipPlanes } from './viewerCameraPolicy';
-  import { materializeViewerTopology } from './viewerTopologyBudget';
-  import { shouldHandleSelectionClick, shouldHandleViewerClick } from './viewerInteraction';
+  import { shouldHandleViewerClick } from './viewerInteraction';
   import { prepareStlDisplayGeometry } from './viewerStlNormals';
   import {
     captureSurfaceAnchorFromIntersection,
@@ -73,11 +61,8 @@
     stlUrl = null,
     viewerAssets = [],
     manifestParts = [],
-    edgeTargets = [],
-    faceTargets = [],
     selectionTargets = [],
     selectedTarget = null,
-    searchQuery = '',
     outlineEnabled = true,
     selectedPartId = null,
     isolatedPartId = null,
@@ -85,12 +70,6 @@
     ghostIsolatedSiblings = true,
     onExitIsolation,
     onToggleGhostIsolatedSiblings,
-    overlayPartLabel = null,
-    overlayPartEditable = false,
-    overlayPreviewOnly = false,
-    showContextOverlay = true,
-    overlayControls = [],
-    overlayAdvisories = [],
     activeMeasurementCallout = null,
     previewTransforms = {},
     parameterGhostStlUrl = null,
@@ -110,8 +89,6 @@
     busyPhase = null,
     busyText = null,
     topologyMode = 'mesh',
-    viewerMode = 'orbit',
-    onViewerModeChange,
     persistedCameraState = null,
     cropBoxEnabled = false,
     cropBoxMode = 'translate',
@@ -140,10 +117,7 @@
     femMeshPreview = null,
     femDisplay = null,
     onFemOverlayError,
-    onSearchQueryChange,
     onSelectTarget,
-    onOverlayChange,
-    onControlFocusChange,
     onCameraStateChange,
     onModelLoaded,
     onModelLoadError,
@@ -161,11 +135,8 @@
     stlUrl?: string | null;
     viewerAssets?: ViewerAsset[];
     manifestParts?: PartBinding[];
-    edgeTargets?: ViewerEdgeTarget[];
-    faceTargets?: ViewerFaceTarget[];
     selectionTargets?: ContextSelectionTarget[];
     selectedTarget?: ContextSelectionTarget | null;
-    searchQuery?: string;
     outlineEnabled?: boolean;
     selectedPartId?: string | null;
     isolatedPartId?: string | null;
@@ -173,12 +144,6 @@
     ghostIsolatedSiblings?: boolean;
     onExitIsolation?: () => void;
     onToggleGhostIsolatedSiblings?: () => void;
-    overlayPartLabel?: string | null;
-    overlayPartEditable?: boolean;
-    overlayPreviewOnly?: boolean;
-    showContextOverlay?: boolean;
-    overlayControls?: MaterializedSemanticControl[];
-    overlayAdvisories?: Advisory[];
     activeMeasurementCallout?: ResolvedMeasurementCallout | null;
     previewTransforms?: Record<string, ImportedPreviewTransform>;
     parameterGhostStlUrl?: string | null;
@@ -198,8 +163,6 @@
     busyPhase?: ViewportBusyPhase;
     busyText?: string | null;
     topologyMode?: TopologyMode;
-    viewerMode?: 'orbit' | 'select' | 'measure';
-    onViewerModeChange?: (mode: 'orbit' | 'select' | 'measure') => void;
     persistedCameraState?: ViewportCameraState | null;
     cropBoxEnabled?: boolean;
     cropBoxMode?: 'translate' | 'scale';
@@ -228,10 +191,7 @@
     femMeshPreview?: FemMeshPreviewResponse | null;
     femDisplay?: FemDisplayOptions | null;
     onFemOverlayError?: (message: string) => void;
-    onSearchQueryChange?: (query: string) => void;
     onSelectTarget?: (target: ContextSelectionTarget | null) => void;
-    onOverlayChange?: (primitiveId: string, value: ParamValue) => Promise<void> | void;
-    onControlFocusChange?: (focus: MeasurementControlFocus | null) => void;
     onCameraStateChange?: (camera: ViewportCameraState) => void;
     onModelLoaded?: () => void;
     onModelLoadError?: (message: string) => void;
@@ -255,25 +215,6 @@
     topology: THREE.LineSegments<THREE.WireframeGeometry, THREE.LineBasicMaterial> | null;
     tone: ViewerTone;
     captureLayer?: 'reference' | 'generated';
-  };
-
-  type RuntimeEdge = {
-    targetId: string;
-    durableTargetId?: string | null;
-    canonicalTargetId?: string | null;
-    aliasIds: string[];
-    partId: string;
-    line: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
-  };
-
-  type RuntimeFace = {
-    targetId: string;
-    durableTargetId?: string | null;
-    canonicalTargetId?: string | null;
-    aliasIds: string[];
-    partId: string;
-    basePosition: THREE.Vector3;
-    mesh: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
   };
 
   let viewerHost: HTMLDivElement;
@@ -330,21 +271,13 @@
   } | null>(null);
   let modelRoot: THREE.Group | null = null;
   let runtimeMeshes: RuntimeMesh[] = [];
-  let runtimeEdges: RuntimeEdge[] = [];
-  let runtimeFaces: RuntimeFace[] = [];
   let animationFrameId: number | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let loadToken = 0;
   let modelStatus = $state<'empty' | 'loaded'>('empty');
-  let overlayLeft = $state(24);
-  let overlayTop = $state(24);
-  let overlayVisible = $state(false);
-  let overlayFallback = $state(true);
   let hoveredPartId = $state<string | null>(null);
-  let hoveredTargetId = $state<string | null>(null);
   let inspectedPartId = $state<string | null>(null);
   let orbitDraggedSincePointerDown = $state(false);
-  let dimensionFrame = $state<{ bottom: number; height: number; left: number; right: number; top: number; width: number } | null>(null);
   let measurementOverlay = $state<{
     badgeLeft: number;
     badgeTop: number;
@@ -391,51 +324,9 @@
   const manifestPartSignature = $derived.by(() =>
     manifestParts.map((part) => `${part.partId}:${part.label}:${part.kind}:${part.semanticRole ?? ''}`).join('|'),
   );
-  const topologyMaterialization = $derived(
-    materializeViewerTopology(edgeTargets.length, faceTargets.length),
-  );
-  const edgeTargetSignature = $derived.by(() =>
-    !topologyMaterialization.materialize
-      ? `query-only:${edgeTargets.length}`
-      :
-    edgeTargets
-      .map((target) => [
-        target.targetId,
-        target.durableTargetId ?? '',
-        target.canonicalTargetId ?? '',
-        target.partId,
-        target.start.x,
-        target.start.y,
-        target.start.z,
-        target.end.x,
-        target.end.y,
-        target.end.z,
-      ].join(':'))
-      .join('|'),
-  );
-  const faceTargetSignature = $derived.by(() =>
-    !topologyMaterialization.materialize
-      ? `query-only:${faceTargets.length}`
-      :
-    faceTargets
-      .map((target) => [
-        target.targetId,
-        target.durableTargetId ?? '',
-        target.canonicalTargetId ?? '',
-        target.partId,
-        target.center.x,
-        target.center.y,
-        target.center.z,
-        target.normal?.join(',') ?? '',
-        target.area ?? '',
-      ].join(':'))
-      .join('|'),
-  );
   const modelLoadSignature = $derived.by(
     () => `${modelKey ?? ''}::${stlUrl ?? ''}::${captureComparisonStlUrl ?? ''}::${viewerAssetSignature}::${manifestPartSignature}`,
   );
-  const showEditableCallouts = $derived(false);
-  const selectionMode = $derived.by(() => viewerMode === 'select');
   const componentPlacementUrl = $derived(componentPlacement?.stlUrl ?? null);
   const capturePickingMode = $derived.by(() => captureLandmarkMode && Boolean(captureSourceMeshContentDigest));
   const captureGuidePrimitives = $derived.by(() =>
@@ -465,9 +356,6 @@
       ? `cap:${surfaceTrimCapPreview.vertices.map(vertex => vertex.join(',')).join(';')}:${surfaceTrimCapPreview.triangles.map(triangle => triangle.join(',')).join(';')}`
       : 'no-cap',
   ].join('|'));
-  const showPartOverlay = $derived.by(
-    () => Boolean(selectedTarget && shouldDisplayViewportControlList(selectedTarget)),
-  );
 
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -494,7 +382,7 @@
     controls.target.set(...nextState.target);
     controls.update();
     updateCameraClipPlanes();
-    updateOverlayAnchor();
+    updateMeasurementOverlay();
   }
 
   function updateCameraClipPlanes() {
@@ -687,106 +575,6 @@
     applyCameraState(savedState);
     renderer.render(scene, camera);
     return results;
-  }
-
-  function asNumber(value: ParamValue | undefined, fallback = 0): number {
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? numeric : fallback;
-  }
-
-  function parseOptionalNumber(value: number | undefined): number | undefined {
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-  }
-
-  function getRangeProps(field: Extract<UiField, { type: 'range' | 'number' }>, value: ParamValue) {
-    const rawValue = Number(value);
-    const currentValue = Number.isFinite(rawValue) ? rawValue : 0;
-    let min = parseOptionalNumber(field.min) ?? 0;
-    let max = parseOptionalNumber(field.max) ?? Math.max(200, currentValue * 4);
-    if (max < min) max = min;
-    if (max === min) max = min + 1;
-    const stepCandidate = parseOptionalNumber(field.step) ?? (max - min > 50 ? 1 : 0.1);
-    const step = Number.isFinite(stepCandidate) && stepCandidate > 0 ? stepCandidate : 1;
-    return { min, max, step };
-  }
-
-  function getSelectValue(value: ParamValue): string | number | null {
-    return typeof value === 'string' || typeof value === 'number' ? value : null;
-  }
-
-  function firstSelectedPath(selected: string | string[] | null): string | null {
-    if (Array.isArray(selected)) {
-      return typeof selected[0] === 'string' ? selected[0] : null;
-    }
-    return typeof selected === 'string' ? selected : null;
-  }
-
-  function getInputValue(event: Event): string {
-    return (event.currentTarget as HTMLInputElement).value;
-  }
-
-  function getInputChecked(event: Event): boolean {
-    return (event.currentTarget as HTMLInputElement).checked;
-  }
-
-  function setFocusedControl(primitiveId: string | null, parameterKey: string | null) {
-    onControlFocusChange?.({ primitiveId, parameterKey });
-  }
-
-  function clearFocusedControl(event: MouseEvent | FocusEvent) {
-    const current = event.currentTarget as HTMLElement | null;
-    const related = (event as FocusEvent).relatedTarget as Node | null;
-    if (current && related && current.contains(related)) return;
-    onControlFocusChange?.(null);
-  }
-
-  function updateOverlayParam(primitiveId: string, value: ParamValue) {
-    if (hideModelWhileBusy) return;
-    onOverlayChange?.(primitiveId, value);
-  }
-
-  async function pickOverlayImage(primitiveId: string) {
-    try {
-      const selected = firstSelectedPath(
-        await open({
-          multiple: false,
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg'] }],
-        }),
-      );
-      if (selected) {
-        updateOverlayParam(primitiveId, selected);
-      }
-    } catch (error) {
-      console.error('Failed to pick overlay image:', error);
-    }
-  }
-
-  function overlayFieldTone(field: UiField | null) {
-    if (!field) return 'x';
-    const signature = `${field.key} ${field.label}`.toLowerCase();
-    if (signature.includes('height') || signature.includes('vertical') || signature.includes('z')) {
-      return 'z';
-    }
-    if (
-      signature.includes('depth') ||
-      signature.includes('length') ||
-      signature.includes('offset') ||
-      signature.includes('front') ||
-      signature.includes('back') ||
-      signature.includes('y')
-    ) {
-      return 'y';
-    }
-    if (
-      signature.includes('angle') ||
-      signature.includes('tilt') ||
-      signature.includes('rotate') ||
-      signature.includes('yaw') ||
-      signature.includes('pitch')
-    ) {
-      return 'angle';
-    }
-    return 'x';
   }
 
   function runtimeLocalBounds(): THREE.Box3 | null {
@@ -1091,7 +879,7 @@
 
   function rebuildDragHandles() {
     disposeDragHandles();
-    if (!scene || !modelRoot || viewerMode !== 'select' || hideModelWhileBusy) return;
+    if (!scene || !modelRoot || hideModelWhileBusy) return;
     const visibleHandles = selectVisibleDragHandles(
       dragHandles,
       selectedPartId,
@@ -1188,7 +976,7 @@
   }
 
   function hitDragHandle(event: PointerEvent): RuntimeDragHandle | null {
-    if (!renderer || !camera || dragHandleEntries.length === 0 || viewerMode !== 'select') return null;
+    if (!renderer || !camera || dragHandleEntries.length === 0) return null;
     const rect = renderer.domElement.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1229,7 +1017,7 @@
     styleDragHandles();
     syncOrbitEnabled();
     if (renderer) {
-      renderer.domElement.style.cursor = selectionMode ? 'crosshair' : 'default';
+      renderer.domElement.style.cursor = 'default';
     }
   }
 
@@ -1416,19 +1204,6 @@
     return () => { cancelled = true; };
   });
 
-  $effect(() => {
-    const root = modelRoot;
-    const targetSignature = `${edgeTargetSignature}::${faceTargetSignature}`;
-    void targetSignature;
-    if (!root) return;
-    untrack(() => {
-      attachEdgeTargets(root);
-      attachFaceTargets(root);
-      applySelectionStyles();
-      updateOverlayAnchor();
-    });
-  });
-
   const dragHandlesSignature = $derived.by(() =>
     dragHandles
       .map((handle) => `${handle.handleId}:${handle.partId}:${handle.parameterKey}:${handle.origin.join(',')}:${handle.axis.join(',')}:${handle.valuePerMm}:${handle.min ?? ''}:${handle.max ?? ''}:${handle.step ?? ''}`)
@@ -1440,7 +1215,6 @@
     void selectedPartId;
     void hiddenPartIds;
     void isolatedPartId;
-    void viewerMode;
     void hideModelWhileBusy;
     void modelStatus;
     if (!scene) return;
@@ -1454,7 +1228,7 @@
     untrack(() => {
       applySelectionStyles();
       applyParameterGhostVisibility();
-      updateOverlayAnchor();
+      updateMeasurementOverlay();
     });
   });
 
@@ -1474,16 +1248,12 @@
 
   $effect(() => {
     void previewTransforms;
-    void overlayPartLabel;
-    void showPartOverlay;
     void selectedPartId;
     void activeMeasurementCallout;
     void hideModelWhileBusy;
-    void showContextOverlay;
-    void viewerMode;
     untrack(() => {
       applyPreviewTransforms();
-      updateOverlayAnchor();
+      updateMeasurementOverlay();
       updateCaptureGuideOverlay();
     });
   });
@@ -1529,7 +1299,6 @@
   $effect(() => {
     void outlineEnabled;
     void topologyMode;
-    void viewerMode;
     void surfaceTrimActive;
     if (controls) {
       syncOrbitEnabled();
@@ -1833,11 +1602,11 @@
     if (!controls || !renderer || !scene || !camera) return;
     animationFrameId = requestAnimationFrame(animate);
     controls.update();
-    if (showContextOverlay && selectionMode && !isOrbitDragging) {
+    if (activeMeasurementCallout && !isOrbitDragging) {
       const nextKey = cameraOverlayKey();
       if (nextKey !== lastOverlayCameraKey) {
         lastOverlayCameraKey = nextKey;
-        updateOverlayAnchor();
+        updateMeasurementOverlay();
       }
     }
     renderer.render(scene, camera);
@@ -2061,7 +1830,7 @@
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height);
-    updateOverlayAnchor();
+    updateMeasurementOverlay();
     updateCaptureGuideOverlay();
   }
 
@@ -2124,12 +1893,10 @@
       scene.add(modelRoot);
       void syncFemOverlay();
       frameModel(modelRoot);
-      attachEdgeTargets(modelRoot);
-      attachFaceTargets(modelRoot);
       applyPreviewTransforms();
       applyCameraState(persistedCameraState);
       applySelectionStyles();
-      updateOverlayAnchor();
+      updateMeasurementOverlay();
       emitCameraStateChange();
       syncCropBox();
       updateCaptureGuideOverlay();
@@ -2376,11 +2143,9 @@
       scene.add(modelRoot);
       void syncFemOverlay();
       frameModel(modelRoot);
-      attachEdgeTargets(modelRoot);
-      attachFaceTargets(modelRoot);
       applyPreviewTransforms();
       applyCameraState(persistedCameraState);
-      updateOverlayAnchor();
+      updateMeasurementOverlay();
       emitCameraStateChange();
       syncCropBox();
       updateCaptureGuideOverlay();
@@ -2515,143 +2280,8 @@
     return topology;
   }
 
-  function createEdgeMaterial(isSelected: boolean, isHovered: boolean) {
-    return new THREE.LineBasicMaterial({
-      color: isSelected ? 0xe5ca88 : isHovered ? 0x78c0a8 : 0x405371,
-      transparent: true,
-      opacity: isSelected ? 1 : isHovered ? 0.95 : 0,
-    });
-  }
-
-  function createFaceMaterial(isSelected: boolean, isHovered: boolean) {
-    return new THREE.MeshBasicMaterial({
-      color: isSelected ? 0xe5ca88 : isHovered ? 0x78c0a8 : 0xb78a4b,
-      transparent: true,
-      opacity: isSelected ? 0.36 : isHovered ? 0.3 : 0,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-  }
-
-  function faceTargetRadius(target: ViewerFaceTarget): number {
-    const area = typeof target.area === 'number' && Number.isFinite(target.area) ? target.area : null;
-    if (!area || area <= 0) return 6;
-    return Math.max(2, Math.min(18, Math.sqrt(area / Math.PI) * 0.18));
-  }
-
-  function faceTargetNormal(target: ViewerFaceTarget): THREE.Vector3 {
-    const [x, y, z] = target.normal ?? [0, 0, 1];
-    const normal = new THREE.Vector3(x, y, z);
-    if (normal.lengthSq() < 0.000001) return new THREE.Vector3(0, 0, 1);
-    return normal.normalize();
-  }
-
-  function disposeRuntimeEdges(root: THREE.Group | null) {
-    if (!root) {
-      runtimeEdges = [];
-      return;
-    }
-    for (const entry of runtimeEdges) {
-      root.remove(entry.line);
-      entry.line.geometry?.dispose?.();
-      entry.line.material?.dispose?.();
-    }
-    runtimeEdges = [];
-  }
-
-  function disposeRuntimeFaces(root: THREE.Group | null) {
-    if (!root) {
-      runtimeFaces = [];
-      return;
-    }
-    for (const entry of runtimeFaces) {
-      root.remove(entry.mesh);
-      entry.mesh.geometry?.dispose?.();
-      entry.mesh.material?.dispose?.();
-    }
-    runtimeFaces = [];
-  }
-
-  function attachEdgeTargets(root: THREE.Group) {
-    disposeRuntimeEdges(root);
-    if (!topologyMaterialization.materialize || edgeTargets.length === 0) return;
-
-    runtimeEdges = edgeTargets.map((target) => {
-      const geometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(target.start.x, target.start.y, target.start.z),
-        new THREE.Vector3(target.end.x, target.end.y, target.end.z),
-      ]);
-      const line = new THREE.Line(
-        geometry,
-        createEdgeMaterial(false, false),
-      );
-      line.userData.partId = target.partId;
-      line.userData.viewerNodeId = target.viewerNodeId;
-      line.userData.selectionTargetId = target.targetId;
-      line.userData.selectionTargetIds = [
-        target.targetId,
-        ...(target.durableTargetId ? [target.durableTargetId] : []),
-        ...(target.canonicalTargetId ? [target.canonicalTargetId] : []),
-        ...(target.aliasIds || []),
-      ];
-      root.add(line);
-      return {
-        targetId: target.targetId,
-        durableTargetId: target.durableTargetId,
-        canonicalTargetId: target.canonicalTargetId,
-        aliasIds: target.aliasIds || [],
-        partId: target.partId,
-        line,
-      };
-    });
-  }
-
-  function attachFaceTargets(root: THREE.Group) {
-    disposeRuntimeFaces(root);
-    if (!topologyMaterialization.materialize || faceTargets.length === 0) return;
-
-    runtimeFaces = faceTargets.map((target) => {
-      const radius = faceTargetRadius(target);
-      const geometry = new THREE.CircleGeometry(radius, 32);
-      const normal = faceTargetNormal(target);
-      const mesh = new THREE.Mesh(
-        geometry,
-        createFaceMaterial(false, false),
-      );
-      const basePosition = new THREE.Vector3(
-        target.center.x + normal.x * Math.min(0.5, radius * 0.04),
-        target.center.y + normal.y * Math.min(0.5, radius * 0.04),
-        target.center.z + normal.z * Math.min(0.5, radius * 0.04),
-      );
-      mesh.position.copy(basePosition);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
-      mesh.renderOrder = 4;
-      mesh.userData.partId = target.partId;
-      mesh.userData.viewerNodeId = target.viewerNodeId;
-      mesh.userData.selectionTargetId = target.targetId;
-      mesh.userData.selectionTargetIds = [
-        target.targetId,
-        ...(target.durableTargetId ? [target.durableTargetId] : []),
-        ...(target.canonicalTargetId ? [target.canonicalTargetId] : []),
-        ...(target.aliasIds || []),
-      ];
-      root.add(mesh);
-      return {
-        targetId: target.targetId,
-        durableTargetId: target.durableTargetId,
-        canonicalTargetId: target.canonicalTargetId,
-        aliasIds: target.aliasIds || [],
-        partId: target.partId,
-        basePosition,
-        mesh,
-      };
-    });
-  }
-
   function applySelectionStyles() {
     const measurementPartIds = new Set(activeMeasurementCallout?.partIds || []);
-    const measurementTargetIds = new Set(activeMeasurementCallout?.targetIds || []);
     const hiddenSet = new Set(hiddenPartIds || []);
     const hasIsolation = Boolean(isolatedPartId);
 
@@ -2715,47 +2345,6 @@
         entry.topology.material.opacity = meshTopologyOpacity(topologyMode, topologyActive);
       }
     }
-
-    for (const entry of runtimeEdges) {
-      const isSelected =
-        selectedTarget?.kind === 'edge' &&
-        runtimeEdgeMatchesTargetId(entry.targetId, selectedTarget.targetId);
-      const isHovered = !isSelected && runtimeEdgeMatchesTargetId(entry.targetId, hoveredTargetId);
-      const isMeasured =
-        !isSelected &&
-        !isHovered &&
-        [...measurementTargetIds].some((targetId) => runtimeEdgeMatchesTargetId(entry.targetId, targetId));
-      const showFeatureTopology = topologyMode === 'feature';
-      entry.line.visible = showFeatureTopology || isSelected || isHovered || isMeasured;
-      entry.line.material.color.setHex(
-        isSelected ? 0xe5ca88 : isHovered ? 0x78c0a8 : isMeasured ? 0x9ad8c5 : 0x405371,
-      );
-      entry.line.material.opacity = isSelected
-        ? 1
-        : isHovered
-          ? 0.95
-          : isMeasured
-            ? 0.88
-            : showFeatureTopology
-              ? 0.46
-              : 0;
-    }
-
-    for (const entry of runtimeFaces) {
-      const isSelected =
-        selectedTarget?.kind === 'face' &&
-        runtimeFaceMatchesTargetId(entry.targetId, selectedTarget.targetId);
-      const isHovered = !isSelected && runtimeFaceMatchesTargetId(entry.targetId, hoveredTargetId);
-      const isMeasured =
-        !isSelected &&
-        !isHovered &&
-        [...measurementTargetIds].some((targetId) => runtimeFaceMatchesTargetId(entry.targetId, targetId));
-      entry.mesh.visible = selectionMode || isSelected || isHovered || isMeasured;
-      entry.mesh.material.color.setHex(
-        isSelected ? 0xe5ca88 : isHovered ? 0x78c0a8 : isMeasured ? 0x9ad8c5 : 0xb78a4b,
-      );
-      entry.mesh.material.opacity = isSelected ? 0.36 : isHovered ? 0.3 : isMeasured ? 0.24 : 0;
-    }
   }
 
   function applyPreviewTransforms() {
@@ -2779,40 +2368,6 @@
         (1 - scale.x) * anchor.x + (translate?.x ?? 0),
         (1 - scale.y) * anchor.y + (translate?.y ?? 0),
         (1 - scale.z) * anchor.z + (translate?.z ?? 0),
-      );
-    }
-
-    for (const entry of runtimeEdges) {
-      const preview = previewTransforms[entry.partId];
-      if (!preview) {
-        entry.line.scale.set(1, 1, 1);
-        entry.line.position.set(0, 0, 0);
-        continue;
-      }
-
-      const { scale, anchor, translate } = preview;
-      entry.line.scale.set(scale.x, scale.y, scale.z);
-      entry.line.position.set(
-        (1 - scale.x) * anchor.x + (translate?.x ?? 0),
-        (1 - scale.y) * anchor.y + (translate?.y ?? 0),
-        (1 - scale.z) * anchor.z + (translate?.z ?? 0),
-      );
-    }
-
-    for (const entry of runtimeFaces) {
-      const preview = previewTransforms[entry.partId];
-      if (!preview) {
-        entry.mesh.scale.set(1, 1, 1);
-        entry.mesh.position.copy(entry.basePosition);
-        continue;
-      }
-
-      const { scale, anchor, translate } = preview;
-      entry.mesh.scale.set(scale.x, scale.y, scale.z);
-      entry.mesh.position.set(
-        entry.basePosition.x + (1 - scale.x) * anchor.x + (translate?.x ?? 0),
-        entry.basePosition.y + (1 - scale.y) * anchor.y + (translate?.y ?? 0),
-        entry.basePosition.z + (1 - scale.z) * anchor.z + (translate?.z ?? 0),
       );
     }
   }
@@ -2915,87 +2470,7 @@
     };
   }
 
-  function selectionTargetMatchesId(
-    target: ContextSelectionTarget | null | undefined,
-    requestedTargetId: string | null | undefined,
-  ) {
-    return Boolean(
-      target &&
-        requestedTargetId &&
-        (target.targetId === requestedTargetId || target.aliasIds.includes(requestedTargetId)),
-    );
-  }
-
-  function resolveSelectionTargetByAnyId(targetId: string | null | undefined) {
-    if (!targetId) return null;
-    return selectionTargets.find((target) => selectionTargetMatchesId(target, targetId)) ?? null;
-  }
-
-  function runtimeEdgeMatchesTargetId(
-    runtimeTargetId: string | null | undefined,
-    requestedTargetId: string | null | undefined,
-  ) {
-    if (!runtimeTargetId || !requestedTargetId) return false;
-    const selectionTarget = resolveSelectionTargetByAnyId(runtimeTargetId);
-    if (!selectionTarget) {
-      const runtimeEdge = runtimeEdges.find((entry) => entry.targetId === runtimeTargetId);
-      if (!runtimeEdge) return runtimeTargetId === requestedTargetId;
-      return (
-        runtimeTargetId === requestedTargetId ||
-        runtimeEdge.durableTargetId === requestedTargetId ||
-        runtimeEdge.canonicalTargetId === requestedTargetId ||
-        runtimeEdge.aliasIds.includes(requestedTargetId)
-      );
-    }
-    return selectionTargetMatchesId(selectionTarget, requestedTargetId);
-  }
-
-  function runtimeFaceMatchesTargetId(
-    runtimeTargetId: string | null | undefined,
-    requestedTargetId: string | null | undefined,
-  ) {
-    if (!runtimeTargetId || !requestedTargetId) return false;
-    const selectionTarget = resolveSelectionTargetByAnyId(runtimeTargetId);
-    if (!selectionTarget) {
-      const runtimeFace = runtimeFaces.find((entry) => entry.targetId === runtimeTargetId);
-      if (!runtimeFace) return runtimeTargetId === requestedTargetId;
-      return (
-        runtimeTargetId === requestedTargetId ||
-        runtimeFace.durableTargetId === requestedTargetId ||
-        runtimeFace.canonicalTargetId === requestedTargetId ||
-        runtimeFace.aliasIds.includes(requestedTargetId)
-      );
-    }
-    return selectionTargetMatchesId(selectionTarget, requestedTargetId);
-  }
-
-  function projectEdgeMidpoint(targetId: string) {
-    const edge = runtimeEdges.find((entry) => runtimeEdgeMatchesTargetId(entry.targetId, targetId))?.line;
-    if (!edge) return null;
-    const position = edge.geometry.getAttribute('position');
-    if (!position || position.count < 2) return null;
-    const start = new THREE.Vector3().fromBufferAttribute(position, 0);
-    const end = new THREE.Vector3().fromBufferAttribute(position, position.count - 1);
-    start.applyMatrix4(edge.matrixWorld);
-    end.applyMatrix4(edge.matrixWorld);
-    return projectWorldPoint([
-      (start.x + end.x) * 0.5,
-      (start.y + end.y) * 0.5,
-      (start.z + end.z) * 0.5,
-    ]);
-  }
-
-  function projectRuntimeFaceCenter(face: RuntimeFace) {
-    const center = face.basePosition.clone().applyMatrix4(face.mesh.parent?.matrixWorld ?? face.mesh.matrixWorld);
-    return projectWorldPoint([center.x, center.y, center.z]);
-  }
-
   function fallbackMeasurementPoint(): { x: number; y: number } | null {
-    for (const targetId of activeMeasurementCallout?.targetIds || []) {
-      const edgePoint = projectEdgeMidpoint(targetId);
-      if (edgePoint) return edgePoint;
-    }
-
     for (const partId of activeMeasurementCallout?.partIds || []) {
       const point = runtimeMeshes
         .filter((entry) => entry.partId === partId)
@@ -3079,64 +2554,6 @@
     };
   }
 
-  function updateOverlayAnchor() {
-    if (!overlayPartLabel || !showPartOverlay) {
-      overlayVisible = false;
-      overlayFallback = true;
-      dimensionFrame = null;
-      updateMeasurementOverlay();
-      return;
-    }
-
-    overlayVisible = true;
-
-    if (!selectedPartId) {
-      overlayFallback = true;
-      dimensionFrame = null;
-      overlayLeft = 24;
-      overlayTop = 24;
-      updateMeasurementOverlay();
-      return;
-    }
-
-    if (!camera || !renderer || !viewerHost) {
-      overlayFallback = true;
-      dimensionFrame = null;
-      updateMeasurementOverlay();
-      return;
-    }
-
-    const targetMesh = runtimeMeshes.find((entry) => entry.partId === selectedPartId)?.mesh;
-    if (!targetMesh) {
-      overlayFallback = true;
-      dimensionFrame = null;
-      updateMeasurementOverlay();
-      return;
-    }
-
-    const anchor = projectMeshPoint(targetMesh, 'top');
-    const nextFrame = projectMeshFrame(targetMesh);
-    if (
-      !nextFrame ||
-      !dimensionFrame ||
-      Math.abs(nextFrame.left - dimensionFrame.left) > 0.25 ||
-      Math.abs(nextFrame.top - dimensionFrame.top) > 0.25 ||
-      Math.abs(nextFrame.width - dimensionFrame.width) > 0.25 ||
-      Math.abs(nextFrame.height - dimensionFrame.height) > 0.25
-    ) {
-      dimensionFrame = nextFrame;
-    }
-    if (!anchor) {
-      if (!overlayFallback) overlayFallback = true;
-      updateMeasurementOverlay();
-      return;
-    }
-    if (Math.abs(anchor.x - overlayLeft) > 0.25) overlayLeft = anchor.x;
-    if (Math.abs(anchor.y - overlayTop) > 0.25) overlayTop = anchor.y;
-    if (overlayFallback) overlayFallback = false;
-    updateMeasurementOverlay();
-  }
-
   function disposeModel() {
     disposeCropBox();
     disposeDragHandles();
@@ -3149,14 +2566,10 @@
     if (!modelRoot) {
       modelStatus = 'empty';
       runtimeMeshes = [];
-      runtimeEdges = [];
-      runtimeFaces = [];
       inspectedPartId = null;
-      updateOverlayAnchor();
+      updateMeasurementOverlay();
       return;
     }
-    disposeRuntimeEdges(modelRoot);
-    disposeRuntimeFaces(modelRoot);
     scene?.remove(modelRoot);
     disposeDetachedGroup(modelRoot);
     modelRoot = null;
@@ -3164,10 +2577,8 @@
     alignParameterGhost();
     modelStatus = 'empty';
     runtimeMeshes = [];
-    runtimeEdges = [];
-    runtimeFaces = [];
     inspectedPartId = null;
-    updateOverlayAnchor();
+    updateMeasurementOverlay();
   }
 
   function disposeDetachedGroup(group: THREE.Object3D) {
@@ -3191,7 +2602,7 @@
     if (hideModelWhileBusy) return;
     if (isInteractiveViewerControl(event.target)) return;
     if (event.button !== 0) return;
-    if (viewerMode === 'select' && modelRoot && dragHandleEntries.length > 0) {
+    if (modelRoot && dragHandleEntries.length > 0) {
       const hit = hitDragHandle(event);
       if (hit) {
         const ray = pointerWorldRay(event);
@@ -3255,9 +2666,8 @@
 
   function handleOrbitStart() {
     isOrbitDragging = true;
-    if (hoveredPartId !== null || hoveredTargetId !== null) {
+    if (hoveredPartId !== null) {
       hoveredPartId = null;
-      hoveredTargetId = null;
       applySelectionStyles();
     }
     if (renderer) {
@@ -3267,109 +2677,11 @@
 
   function handleOrbitEnd() {
     isOrbitDragging = false;
-    if (showContextOverlay) {
-      updateOverlayAnchor();
-    }
+    updateMeasurementOverlay();
     emitCameraStateChange();
     if (renderer) {
-      renderer.domElement.style.cursor = hideModelWhileBusy ? 'progress' : selectionMode ? 'crosshair' : 'default';
+      renderer.domElement.style.cursor = hideModelWhileBusy ? 'progress' : 'default';
     }
-  }
-
-  function selectionTargetFromFaceHit(object: THREE.Object3D): ContextSelectionTarget | null {
-    if (!object.userData.selectionTargetId) return null;
-    const targetId = object.userData.selectionTargetId as string;
-    const aliasIds = Array.isArray(object.userData.selectionTargetIds)
-      ? (object.userData.selectionTargetIds as string[]).filter(
-          (candidate) => typeof candidate === 'string' && candidate !== targetId,
-        )
-      : [];
-    const partId = (object.userData.partId as string | undefined) ?? null;
-    const viewerNodeId = (object.userData.viewerNodeId as string | undefined) ?? null;
-    return (
-      resolveSelectionTargetByAnyId(targetId) ?? {
-        targetId,
-        aliasIds,
-        kind: 'face',
-        partId,
-        label: partId ? `${partId} Face` : 'Face',
-        editable: true,
-        viewerNodeId,
-        parameterKeys: [],
-        primitiveIds: [],
-        viewIds: [],
-      }
-    );
-  }
-
-  function selectionTargetFromEvent(event: PointerEvent): ContextSelectionTarget | null {
-    if (hideModelWhileBusy || !renderer || !camera || !modelRoot || runtimeMeshes.length === 0) return null;
-    const rect = renderer.domElement.getBoundingClientRect();
-    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-
-    raycaster.params.Line.threshold = 6;
-    const edgeHit = raycaster
-      .intersectObjects(runtimeEdges.map((entry) => entry.line), true)
-      .find((entry) => typeof entry.object.userData.selectionTargetId === 'string');
-    if (edgeHit?.object.userData.selectionTargetId) {
-      const targetId = edgeHit.object.userData.selectionTargetId as string;
-      const aliasIds = Array.isArray(edgeHit.object.userData.selectionTargetIds)
-        ? (edgeHit.object.userData.selectionTargetIds as string[]).filter(
-            (candidate) => typeof candidate === 'string' && candidate !== targetId,
-          )
-        : [];
-      const partId = (edgeHit.object.userData.partId as string | undefined) ?? null;
-      const viewerNodeId = (edgeHit.object.userData.viewerNodeId as string | undefined) ?? null;
-      return (
-        resolveSelectionTargetByAnyId(targetId) ?? {
-          targetId,
-          aliasIds,
-          kind: 'edge',
-          partId,
-          label: partId ? `${partId} Edge` : 'Edge',
-          editable: true,
-          viewerNodeId,
-          parameterKeys: [],
-          primitiveIds: [],
-          viewIds: [],
-        }
-      );
-    }
-
-    const faceHit = raycaster
-      .intersectObjects(runtimeFaces.map((entry) => entry.mesh), true)
-      .find((entry) => typeof entry.object.userData.selectionTargetId === 'string');
-    if (faceHit?.object.userData.selectionTargetId) {
-      return selectionTargetFromFaceHit(faceHit.object);
-    }
-
-    let bestFace: RuntimeFace | null = null;
-    let bestFaceDistance = Number.POSITIVE_INFINITY;
-    for (const entry of runtimeFaces) {
-      const projected = projectRuntimeFaceCenter(entry);
-      if (!projected) continue;
-      const distance = Math.hypot(
-        projected.x - (event.clientX - rect.left),
-        projected.y - (event.clientY - rect.top),
-      );
-      if (distance < bestFaceDistance) {
-        bestFaceDistance = distance;
-        bestFace = entry;
-      }
-    }
-    const facePickRadius = Math.max(24, Math.min(88, Math.min(rect.width, rect.height) * 0.18));
-    if (bestFace && bestFaceDistance <= facePickRadius) {
-      return selectionTargetFromFaceHit(bestFace.mesh);
-    }
-
-    const partId = inspectPartFromEvent(event);
-    if (partId) {
-      return selectionTargetFromPartId(partId);
-    }
-
-    return null;
   }
 
   function inspectPartFromEvent(event: PointerEvent): string | null {
@@ -3522,7 +2834,6 @@
     if (hideModelWhileBusy) {
       if (hoveredPartId !== null) {
         hoveredPartId = null;
-        hoveredTargetId = null;
         applySelectionStyles();
       }
       if (renderer) {
@@ -3537,23 +2848,7 @@
         onCaptureSurfaceHover?.(captureSurfaceAnchorFromEvent(event));
       }
     }
-    if (!selectionMode && !capturePickingMode) {
-      if (hoveredPartId !== null || hoveredTargetId !== null) {
-        hoveredPartId = null;
-        hoveredTargetId = null;
-        applySelectionStyles();
-      }
-      if (renderer) {
-        renderer.domElement.style.cursor = isOrbitDragging ? 'grabbing' : 'default';
-      }
-      return;
-    }
-    if (hoveredPartId !== null || hoveredTargetId !== null) {
-      hoveredPartId = null;
-      hoveredTargetId = null;
-      applySelectionStyles();
-    }
-    if (viewerMode === 'select' && !isOrbitDragging && dragHandleEntries.length > 0) {
+    if (!isOrbitDragging && dragHandleEntries.length > 0) {
       const hit = hitDragHandle(event);
       const nextHoveredId = hit?.handle.handleId ?? null;
       if (nextHoveredId !== hoveredDragHandleId) {
@@ -3577,8 +2872,12 @@
         dragHandleHud = null;
       }
     }
+    if (hoveredPartId !== null) {
+      hoveredPartId = null;
+      applySelectionStyles();
+    }
     if (renderer) {
-      renderer.domElement.style.cursor = selectionMode || capturePickingMode ? 'crosshair' : isOrbitDragging ? 'grabbing' : 'default';
+      renderer.domElement.style.cursor = capturePickingMode ? 'crosshair' : isOrbitDragging ? 'grabbing' : 'default';
     }
   }
 
@@ -3591,10 +2890,9 @@
     }
     if (surfaceTrimActive) onCaptureSurfaceHover?.(null);
     hoveredPartId = null;
-    hoveredTargetId = null;
     applySelectionStyles();
     if (renderer) {
-      renderer.domElement.style.cursor = hideModelWhileBusy ? 'progress' : selectionMode || capturePickingMode ? 'crosshair' : 'default';
+      renderer.domElement.style.cursor = hideModelWhileBusy ? 'progress' : capturePickingMode ? 'crosshair' : 'default';
     }
   }
 
@@ -3674,28 +2972,6 @@
       if (anchor) onCaptureSurfaceAnchor?.(anchor);
       return;
     }
-    if (selectionMode) {
-      if (
-        !shouldHandleSelectionClick({
-          hideModelWhileBusy,
-          selectionMode,
-          pointerDownAt,
-          current: { x: event.clientX, y: event.clientY },
-        })
-      ) {
-        pointerDownAt = null;
-        return;
-      }
-      pointerDownAt = null;
-      inspectedPartId = null;
-      onSelectTarget?.(selectionTargetFromEvent(event));
-      return;
-    }
-    if (viewerMode === 'measure') {
-      pointerDownAt = null;
-      return;
-    }
-
     if (!shouldHandleViewerClick({
       hideModelWhileBusy,
       pointerDownAt,
@@ -3706,9 +2982,7 @@
     }
     pointerDownAt = null;
     inspectedPartId = inspectPartFromEvent(event);
-    if (inspectedPartId) {
-      onSelectTarget?.(selectionTargetFromPartId(inspectedPartId));
-    }
+    onSelectTarget?.(inspectedPartId ? selectionTargetFromPartId(inspectedPartId) : null);
     applySelectionStyles();
   }
 </script>
@@ -3859,348 +3133,28 @@
       {/each}
     </div>
   {/if}
-  {#if showContextOverlay && overlayVisible && !hideModelWhileBusy}
+  {#if measurementOverlay && !hideModelWhileBusy}
     <div class="viewer-overlay-layer">
-      {#if dimensionFrame && overlayControls.length > 0}
-        <div class="viewer-dimension-layer">
-          {#if showEditableCallouts}
-            <div
-              class="viewer-dimension-caption"
-              style={`left: ${Math.max(14, dimensionFrame.left)}px; top: ${Math.max(14, dimensionFrame.top - 28)}px;`}
-            >
-              {overlayPartLabel}
-            </div>
-          {:else}
-            {#each overlayControls.slice(0, 3) as control}
-              {@const tone = overlayFieldTone(control.rawField)}
-              {@const isVertical = tone === 'z'}
-              {#if tone !== 'angle'}
-                <div
-                  class="viewer-dimension-guide"
-                  data-tone={tone}
-                  style={
-                    isVertical
-                      ? `left: ${dimensionFrame.right + 18}px; top: ${dimensionFrame.top}px; height: ${Math.max(32, dimensionFrame.height)}px;`
-                      : `left: ${dimensionFrame.left}px; top: ${tone === 'y' ? dimensionFrame.bottom + 18 : Math.max(10, dimensionFrame.top - 20)}px; width: ${Math.max(48, dimensionFrame.width)}px;`
-                  }
-                >
-                  <span class="viewer-dimension-guide__label">{control.label}</span>
-                  <span class="viewer-dimension-guide__value">{control.value}</span>
-                </div>
-              {/if}
-            {/each}
-          {/if}
-        </div>
-      {/if}
-
-      {#if measurementOverlay}
-        <svg class="viewer-measurement-layer" aria-hidden="true">
-          {#each measurementOverlay.lineSegments as segment}
-            <line
-              class="viewer-measurement-layer__line"
-              x1={segment.x1}
-              y1={segment.y1}
-              x2={segment.x2}
-              y2={segment.y2}
-            />
-          {/each}
-        </svg>
-        <div
-          class="viewer-measurement-badge"
-          style={`left: ${measurementOverlay.badgeLeft}px; top: ${measurementOverlay.badgeTop}px;`}
-        >
-          <span class="viewer-measurement-badge__label">{measurementOverlay.label}</span>
-          {#if measurementOverlay.explanation}
-            <span class="viewer-measurement-badge__meta">{measurementOverlay.explanation}</span>
-          {/if}
-        </div>
-      {/if}
-
-      {#if showEditableCallouts}
-        <div
-          class="viewer-part-overlay viewer-part-overlay-callouts"
-          style={`left: ${overlayLeft}px; top: ${overlayTop}px;`}
-        >
-          {#if overlayPartLabel}
-            <div class="viewer-context-hub__title">{overlayPartLabel}</div>
-          {/if}
-          {#if overlayControls.length > 3 || searchQuery.trim().length > 0}
-            <div class="viewer-context-hub">
-              <label class="viewer-context-hub__search">
-                <input
-                  class="viewer-context-hub__search-input"
-                  type="text"
-                  value={searchQuery}
-                  placeholder="Filter controls..."
-                  oninput={(event) => onSearchQueryChange?.(getInputValue(event))}
-                />
-              </label>
-            </div>
-          {/if}
-          {#if overlayAdvisories.length > 0}
-            <div class="viewer-context-hub__note">{overlayAdvisories[0].label}</div>
-          {/if}
-
-            <div class="viewer-callout-stack">
-              {#each overlayControls as control, index}
-                {@const field = control.rawField}
-                {@const tone = overlayFieldTone(field)}
-                <label
-                  class="viewer-callout"
-                  data-tone={tone}
-                  onmouseenter={() => setFocusedControl(control.primitiveId, field?.key ?? null)}
-                  onmouseleave={clearFocusedControl}
-                  onfocusin={() => setFocusedControl(control.primitiveId, field?.key ?? null)}
-                  onfocusout={clearFocusedControl}
-                >
-                  <span class="viewer-callout__label">{control.label}</span>
-                {#if field?.type === 'range'}
-                  {@const range = getRangeProps(field, control.value)}
-                  <div class="viewer-callout__row viewer-callout__row-range">
-                    <span class="viewer-overlay-arrow viewer-overlay-arrow-left" aria-hidden="true"></span>
-                    <input
-                      class="viewer-overlay-range"
-                      type="range"
-                      min={range.min}
-                      max={range.max}
-                      step={range.step}
-                      value={asNumber(control.value, range.min)}
-                      oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                    />
-                    <span class="viewer-overlay-arrow viewer-overlay-arrow-right" aria-hidden="true"></span>
-                    <input
-                      class="viewer-overlay-input viewer-overlay-readout"
-                      type="number"
-                      min={range.min}
-                      max={range.max}
-                      step={range.step}
-                      value={asNumber(control.value, range.min)}
-                      oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                    />
-                  </div>
-                {:else if field?.type === 'number'}
-                  <div class="viewer-callout__row">
-                    <input
-                      class="viewer-overlay-input"
-                      type="number"
-                      value={asNumber(control.value, 0)}
-                      oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                    />
-                  </div>
-                {:else if field?.type === 'select'}
-                  <div class="viewer-callout__row">
-                    <select
-                      class="viewer-overlay-input"
-                      value={getSelectValue(control.value) ?? ''}
-                      onchange={(event) => updateOverlayParam(control.primitiveId, getInputValue(event))}
-                    >
-                      {#each field.options || [] as option}
-                        <option value={option.value}>{option.label}</option>
-                      {/each}
-                    </select>
-                  </div>
-                {:else if field?.type === 'checkbox'}
-                  <div class="viewer-callout__row">
-                    <label class="viewer-overlay-toggle">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(control.value)}
-                        onchange={(event) => updateOverlayParam(control.primitiveId, getInputChecked(event))}
-                      />
-                      <span>{control.value ? 'ON' : 'OFF'}</span>
-                    </label>
-                  </div>
-                {:else if field?.type === 'image'}
-                  <div class="viewer-callout__row">
-                    <button
-                      class="viewer-overlay-file-btn"
-                      type="button"
-                      onclick={() => pickOverlayImage(control.primitiveId)}
-                    >
-                      {control.value ? String(control.value).split(/[/\\]/).pop() : 'Select Image...'}
-                    </button>
-                  </div>
-                {/if}
-              </label>
-            {/each}
-          </div>
-          {#if hasParameterDraft && (onApplyParameterDraft || onCancelParameterDraft)}
-            <div class="viewer-draft-bar" role="group" aria-label="Draft parameter actions">
-              {#if parameterGhostStatus}
-                <span class="viewer-draft-bar__status">{parameterGhostStatus}</span>
-              {/if}
-              <div class="viewer-draft-bar__actions">
-                {#if onApplyParameterDraft}
-                  <button
-                    type="button"
-                    class="viewer-draft-bar__btn viewer-draft-bar__apply"
-                    disabled={parameterDraftBusy}
-                    onclick={() => onApplyParameterDraft?.()}
-                  >
-                    APPLY
-                  </button>
-                {/if}
-                {#if onCancelParameterDraft}
-                  <button
-                    type="button"
-                    class="viewer-draft-bar__btn"
-                    disabled={parameterDraftBusy}
-                    onclick={() => onCancelParameterDraft?.()}
-                  >
-                    CANCEL
-                  </button>
-                {/if}
-              </div>
-            </div>
-          {/if}
-        </div>
-      {:else if showPartOverlay}
-        <div
-          class="viewer-part-overlay"
-          class:viewer-part-overlay-docked={overlayFallback}
-          class:viewer-part-overlay-readonly={!overlayPartEditable}
-          style={!overlayFallback ? `left: ${overlayLeft}px; top: ${overlayTop}px;` : undefined}
-        >
-          {#if overlayPartLabel}
-            <div class="viewer-context-hub__title">{overlayPartLabel}</div>
-          {/if}
-          {#if overlayControls.length > 3 || searchQuery.trim().length > 0}
-            <label class="viewer-part-overlay__search">
-              <input
-                class="viewer-part-overlay__search-input"
-                type="text"
-                value={searchQuery}
-                placeholder="Filter controls..."
-                oninput={(event) => onSearchQueryChange?.(getInputValue(event))}
-              />
-            </label>
-          {/if}
-          {#if overlayAdvisories.length > 0}
-            <div class="viewer-part-overlay__advisory">{overlayAdvisories[0].label}</div>
-          {/if}
-
-          {#if overlayControls.length > 0}
-            <div class="viewer-part-overlay__controls">
-              {#each overlayControls as control}
-                {@const field = control.rawField}
-                <label
-                  class="viewer-overlay-control"
-                  onmouseenter={() => setFocusedControl(control.primitiveId, field?.key ?? null)}
-                  onmouseleave={clearFocusedControl}
-                  onfocusin={() => setFocusedControl(control.primitiveId, field?.key ?? null)}
-                  onfocusout={clearFocusedControl}
-                >
-                  <span class="viewer-overlay-control__label">{control.label}</span>
-                  {#if field?.type === 'range'}
-                    {@const range = getRangeProps(field, control.value)}
-                    <div class="viewer-overlay-control__row viewer-overlay-control__row-range">
-                      <span class="viewer-overlay-arrow viewer-overlay-arrow-left" aria-hidden="true"></span>
-                      <input
-                        class="viewer-overlay-range"
-                        type="range"
-                        min={range.min}
-                        max={range.max}
-                        step={range.step}
-                        value={asNumber(control.value, range.min)}
-                        oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                      />
-                      <span class="viewer-overlay-arrow viewer-overlay-arrow-right" aria-hidden="true"></span>
-                      <input
-                        class="viewer-overlay-input viewer-overlay-readout"
-                        type="number"
-                        min={range.min}
-                        max={range.max}
-                        step={range.step}
-                        value={asNumber(control.value, range.min)}
-                        oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                      />
-                    </div>
-                  {:else if field?.type === 'number'}
-                    <div class="viewer-overlay-control__row">
-                      <input
-                        class="viewer-overlay-input"
-                        type="number"
-                        value={asNumber(control.value, 0)}
-                        oninput={(event) => updateOverlayParam(control.primitiveId, parseFloat(getInputValue(event)))}
-                      />
-                    </div>
-                  {:else if field?.type === 'select'}
-                    <div class="viewer-overlay-control__row">
-                      <select
-                        class="viewer-overlay-input"
-                        value={getSelectValue(control.value) ?? ''}
-                        onchange={(event) => updateOverlayParam(control.primitiveId, getInputValue(event))}
-                      >
-                        {#each field.options || [] as option}
-                          <option value={option.value}>{option.label}</option>
-                        {/each}
-                      </select>
-                    </div>
-                  {:else if field?.type === 'checkbox'}
-                    <div class="viewer-overlay-control__row">
-                      <label class="viewer-overlay-toggle">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(control.value)}
-                          onchange={(event) => updateOverlayParam(control.primitiveId, getInputChecked(event))}
-                        />
-                        <span>{control.value ? 'ON' : 'OFF'}</span>
-                      </label>
-                    </div>
-                  {:else if field?.type === 'image'}
-                    <div class="viewer-overlay-control__row">
-                      <button
-                        class="viewer-overlay-file-btn"
-                        type="button"
-                        onclick={() => pickOverlayImage(control.primitiveId)}
-                      >
-                        {control.value ? String(control.value).split(/[/\\]/).pop() : 'Select Image...'}
-                      </button>
-                    </div>
-                  {/if}
-                </label>
-              {/each}
-            </div>
-          {:else}
-            <div class="viewer-part-overlay__empty">
-              {overlayPartEditable
-                ? overlayPreviewOnly
-                  ? 'Preview-ready part.'
-                  : 'No bound controls on this part yet.'
-                : 'Inspect-only part.'}
-            </div>
-          {/if}
-          {#if hasParameterDraft && (onApplyParameterDraft || onCancelParameterDraft)}
-            <div class="viewer-draft-bar" role="group" aria-label="Draft parameter actions">
-              {#if parameterGhostStatus}
-                <span class="viewer-draft-bar__status">{parameterGhostStatus}</span>
-              {/if}
-              <div class="viewer-draft-bar__actions">
-                {#if onApplyParameterDraft}
-                  <button
-                    type="button"
-                    class="viewer-draft-bar__btn viewer-draft-bar__apply"
-                    disabled={parameterDraftBusy}
-                    onclick={() => onApplyParameterDraft?.()}
-                  >
-                    APPLY
-                  </button>
-                {/if}
-                {#if onCancelParameterDraft}
-                  <button
-                    type="button"
-                    class="viewer-draft-bar__btn"
-                    disabled={parameterDraftBusy}
-                    onclick={() => onCancelParameterDraft?.()}
-                  >
-                    CANCEL
-                  </button>
-                {/if}
-              </div>
-            </div>
-          {/if}
-        </div>
-      {/if}
+      <svg class="viewer-measurement-layer" aria-hidden="true">
+        {#each measurementOverlay.lineSegments as segment}
+          <line
+            class="viewer-measurement-layer__line"
+            x1={segment.x1}
+            y1={segment.y1}
+            x2={segment.x2}
+            y2={segment.y2}
+          />
+        {/each}
+      </svg>
+      <div
+        class="viewer-measurement-badge"
+        style={`left: ${measurementOverlay.badgeLeft}px; top: ${measurementOverlay.badgeTop}px;`}
+      >
+        <span class="viewer-measurement-badge__label">{measurementOverlay.label}</span>
+        {#if measurementOverlay.explanation}
+          <span class="viewer-measurement-badge__meta">{measurementOverlay.explanation}</span>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -4217,7 +3171,7 @@
     </div>
   {/if}
 
-  {#if hasParameterDraft && !showEditableCallouts && !showPartOverlay && (onApplyParameterDraft || onCancelParameterDraft) && !hideModelWhileBusy}
+  {#if hasParameterDraft && (onApplyParameterDraft || onCancelParameterDraft) && !hideModelWhileBusy}
     <div class="viewer-floating-draft-bar" role="group" aria-label="Draft parameter actions">
       {#if parameterGhostStatus}
         <span class="viewer-draft-bar__status">{parameterGhostStatus}</span>
@@ -4244,21 +3198,6 @@
           </button>
         {/if}
       </div>
-    </div>
-  {/if}
-
-  {#if onViewerModeChange && !hideModelWhileBusy}
-    <div class="viewer-mode-bar" role="group" aria-label="Viewport interaction mode">
-      {#each (['orbit', 'select', 'measure'] as const) as mode (mode)}
-        <button
-          type="button"
-          class={['viewer-mode-bar__btn', viewerMode === mode && 'active']}
-          aria-pressed={viewerMode === mode}
-          onclick={() => onViewerModeChange?.(mode)}
-        >
-          {mode.toUpperCase()}
-        </button>
-      {/each}
     </div>
   {/if}
 
@@ -4342,15 +3281,6 @@
     background: color-mix(in srgb, var(--bg-100) 92%, var(--bg-200));
   }
 
-  .viewer-draft-bar {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--bg-300);
-  }
-
   .viewer-draft-bar__status {
     font-size: 0.62rem;
     color: var(--text-dim);
@@ -4383,55 +3313,6 @@
   .viewer-draft-bar__btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-  }
-
-  .viewer-mode-bar {
-    position: absolute;
-    top: 14px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 15;
-    display: inline-flex;
-    align-items: stretch;
-    border: 1px solid var(--bg-300);
-    background: color-mix(in srgb, var(--bg-100) 90%, transparent);
-    font-family: var(--font-mono);
-  }
-
-  .viewer-mode-bar__btn {
-    padding: 4px 10px;
-    border: none;
-    border-right: 1px solid var(--bg-300);
-    background: transparent;
-    color: var(--text-dim);
-    font-family: var(--font-mono);
-    font-size: 0.62rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    cursor: pointer;
-  }
-
-  .viewer-mode-bar__btn:last-child {
-    border-right: none;
-  }
-
-  .viewer-mode-bar__btn:hover {
-    color: var(--text);
-    background: color-mix(in srgb, var(--bg-200) 80%, transparent);
-  }
-
-  .viewer-mode-bar__btn.active {
-    color: var(--primary);
-    background: color-mix(in srgb, var(--primary) 16%, var(--bg-200));
-  }
-
-  .viewer-context-hub__title {
-    margin-bottom: 6px;
-    color: var(--primary);
-    font-size: 0.64rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
   }
 
   .viewer-isolation-bar {
@@ -4654,13 +3535,6 @@
     overflow: hidden;
   }
 
-  .viewer-dimension-layer {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-  }
-
   .viewer-measurement-layer {
     position: absolute;
     inset: 0;
@@ -4714,481 +3588,6 @@
     font-size: 0.58rem;
     line-height: 1.35;
     letter-spacing: 0.04em;
-  }
-
-  .viewer-dimension-guide {
-    --guide-tone: color-mix(in srgb, var(--green) 78%, var(--primary) 22%);
-    position: absolute;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    min-width: 78px;
-    padding: 0 12px;
-    color: var(--text);
-    font-size: 0.6rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .viewer-dimension-caption {
-    position: absolute;
-    padding: 3px 7px;
-    border: 1px solid color-mix(in srgb, var(--secondary) 40%, var(--bg-300));
-    background: color-mix(in srgb, var(--bg-100) 92%, #000 8%);
-    color: var(--text);
-    font-size: 0.62rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, #000 30%, transparent);
-  }
-
-  .viewer-dimension-guide::before,
-  .viewer-dimension-guide::after {
-    content: '';
-    position: absolute;
-    background: color-mix(in srgb, var(--guide-tone) 72%, var(--bg-300));
-  }
-
-  .viewer-dimension-guide__label,
-  .viewer-dimension-guide__value {
-    position: relative;
-    z-index: 1;
-    padding: 2px 6px;
-    border: 1px solid color-mix(in srgb, var(--guide-tone) 40%, var(--bg-300));
-    background: color-mix(in srgb, var(--bg-100) 92%, #000 8%);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, #000 30%, transparent);
-  }
-
-  .viewer-dimension-guide__value {
-    color: var(--green);
-  }
-
-  .viewer-dimension-guide[data-tone="x"],
-  .viewer-dimension-guide[data-tone="y"] {
-    height: 1px;
-  }
-
-  .viewer-dimension-guide[data-tone="x"]::before,
-  .viewer-dimension-guide[data-tone="y"]::before {
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 1px;
-  }
-
-  .viewer-dimension-guide[data-tone="x"]::after,
-  .viewer-dimension-guide[data-tone="y"]::after {
-    left: 0;
-    right: 0;
-    top: -5px;
-    height: 11px;
-    background:
-      linear-gradient(90deg, color-mix(in srgb, var(--guide-tone) 72%, var(--bg-300)) 0 1px, transparent 1px calc(100% - 1px), color-mix(in srgb, var(--guide-tone) 72%, var(--bg-300)) calc(100% - 1px) 100%);
-  }
-
-  .viewer-dimension-guide[data-tone="z"] {
-    width: 1px;
-    flex-direction: column;
-    min-width: 0;
-    padding: 12px 0;
-  }
-
-  .viewer-dimension-guide[data-tone="z"]::before {
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: 1px;
-  }
-
-  .viewer-dimension-guide[data-tone="z"]::after {
-    top: 0;
-    bottom: 0;
-    left: -5px;
-    width: 11px;
-    background:
-      linear-gradient(180deg, color-mix(in srgb, var(--guide-tone) 72%, var(--bg-300)) 0 1px, transparent 1px calc(100% - 1px), color-mix(in srgb, var(--guide-tone) 72%, var(--bg-300)) calc(100% - 1px) 100%);
-  }
-
-  .viewer-dimension-guide[data-tone="y"] {
-    --guide-tone: color-mix(in srgb, var(--secondary) 62%, var(--green) 38%);
-  }
-
-  .viewer-dimension-guide[data-tone="z"] {
-    --guide-tone: color-mix(in srgb, var(--text) 44%, var(--green) 56%);
-  }
-
-  .viewer-part-overlay {
-    position: absolute;
-    min-width: 220px;
-    max-width: min(320px, 48vw);
-    padding: 10px;
-    border: 1px solid color-mix(in srgb, var(--secondary) 45%, var(--bg-300));
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--bg-100) 92%, #000 8%) 0%,
-        color-mix(in srgb, var(--bg-200) 96%, #000 4%) 100%
-      );
-    box-shadow:
-      0 10px 24px rgba(0, 0, 0, 0.45),
-      inset 0 0 0 1px color-mix(in srgb, #000 35%, transparent);
-    pointer-events: auto;
-    transform: translate(-50%, calc(-100% - 18px));
-    overflow: hidden;
-  }
-
-  .viewer-part-overlay-callouts {
-    min-width: 0;
-    max-width: none;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-    pointer-events: none;
-    transform: translate(-50%, 0);
-    overflow: visible;
-  }
-
-  .viewer-part-overlay-callouts::after {
-    display: none;
-  }
-
-  .viewer-context-hub {
-    position: absolute;
-    left: 0;
-    top: 0;
-    min-width: 240px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--secondary) 45%, var(--bg-300));
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--bg-100) 92%, #000 8%) 0%,
-        color-mix(in srgb, var(--bg-200) 96%, #000 4%) 100%
-      );
-    box-shadow:
-      0 10px 24px rgba(0, 0, 0, 0.45),
-      inset 0 0 0 1px color-mix(in srgb, #000 35%, transparent);
-    transform: translate(-50%, calc(-100% - 18px));
-    pointer-events: auto;
-    white-space: nowrap;
-  }
-
-  .viewer-context-hub::after {
-    content: '';
-    position: absolute;
-    left: 50%;
-    bottom: -14px;
-    width: 1px;
-    height: 14px;
-    background: color-mix(in srgb, var(--secondary) 60%, var(--bg-300));
-    transform: translateX(-50%);
-  }
-
-  .viewer-context-hub__search,
-  .viewer-part-overlay__search {
-    display: block;
-  }
-
-  .viewer-context-hub__search-input,
-  .viewer-part-overlay__search-input {
-    width: 100%;
-    min-height: 32px;
-    padding: 7px 10px;
-    border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--bg-300));
-    background: color-mix(in srgb, var(--bg-100) 94%, #000 6%);
-    color: var(--text);
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 0.72rem;
-    outline: none;
-  }
-
-  .viewer-context-hub__search-input:focus,
-  .viewer-part-overlay__search-input:focus {
-    border-color: color-mix(in srgb, var(--primary) 68%, var(--secondary) 32%);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 24%, transparent);
-  }
-
-  .viewer-context-hub__note,
-  .viewer-part-overlay__advisory {
-    margin-top: 8px;
-    padding: 6px 8px;
-    border: 1px solid color-mix(in srgb, var(--green) 34%, var(--bg-300));
-    background: color-mix(in srgb, var(--green) 8%, var(--bg-100));
-    color: var(--text-dim);
-    font-size: 0.6rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    pointer-events: auto;
-  }
-
-  .viewer-callout-stack {
-    position: absolute;
-    left: 34px;
-    top: calc(-100% + 44px);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-height: min(52vh, 320px);
-    overflow: auto;
-    padding-right: 4px;
-    pointer-events: none;
-  }
-
-  .viewer-callout {
-    --callout-tone: color-mix(in srgb, var(--green) 78%, var(--primary) 22%);
-    position: relative;
-    min-width: 210px;
-    max-width: min(280px, 38vw);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--callout-tone) 42%, var(--bg-300));
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--bg-100) 92%, #000 8%) 0%,
-        color-mix(in srgb, var(--bg-200) 96%, #000 4%) 100%
-      );
-    box-shadow:
-      0 10px 24px rgba(0, 0, 0, 0.42),
-      inset 0 0 0 1px color-mix(in srgb, #000 35%, transparent);
-    pointer-events: auto;
-    overflow: visible;
-  }
-
-  .viewer-callout::before {
-    content: '';
-    position: absolute;
-    left: -34px;
-    top: 50%;
-    width: 34px;
-    height: 1px;
-    background: color-mix(in srgb, var(--callout-tone) 58%, var(--bg-300));
-    transform: translateY(-50%);
-  }
-
-  .viewer-callout::after {
-    content: '';
-    position: absolute;
-    left: -6px;
-    top: 50%;
-    width: 6px;
-    height: 6px;
-    border-left: 1px solid color-mix(in srgb, var(--callout-tone) 58%, var(--bg-300));
-    border-bottom: 1px solid color-mix(in srgb, var(--callout-tone) 58%, var(--bg-300));
-    transform: translateY(-50%) rotate(45deg);
-    background: var(--bg-200);
-  }
-
-  .viewer-callout[data-tone="y"] {
-    --callout-tone: color-mix(in srgb, var(--secondary) 62%, var(--green) 38%);
-  }
-
-  .viewer-callout[data-tone="z"] {
-    --callout-tone: color-mix(in srgb, var(--text) 44%, var(--green) 56%);
-  }
-
-  .viewer-callout[data-tone="angle"] {
-    --callout-tone: color-mix(in srgb, var(--secondary) 78%, white 22%);
-  }
-
-  .viewer-callout__label {
-    color: var(--text-dim);
-    font-size: 0.56rem;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-
-  .viewer-callout__row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .viewer-callout__row-range {
-    display: grid;
-    grid-template-columns: auto 1fr auto auto;
-  }
-
-  .viewer-part-overlay::after {
-    content: '';
-    position: absolute;
-    left: 50%;
-    bottom: -8px;
-    width: 1px;
-    height: 16px;
-    background: color-mix(in srgb, var(--secondary) 60%, var(--bg-300));
-    transform: translateX(-50%);
-  }
-
-  .viewer-part-overlay-docked {
-    left: 22px;
-    bottom: 22px;
-    top: auto;
-    transform: none;
-  }
-
-  .viewer-part-overlay-docked::after {
-    display: none;
-  }
-
-  .viewer-part-overlay-readonly {
-    border-color: color-mix(in srgb, var(--text-dim) 42%, var(--bg-300));
-  }
-
-  .viewer-part-overlay__controls {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-height: min(58vh, 420px);
-    overflow: auto;
-    padding-right: 4px;
-  }
-
-  .viewer-overlay-control {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .viewer-overlay-control__label {
-    color: var(--text-dim);
-    font-size: 0.58rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .viewer-overlay-control__row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .viewer-overlay-control__row-range {
-    display: grid;
-    grid-template-columns: auto 1fr auto auto;
-  }
-
-  .viewer-overlay-arrow {
-    width: 10px;
-    height: 10px;
-    background: var(--callout-tone, color-mix(in srgb, var(--green) 78%, var(--primary) 22%));
-    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--callout-tone, var(--green)) 36%, transparent));
-  }
-
-  .viewer-overlay-arrow-left {
-    clip-path: polygon(100% 0, 0 50%, 100% 100%);
-    -webkit-clip-path: polygon(100% 0, 0 50%, 100% 100%);
-  }
-
-  .viewer-overlay-arrow-right {
-    clip-path: polygon(0 0, 100% 50%, 0 100%);
-    -webkit-clip-path: polygon(0 0, 100% 50%, 0 100%);
-  }
-
-  .viewer-overlay-range {
-    width: 100%;
-    appearance: none;
-    height: 6px;
-    background:
-      linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--callout-tone, var(--green)) 42%, var(--bg-300)) 0%,
-        color-mix(in srgb, var(--callout-tone, var(--green)) 18%, var(--bg-300)) 100%
-      );
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, #000 35%, transparent);
-  }
-
-  .viewer-overlay-range::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border: 1px solid color-mix(in srgb, #fff 18%, #000 82%);
-    background: var(--callout-tone, color-mix(in srgb, var(--green) 78%, var(--primary) 22%));
-    box-shadow: 0 0 10px color-mix(in srgb, var(--callout-tone, var(--green)) 28%, transparent);
-    cursor: pointer;
-  }
-
-  .viewer-overlay-range::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border: 1px solid color-mix(in srgb, #fff 18%, #000 82%);
-    background: var(--callout-tone, color-mix(in srgb, var(--green) 78%, var(--primary) 22%));
-    box-shadow: 0 0 10px color-mix(in srgb, var(--callout-tone, var(--green)) 28%, transparent);
-    cursor: pointer;
-  }
-
-  .viewer-overlay-readout,
-  .viewer-overlay-input {
-    padding: 4px 6px;
-    border: 1px solid color-mix(in srgb, var(--secondary) 36%, var(--bg-300));
-    background: color-mix(in srgb, var(--bg-100) 90%, #000 10%);
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-  }
-
-  .viewer-overlay-readout {
-    min-width: 46px;
-    text-align: right;
-    color: var(--callout-tone, color-mix(in srgb, var(--green) 78%, var(--primary) 22%));
-  }
-
-  .viewer-overlay-input {
-    width: 100%;
-  }
-
-  .viewer-overlay-file-btn {
-    width: 100%;
-    min-height: 34px;
-    padding: 4px 6px;
-    border: 1px solid color-mix(in srgb, var(--secondary) 36%, var(--bg-300));
-    background: color-mix(in srgb, var(--bg-100) 90%, #000 10%);
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .viewer-overlay-file-btn:hover,
-  .viewer-overlay-file-btn:focus {
-    outline: none;
-    border-color: color-mix(in srgb, var(--primary) 68%, var(--secondary) 32%);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 24%, transparent);
-  }
-
-  .viewer-overlay-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text);
-    font-size: 0.68rem;
-  }
-
-  .viewer-part-overlay__empty {
-    color: var(--text-dim);
-    font-size: 0.68rem;
-  }
-
-  @media (max-width: 900px) {
-    .viewer-part-overlay-callouts {
-      display: none;
-    }
   }
 
 </style>

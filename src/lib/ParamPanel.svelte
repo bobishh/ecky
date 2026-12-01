@@ -114,7 +114,6 @@
     glyph: string;
     note: string;
   };
-  type ViewerMode = 'orbit' | 'select' | 'measure';
   type PrimitiveBindingDraft = {
     parameterKey: string;
     scale: string;
@@ -156,9 +155,7 @@
     onOpenInEditor = undefined,
     outlineEnabled = true,
     topologyMode = 'mesh',
-    selectionMode = 'orbit',
     onViewerDisplayChange,
-    onViewerSelectionModeChange,
     activeVersionId = null,
     threadId = null,
     messageId = null,
@@ -201,9 +198,7 @@
     onOpenInEditor?: () => void;
     outlineEnabled?: boolean;
     topologyMode?: TopologyMode;
-    selectionMode?: ViewerMode;
     onViewerDisplayChange?: (display: { outlineEnabled: boolean; topologyMode: TopologyMode }) => void;
-    onViewerSelectionModeChange?: (mode: ViewerMode) => void;
     activeVersionId?: string | null;
     threadId?: string | null;
     messageId?: string | null;
@@ -790,20 +785,8 @@
     })),
   );
 
-  const isSelectMode = $derived(selectionMode === 'select');
-
   $effect(() => {
     localSelectedPartId = selectedTarget?.partId ?? selectedPartId;
-  });
-
-  $effect(() => {
-    if (!isSelectMode || localSelectedPartId) return;
-    const fallbackTarget = (modelManifest?.selectionTargets || []).length === 1
-      ? modelManifest?.selectionTargets?.[0]
-      : null;
-    const fallbackPartId = fallbackTarget?.partId ?? null;
-    if (!fallbackPartId) return;
-    selectPart(fallbackPartId);
   });
 
   const partCount = $derived(modelManifest?.parts?.length ?? 0);
@@ -882,33 +865,6 @@
     return keys;
   });
 
-  const contextualSelectionKeys = $derived.by(() => {
-    const keys = new Set<string>(selectedParameterKeys);
-    if (keys.size > 0) return keys;
-    if (!isSelectMode) return keys;
-
-    for (const key of selectedTarget?.parameterKeys || []) {
-      keys.add(key);
-    }
-    if (keys.size > 0) return keys;
-
-    const fallbackTarget = (modelManifest?.selectionTargets || []).length === 1
-      ? modelManifest?.selectionTargets?.[0]
-      : null;
-    for (const key of fallbackTarget?.parameterKeys || []) {
-      keys.add(key);
-    }
-    if (keys.size > 0) return keys;
-
-    const fallbackPart = localSelectedPartId
-      ? (modelManifest?.parts || []).find((part) => part.partId === localSelectedPartId)
-      : null;
-    for (const key of fallbackPart?.parameterKeys || []) {
-      keys.add(key);
-    }
-    return keys;
-  });
-
   const focusedFields = $derived.by(() => {
     if (!localSelectedPartId || selectedParameterKeys.size === 0) return [];
     return filteredFields.filter((field) => selectedParameterKeys.has(field.key));
@@ -924,26 +880,9 @@
     return controlViews.find((view) => view.viewId === activeControlViewId) ?? controlViews[0] ?? null;
   });
 
-  const filteredSemanticSections = $derived.by(() => {
-    if (isSelectMode && !selectedPart && (modelManifest?.selectionTargets?.length ?? 0) > 1) {
-      return [];
-    }
-    const sections = resolveContextSections(activeSemanticView, selectedTarget, searchQuery);
-    if (!isSelectMode || contextualSelectionKeys.size === 0) {
-      return sections;
-    }
-    return sections
-      .map((section) => ({
-        ...section,
-        controls: section.controls.filter((control) => {
-          if (control.rawField && contextualSelectionKeys.has(control.rawField.key)) return true;
-          return (control.bindings || []).some((binding) =>
-            contextualSelectionKeys.has(binding.parameterKey),
-          );
-        }),
-      }))
-      .filter((section) => section.controls.length > 0);
-  });
+  const filteredSemanticSections = $derived.by(() =>
+    resolveContextSections(activeSemanticView, selectedTarget, searchQuery),
+  );
 
   const primitiveCatalog = $derived.by(() => {
     const partsById = new Map((modelManifest?.parts || []).map((part) => [part.partId, part]));
@@ -961,22 +900,14 @@
       .sort((left, right) => left.label.localeCompare(right.label));
   });
 
-  const composerVisiblePrimitives = $derived.by(() => {
-    const scopeFiltered =
-      composerViewScope !== 'part' || !composerViewPartId
-        ? primitiveCatalog
-        : primitiveCatalog.filter(
-            (primitive) =>
-              primitive.partIds.length === 0 || primitive.partIds.includes(composerViewPartId as string),
-          );
-    if (!isSelectMode || contextualSelectionKeys.size === 0) {
-      return scopeFiltered;
-    }
-    return scopeFiltered.filter(
-      (primitive) =>
-        primitive.parameterKeys.some((key) => contextualSelectionKeys.has(key)),
-    );
-  });
+  const composerVisiblePrimitives = $derived.by(() =>
+    composerViewScope !== 'part' || !composerViewPartId
+      ? primitiveCatalog
+      : primitiveCatalog.filter(
+          (primitive) =>
+            primitive.partIds.length === 0 || primitive.partIds.includes(composerViewPartId as string),
+        ),
+  );
 
   const composerCanSave = $derived(
     Boolean(composerViewLabel.trim()) &&
@@ -2251,9 +2182,7 @@
       <ParamPanelMeshTab
         {outlineEnabled}
         {topologyMode}
-        {selectionMode}
         onViewerDisplayChange={updateViewerDisplay}
-        onViewerSelectionModeChange={onViewerSelectionModeChange}
       />
     {:else if activeTab === 'newParams'}
       <div class="ast-view-toggle" role="group" aria-label="AstMap layout">
@@ -2395,8 +2324,6 @@
         {activeViewRelations}
         {filteredSemanticSections}
         {selectedPart}
-        {isSelectMode}
-        selectionTargetCount={modelManifest?.selectionTargets?.length ?? 0}
         {highlightedParamKey}
         onSelectControlView={onSelectControlView}
         onOpenCreateViewComposer={openCreateViewComposer}

@@ -14,16 +14,6 @@ export function pointerMovedBeyondClickThreshold(
   return Math.abs(current.x - start.x) > threshold || Math.abs(current.y - start.y) > threshold;
 }
 
-export function shouldHandleSelectionClick(input: {
-  hideModelWhileBusy: boolean;
-  selectionMode: boolean;
-  pointerDownAt: PointerPoint | null;
-  current: PointerPoint;
-}): boolean {
-  if (input.hideModelWhileBusy || !input.selectionMode) return false;
-  return shouldHandleViewerClick(input);
-}
-
 export function shouldHandleViewerClick(input: {
   hideModelWhileBusy: boolean;
   pointerDownAt: PointerPoint | null;
