@@ -218,6 +218,8 @@ mod tests {
             },
             compiled_modules: Default::default(),
             external_backends: Vec::new(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            git_commit: env!("ECKY_GIT_COMMIT").to_string(),
         }
     }
 

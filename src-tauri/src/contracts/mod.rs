@@ -4951,6 +4951,8 @@ mod tests {
             },
             compiled_modules: CompiledModuleCapabilities::default(),
             external_backends: Vec::new(),
+            app_version: "0.1.0".to_string(),
+            git_commit: "abc1234".to_string(),
         };
 
         let json = serde_json::to_value(&capabilities).expect("serialize capabilities");

@@ -288,6 +288,8 @@ export interface RuntimeCapabilities {
   recommendedAuthoringContext: RuntimeAuthoringContext;
   compiledModules?: CompiledModuleCapabilities;
   externalBackends?: ExternalBackendCapability[];
+  appVersion?: string;
+  gitCommit?: string;
 }
 
 export interface MicrowaveConfig {

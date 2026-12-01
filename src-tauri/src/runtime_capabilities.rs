@@ -48,6 +48,8 @@ pub fn collect_runtime_capabilities_with_custom(
         ecky_rust,
         compiled_modules,
         external_backends,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        git_commit: env!("ECKY_GIT_COMMIT").to_string(),
     }
 }
 
@@ -440,6 +442,8 @@ mod tests {
             recommended_authoring_context: recommended_authoring_context(false, true),
             compiled_modules: CompiledModuleCapabilities::default(),
             external_backends: Vec::new(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            git_commit: env!("ECKY_GIT_COMMIT").to_string(),
         };
 
         assert_eq!(
@@ -570,5 +574,16 @@ mod tests {
 
         let recommended = recommended_authoring_context(false, true);
         assert_eq!(recommended.geometry_backend, GeometryBackend::EckyRust);
+    }
+
+    #[test]
+    fn collect_runtime_capabilities_reports_build_version_and_git_commit() {
+        let root = temp_root("build-version");
+        let resolver = TestResolver { root };
+
+        let capabilities = collect_runtime_capabilities(None, &resolver);
+
+        assert_eq!(capabilities.app_version, env!("CARGO_PKG_VERSION"));
+        assert!(!capabilities.git_commit.trim().is_empty());
     }
 }

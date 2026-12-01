@@ -105,6 +105,38 @@
     capture: runtimeCapabilities?.compiledModules?.capture !== false,
     freecad: runtimeCapabilities?.compiledModules?.freecad !== false,
   });
+  const buildVersion = $derived(
+    runtimeCapabilities?.appVersion?.trim() ||
+      (typeof __ECKY_APP_VERSION__ !== 'undefined' ? __ECKY_APP_VERSION__ : ''),
+  );
+  const buildCommit = $derived(
+    runtimeCapabilities?.gitCommit?.trim() ||
+      (typeof __ECKY_GIT_COMMIT__ !== 'undefined' ? __ECKY_GIT_COMMIT__ : ''),
+  );
+  const buildStamp = $derived(
+    buildVersion && buildCommit
+      ? `v${buildVersion} (${buildCommit})`
+      : buildVersion
+        ? `v${buildVersion}`
+        : buildCommit,
+  );
+  let buildCopied = $state(false);
+  let buildCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function copyBuildStamp() {
+    if (!buildStamp) return;
+    try {
+      await navigator.clipboard.writeText(buildStamp);
+      buildCopied = true;
+      if (buildCopiedTimer) clearTimeout(buildCopiedTimer);
+      buildCopiedTimer = setTimeout(() => {
+        buildCopied = false;
+        buildCopiedTimer = null;
+      }, 1400);
+    } catch {
+      // Ignore clipboard failures in restricted webviews.
+    }
+  }
   const experimentalModules = $derived(
     config.experimentalModules ?? { fem: false, sketch: false, capture: false, freecad: false },
   );
@@ -693,6 +725,7 @@
 
   onDestroy(() => {
     if (mcpPollInterval) clearInterval(mcpPollInterval);
+    if (buildCopiedTimer) clearTimeout(buildCopiedTimer);
   });
 
   async function handleSave() {
@@ -1050,6 +1083,18 @@
       <button class="nav-item {visibleSection === 'compute' ? 'active' : ''}" onclick={() => activeSection = 'compute'}>COMPUTE</button>
     {/if}
     <button class="nav-item {visibleSection === 'agents' || visibleSection === 'engines' ? 'active' : ''}" onclick={() => activeSection = 'agents'}>AGENTS</button>
+    {#if buildStamp}
+      <button
+        type="button"
+        class="sidebar-build-info"
+        data-testid="settings-build-version"
+        title="Copy build version and commit hash"
+        onclick={copyBuildStamp}
+      >
+        <span class="sidebar-build-label">{buildCopied ? 'COPIED' : 'BUILD'}</span>
+        <span class="sidebar-build-value">{buildStamp}</span>
+      </button>
+    {/if}
   </aside>
 
   <main class="engine-details">
@@ -1078,6 +1123,9 @@
         {#if runtimeCapabilities}
           <div class="field">
             <div class="field-title">RUNTIME STATUS</div>
+            {#if buildStamp}
+              <div class="field-help" data-testid="settings-runtime-build">BUILD: {buildStamp}</div>
+            {/if}
             <div class="field-help">NATIVE OCCT: {runtimeCapabilities.directOcct.detail}</div>
             {#if effectiveFreecadEnabled}
               <div class="field-help">FREECAD: {runtimeCapabilities.freecad.detail}</div>
@@ -2016,6 +2064,42 @@
     color: var(--primary);
     border-left: 2px solid var(--primary);
     padding-left: 10px;
+  }
+
+  .sidebar-build-info {
+    margin-top: auto;
+    width: 100%;
+    padding: 10px 12px;
+    background: none;
+    border: none;
+    border-top: 1px solid var(--bg-300);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text-dim);
+  }
+
+  .sidebar-build-info:hover {
+    background: var(--bg-200);
+    color: var(--text);
+  }
+
+  .sidebar-build-label {
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-dim);
+  }
+
+  .sidebar-build-value {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    word-break: break-all;
   }
 
   .engine-list {

@@ -232,6 +232,10 @@ jobs:
       - name: Build CLI binaries
         run: |
           mkdir -p .dist/speech-runtime
+          # Release Please bumps src-tauri/Cargo.toml without rewriting Cargo.lock;
+          # refresh only local workspace member versions offline so --locked keeps
+          # every external dependency pinned.
+          cargo update --manifest-path src-tauri/Cargo.toml --workspace --offline
           if [ "$RUNNER_OS" = Linux ]; then
             for client in ecky cairn; do
               cargo rustc --locked --manifest-path src-tauri/Cargo.toml --release --features cli --bin "$client" -- -C link-arg=-fuse-ld=lld

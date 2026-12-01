@@ -221,6 +221,10 @@ pub struct RuntimeCapabilities {
     pub compiled_modules: CompiledModuleCapabilities,
     #[serde(default)]
     pub external_backends: Vec<ExternalBackendCapability>,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub git_commit: String,
 }
 
 impl ToSql for EngineKind {

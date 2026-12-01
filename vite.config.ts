@@ -1,7 +1,39 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path, { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+
+function resolveAppVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function resolveGitCommit(): string {
+  const fromEnv = process.env.ECKY_GIT_COMMIT?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const sha = execSync('git rev-parse --short=7 HEAD', {
+      cwd: __dirname,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString('utf8')
+      .trim();
+    if (sha) return sha;
+  } catch {
+    // Non-git source archives fall back to unknown.
+  }
+  return 'unknown';
+}
+
+const appVersion = resolveAppVersion();
+const gitCommit = resolveGitCommit();
 
 const generatedDocsAssetsDir = resolve(__dirname, 'target', 'book', 'public', 'docs', 'assets');
 const generatedDocsBooksDir = resolve(__dirname, 'target', 'book', 'dist', 'books');
@@ -92,6 +124,10 @@ function generatedDocsAssetsPlugin() {
 }
 
 export default defineConfig({
+  define: {
+    __ECKY_APP_VERSION__: JSON.stringify(appVersion),
+    __ECKY_GIT_COMMIT__: JSON.stringify(gitCommit),
+  },
   plugins: [svelte(), generatedDocsAssetsPlugin()],
   server: {
     port: 5173,

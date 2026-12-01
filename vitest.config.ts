@@ -10,6 +10,10 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 // the existing `tsx --test src/lib/**/*.test.ts` unit runner, and vitest's
 // include is scoped here so it never grabs the unit or e2e suites.
 export default defineConfig({
+  define: {
+    __ECKY_APP_VERSION__: JSON.stringify('0.1.0-test'),
+    __ECKY_GIT_COMMIT__: JSON.stringify('testsha'),
+  },
   // svelte() compiles .svelte components; svelteTesting() adds the `browser`
   // resolve condition so Svelte 5's client mount() runtime (not the SSR one)
   // is used under jsdom.
