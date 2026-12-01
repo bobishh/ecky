@@ -1,0 +1,17 @@
+{
+  "sourcePath": "sites/landing/src/models/gillette-travel-kit.ecky",
+  "sourceSha256": "66bddcac67ae99e1d112a00255934155edeaf1e80736fc7c2253db8c43a3c5c1",
+  "eckyContentHash": "c150fbea85d7ac354562acf41be95a9c01e127bc328771163244580c83c07577",
+  "params": [],
+  "partCount": 3,
+  "stlBytes": 727584,
+  "pngPath": "public/docs/assets/mission-04-gillette-kit.png",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.13580632716049382,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

@@ -1,13 +1,17 @@
 {
   "sourcePath": "docs/books/ecky-ir/examples/dovetail-fit.ecky",
   "sourceSha256": "8e39d6e782ca443f1511285406a237c01693498a6eac079618db465fab5de9ca",
-  "eckyContentHash": "97ddba1771f196a4811218e37ea42c001bba9df8a182337b3f72f700b67670f0",
+  "eckyContentHash": "3d192b63155428968cf2e9ac35d567213a56717bb2462e3ee3ed9d489a81969a",
+  "params": [],
+  "partCount": 2,
   "stlBytes": 1484,
   "pngPath": "public/docs/assets/dovetail-fit.png",
-  "pngWidth": 720,
-  "pngHeight": 720,
-  "nonBackgroundCoverage": 0.07918981481481481,
-  "renderer": "three-webgl-swiftshader",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.11176311728395062,
+  "renderer": "three-webgl-swiftshader-zup-studio",
   "backend": "direct-occt",
   "generatedBy": "scripts/render_ecky_preview_png.mjs"
 }

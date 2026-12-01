@@ -1,13 +1,17 @@
 {
   "sourcePath": "docs/books/ecky-ir/examples/corner-bracket.ecky",
   "sourceSha256": "4aec5c650f87b3451540a976f479375467675e0b138c3d9c63d00ec724c67256",
-  "eckyContentHash": "b9fb366d664f11d2f9d2504c16aa7ce3fb318cc5ec19071d2c2270fa50e4920a",
+  "eckyContentHash": "d0a878aee81e4768cebbd17d4a2e4bb232b3231df4c7877f386e18c6fa17af71",
+  "params": [],
+  "partCount": 1,
   "stlBytes": 2284,
   "pngPath": "public/docs/assets/corner-bracket.png",
-  "pngWidth": 720,
-  "pngHeight": 720,
-  "nonBackgroundCoverage": 1,
-  "renderer": "three-webgl-swiftshader",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.10542631172839506,
+  "renderer": "three-webgl-swiftshader-zup-studio",
   "backend": "direct-occt",
   "generatedBy": "scripts/render_ecky_preview_png.mjs"
 }

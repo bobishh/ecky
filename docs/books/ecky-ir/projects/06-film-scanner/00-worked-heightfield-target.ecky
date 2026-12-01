@@ -4,7 +4,7 @@
     (number target_depth 50 :label "focus target depth" :min 30 :max 90 :step 1)
     (number relief_height 2 :label "focus target relief" :min 0.5 :max 4 :step 0.1))
   (part focus_calibration_target
-    (protrude "docs/books/ecky-ir/assets/11-complex-film-adapter-01.png" relief_height
+    (protrude "public/docs/assets/mission-06-film-scanner.png" relief_height
       :width target_width
       :depth target_depth
       :foreground light)))

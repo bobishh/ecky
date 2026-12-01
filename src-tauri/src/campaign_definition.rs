@@ -818,3 +818,55 @@ fn integer(value: &SteelDataValue, label: &str) -> AppResult<i64> {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packaged_campaign_steps_and_canonical_previews_load_cleanly() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/books/ecky-ir/missions");
+        let list = summaries(&root).expect("campaign summaries should load");
+        assert_eq!(list.len(), 1);
+        let summary = &list[0];
+
+        let indexed_step_ids: std::collections::HashSet<String> =
+            load_preview_index(&root.join("previews/index.edn"))
+                .expect("preview index should load")
+                .into_iter()
+                .map(|entry| entry.step_id)
+                .collect();
+        assert!(
+            !indexed_step_ids.is_empty(),
+            "campaign preview index should contain packaged previews"
+        );
+
+        let mut next_step_id = Some(summary.first_step_id.clone());
+        let mut visited = 0usize;
+        let mut resolved_previews = 0usize;
+        while let Some(step_id) = next_step_id {
+            let payload = step(&root, &summary.definition_id, &step_id)
+                .unwrap_or_else(|error| panic!("step {step_id} failed to load: {}", error.message));
+            let current = payload
+                .current_step
+                .expect("campaign payload must contain current_step");
+            if indexed_step_ids.contains(&step_id) {
+                let preview = current
+                    .canonical_preview
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("indexed preview for {step_id} did not resolve"));
+                let stl_path = Path::new(&preview.artifact_bundle.model_stl_path);
+                assert!(
+                    stl_path.is_file(),
+                    "resolved model STL missing for {step_id}: {}",
+                    stl_path.display()
+                );
+                resolved_previews += 1;
+            }
+            visited += 1;
+            next_step_id = current.next_step_id;
+        }
+        assert_eq!(visited, summary.step_count);
+        assert_eq!(resolved_previews, indexed_step_ids.len());
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/projects/05-propeller-study/03-solution-propeller.ecky",
+  "sourceSha256": "6d17f058d1a1a923e015ffc06fb7fe239a3280c4fcd9314d4fcc1cbe529d04d2",
+  "eckyContentHash": "06ebf8ac18a6a7429d48eedc800c6bbaef97866206d944dd7814e5fdbb11b0cb",
+  "params": [],
+  "partCount": 1,
+  "stlBytes": 1524184,
+  "pngPath": "public/docs/assets/mission-03-wing-propeller.png",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.12020833333333333,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

@@ -1,0 +1,17 @@
+{
+  "sourcePath": "docs/books/ecky-ir/projects/06-film-scanner/03-solution-scanner-subassembly.ecky",
+  "sourceSha256": "bdab53c8a60fc8f87bd6e35788acc2300782bbc54aa6ced47a3002be5134e7de",
+  "eckyContentHash": "b4ff0a160d0d05534e9570bebc4ee00fb34a800e66ec34725dd85510def3058c",
+  "params": [],
+  "partCount": 3,
+  "stlBytes": 4084,
+  "pngPath": "public/docs/assets/mission-06-film-scanner.png",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.13748456790123456,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

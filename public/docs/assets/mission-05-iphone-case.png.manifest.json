@@ -1,0 +1,17 @@
+{
+  "sourcePath": "sites/landing/src/models/iphone-17e-voronoi-case.ecky",
+  "sourceSha256": "014d027bd517c6652ccd5ada0d033cc2df0ef2ba14c004e5f2a69d57065bdd6b",
+  "eckyContentHash": "606a037e87e6f450f90cf72f26c25e8c00a6f51613f7c16a8ccb1ca2611a669b",
+  "params": [],
+  "partCount": 3,
+  "stlBytes": 6615534,
+  "pngPath": "public/docs/assets/mission-05-iphone-case.png",
+  "pngWidth": 960,
+  "pngHeight": 540,
+  "azimuth": 38,
+  "elevation": 28,
+  "nonBackgroundCoverage": 0.07604359567901235,
+  "renderer": "three-webgl-swiftshader-zup-studio",
+  "backend": "direct-occt",
+  "generatedBy": "scripts/render_ecky_preview_png.mjs"
+}

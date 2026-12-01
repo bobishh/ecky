@@ -50,6 +50,30 @@ const RENDER_ASSETS: RenderAsset[] = [
       { snippet: '(difference', why: 'female channel cut' },
     ],
   },
+  {
+    name: 'Mission 03 Wing Propeller',
+    ecky: 'docs/books/ecky-ir/projects/05-propeller-study/03-solution-propeller.ecky',
+    png: 'public/docs/assets/mission-03-wing-propeller.png',
+    sourceAsserts: [],
+  },
+  {
+    name: 'Mission 04 Gillette Travel Kit',
+    ecky: 'sites/landing/src/models/gillette-travel-kit.ecky',
+    png: 'public/docs/assets/mission-04-gillette-kit.png',
+    sourceAsserts: [],
+  },
+  {
+    name: 'Mission 05 iPhone Case',
+    ecky: 'sites/landing/src/models/iphone-17e-voronoi-case.ecky',
+    png: 'public/docs/assets/mission-05-iphone-case.png',
+    sourceAsserts: [],
+  },
+  {
+    name: 'Mission 06 Film Scanner',
+    ecky: 'docs/books/ecky-ir/projects/06-film-scanner/03-solution-scanner-subassembly.ecky',
+    png: 'public/docs/assets/mission-06-film-scanner.png',
+    sourceAsserts: [],
+  },
 ];
 
 function sha256(filePath: string): string {
@@ -111,8 +135,8 @@ for (const asset of RENDER_ASSETS) {
 
     if (typeof manifest.nonBackgroundCoverage === 'number') {
       assert.ok(
-        manifest.nonBackgroundCoverage > 0.01,
-        `${asset.name} rendered mesh coverage too low (${(manifest.nonBackgroundCoverage * 100).toFixed(2)}%)`,
+        manifest.nonBackgroundCoverage > 0.01 && manifest.nonBackgroundCoverage < 0.99,
+        `${asset.name} rendered mesh coverage out of bounds (${(manifest.nonBackgroundCoverage * 100).toFixed(2)}%)`,
       );
     }
   });

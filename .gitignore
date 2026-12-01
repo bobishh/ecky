@@ -53,6 +53,8 @@ public/docs/assets/*
 !public/docs/assets/corner-bracket.png.manifest.json
 !public/docs/assets/dovetail-fit.png
 !public/docs/assets/dovetail-fit.png.manifest.json
+!public/docs/assets/mission-*.png
+!public/docs/assets/mission-*.png.manifest.json
 docs/books/ecky-ir/assets/
 !docs/books/ecky-ir/assets/
 docs/books/ecky-ir/assets/*
