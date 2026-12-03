@@ -119,7 +119,7 @@ In production parts, separate hard blockers (`severity error`) from advisory che
   (expect contact (>= 0.08)))
 ```
 
-Every `verify` clause documents *why* it exists (`intent`), how strongly it gates export (`severity`), what runtime metric it inspects (`metric`), and what predicate passes (`expect`).
+Every `verify` clause documents *why* it exists (`intent`), how strongly it gates export (`severity`), what runtime metric it inspects (`metric`), and what predicate passes (`expect`). When a check only applies in one mode (such as print layout versus assembled preview), gate it with `(when (not assembly-preview))` or `:when (not assembly-preview)` using boolean parameter names plus `not`, `and`, or `or`; a false gate records explicit `skipped` evidence instead of a false failure. For pure parameter-space bounds before rendering, declare `:relations` in `(params ...)` with compound arithmetic expressions such as `(< (+ lip_overlap clearance) wall)`.
 
 ## Compile, render, and package from the command line {#cli-production}
 

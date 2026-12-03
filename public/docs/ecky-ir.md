@@ -684,9 +684,9 @@ Tapered wedge or ramp solid: a `dx × dy × dz` base whose top face shrinks to t
 
 ### `circle`
 
-`(circle radius)` → `Sketch`.
+`(circle radius [:plane xy|yz|xz])` → `Sketch`.
 
-Circular 2D profile centered at the origin in XY.
+Circular 2D profile centered at the origin on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -706,9 +706,9 @@ Annular 2D profile with circular outer loop and centered circular hole (`inner-r
 
 ### `ellipse`
 
-`(ellipse rx ry)` → `Sketch`.
+`(ellipse rx ry [:plane xy|yz|xz])` → `Sketch`.
 
-Elliptical 2D profile centered at the origin with semi-axes `rx` along X and `ry` along Y.
+Elliptical 2D profile centered at the origin with semi-axes `rx` and `ry` on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -717,9 +717,9 @@ Elliptical 2D profile centered at the origin with semi-axes `rx` along X and `ry
 
 ### `rectangle`
 
-`(rectangle width height)` → `Sketch`.
+`(rectangle width height [:plane xy|yz|xz])` → `Sketch`.
 
-Centered 2D rectangle in XY.
+Centered 2D rectangle on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -761,9 +761,9 @@ Regular *n*-sided polygon inscribed in a circle of circumradius `radius`.
 
 ### `polygon`
 
-`(polygon points)` → `Sketch`.
+`(polygon points [:plane xy|yz|xz])` → `Sketch`.
 
-Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinear points, non-self-intersecting).
+Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinear points, non-self-intersecting) on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -831,9 +831,9 @@ Obround 2D profile running from center `(cx cy)` to endpoint `(px py)` with over
 
 ### `slot-arc`
 
-`(slot-arc radius start-deg end-deg width)` → `Sketch`.
+`(slot-arc radius start-deg end-deg width [:plane xy|yz|xz])` → `Sketch`.
 
-Curved annular slot following a circular arc of `radius` from `start-deg` to `end-deg`, thickened by `width`. Ideal for rotary adjustment slots.
+Curved annular slot following a circular arc of `radius` from `start-deg` to `end-deg`, thickened by `width`, on `xy` (default), `yz`, or `xz`. Ideal for rotary adjustment slots.
 
 ```scheme
 (model
@@ -842,9 +842,9 @@ Curved annular slot following a circular arc of `radius` from `start-deg` to `en
 
 ### `profile`
 
-`(profile :outer outer-sketch [:holes hole-or-list])` or `(profile loop1 loop2 ...)` → `Sketch`.
+`(profile :outer outer-sketch [:holes hole-or-list] [:plane xy|yz|xz])` or `(profile loop1 loop2 ... [:plane xy|yz|xz])` → `Sketch`.
 
-Combines one outer 2D boundary with one or more enclosed holes before extrusion.
+Combines one outer 2D boundary with one or more enclosed holes before extrusion, optionally oriented onto `yz` or `xz`.
 
 ```scheme
 (model
@@ -897,13 +897,13 @@ Reads triangle mesh geometry from an STL file. Optional preparation keywords der
 
 ## Booleans and Transforms
 
-Boolean operators combine, subtract, intersect, or wrap solids. Transforms relocate, orient, scale, or reflect geometry. Expressions evaluate from the inside out: `(translate 20 0 0 (rotate 0 0 45 shape))` rotates first around the origin, then translates.
+Boolean operators combine, subtract, intersect, or wrap solids — or combine coplanar 2D `Sketch` profiles before extrusion (mixing `Sketch` and `Solid` operands in one boolean is rejected). Transforms relocate, orient, scale, or reflect geometry. Expressions evaluate from the inside out: `(translate 20 0 0 (rotate 0 0 45 shape))` rotates first around the origin, then translates.
 
 ### `union`
 
-`(union shape1 shape2 ...)` → `Solid`.
+`(union shape1 shape2 ...)` → `Solid | Sketch`.
 
-Fuses overlapping solids into one connected solid. Solids that do not overlap remain disconnected components inside the result. Use `compound` when grouping parts that must stay separate.
+Fuses overlapping solids into one connected solid, or unions coplanar 2D sketches into one planar profile. Solids that do not overlap remain disconnected components inside the result. `(empty)` acts as an identity operand. Use `compound` when grouping parts that must stay separate.
 
 ### `fuse`
 
@@ -911,16 +911,18 @@ Alias of `union`.
 
 ### `difference`
 
-`(difference base cutter1 cutter2 ...)` → `Solid`.
+`(difference base cutter1 cutter2 ...)` → `Solid | Sketch`.
 
-Subtracts all cutter solids from `base`. Extend through-cutters at least 1 mm past both entry and exit faces to prevent zero-thickness residual skins.
+Subtracts all cutter solids from `base` (or subtracts coplanar 2D cutter sketches from a 2D `Sketch` before `extrude`). `(empty)` cutters are ignored. Extend 3D through-cutters at least 1 mm past both entry and exit faces to prevent zero-thickness residual skins.
 
 ```scheme
 (model
   (part plate
-    (difference
-      (box 60mm 30mm 4mm)
-      (translate 0 0 -1mm (cylinder 4mm 6mm)))))
+    (extrude
+      (difference
+        (rounded-rect 60mm 30mm 4mm)
+        (slot-overall 24mm 8mm))
+      4mm)))
 ```
 
 ### `cut`
@@ -929,9 +931,9 @@ Alias of `difference`.
 
 ### `intersection`
 
-`(intersection shape1 shape2 ...)` → `Solid`.
+`(intersection shape1 shape2 ...)` → `Solid | Sketch`.
 
-Retains only the volume shared by all supplied solids.
+Retains only the volume shared by all supplied solids, or the overlapping area shared by coplanar 2D sketches.
 
 ### `common`
 
@@ -939,9 +941,9 @@ Alias of `intersection`.
 
 ### `xor`
 
-`(xor shape1 shape2 ...)` → `Solid`.
+`(xor shape1 shape2 ...)` → `Solid | Sketch`.
 
-Retains regions belonging to an odd number of inputs, removing shared overlap.
+Retains regions belonging to an odd number of solid or coplanar 2D sketch inputs, removing shared overlap.
 
 ### `hull`
 
@@ -1020,9 +1022,9 @@ Operations that turn 2D sketches and 3D paths into solids, hollow shells, bevele
 
 ### `extrude`
 
-`(extrude sketch-or-image height [:symmetric #t|#f] [:width w] [:depth d] [:fit contain|stretch] [:threshold 0..1] [:foreground dark|light])` → `Solid`.
+`(extrude sketch-or-image height [:plane xy|yz|xz] [:symmetric #t|#f] [:width w] [:depth d] [:fit contain|stretch] [:threshold 0..1] [:foreground dark|light])` → `Solid`.
 
-Extrudes a planar `Sketch` along Z by `height` (or half in each direction when `:symmetric #t`). When given a raster image path, traces foreground contours at `:threshold` before extruding; specifying one physical dimension preserves aspect ratio, while specifying both contains and centers unless `:fit stretch` is requested.
+Extrudes a planar `Sketch` along its plane normal (`+Z` on `xy`, `+X` on `yz`, `-Y` on `xz`, or half in each direction when `:symmetric #t`). Pass `:plane yz` or `:plane xz` either on the sketch primitive or on `extrude` to cut or add features directly on vertical walls without manual rotations. When given a raster image path, traces foreground contours at `:threshold` before extruding; specifying one physical dimension preserves aspect ratio, while specifying both contains and centers unless `:fit stretch` is requested.
 
 ```scheme
 (model
@@ -1692,7 +1694,7 @@ Executable contracts embedded directly inside `(model ...)` (or `define-componen
 
 ### `verify`
 
-`(verify (tag id) [(intent text)] [(severity error|warning)] [(when bool-expr)] (metric alias metric-expr) (expect alias predicate))` → runtime verification contract.
+`(verify (tag id) [(intent text)] [(severity error|warning)] [(when bool-expr) | :when bool-expr] (metric alias metric-expr) (expect alias predicate))` → runtime verification contract.
 
 ```scheme
 (verify
@@ -1754,6 +1756,6 @@ Binds material properties, tetrahedral mesh controls, fixed boundary conditions,
 
 ## Bound Project Lifecycle
 
-When you open a file-backed project in Ecky, its `.ecky` file is the authoritative source. Saving edits in Ecky or an external editor automatically records an immutable revision, compiles, and renders it; failed revisions stay in history with their diagnostics.
+When you open a file-backed project in Ecky, its `.ecky` file is the authoritative source. Saving edits in Ecky or an external editor automatically records an immutable revision, compiles, and renders it; failed revisions stay in history with their diagnostics without stalling the watcher — saving a fix or reverting `model.ecky` to the last working source re-triggers sync and recovers automatically.
 
-Source defaults and active parameter controls are distinct: changing a default in source does not silently overwrite an active slider value in an open project. Export STL, STEP, or 3MF from a rendered revision; STEP availability reflects actual analytic B-Rep provenance rather than a hidden conversion. Use `view` with `offset-part` for exploded inspection without altering exported coordinates.
+Changing a parameter's default in `(params ...)` updates that parameter's active value to the new default on the next sync/render, while preserving untouched user overrides on other parameters (within declared bounds). Export STL, STEP, or 3MF from a rendered revision; STEP availability reflects actual analytic B-Rep provenance rather than a hidden conversion. Use `view` with `offset-part` for exploded inspection without altering exported coordinates.

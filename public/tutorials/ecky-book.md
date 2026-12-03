@@ -256,7 +256,13 @@ Read those four lines as a chain of concentric contours:
 
 If you later thicken `wall` from `3 mm` to `4.5 mm`, you do not touch the lid code at all. `cavity_profile`, `lip_outer`, and `lip_inner` all contract together, preserving the exact `0.35 mm` radial gap around the entire perimeter.
 
-Reference: [rounded-rect](/docs/primitive-solids-and-sketches/#rounded-rect), [offset](/docs/extrusion-paths-and-surfaces/#offset), [profile](/docs/primitive-solids-and-sketches/#profile), [extrude](/docs/extrusion-paths-and-surfaces/#extrude).
+Three sketch tools keep complex enclosures compact without extra 3D glue:
+
+- **Per-corner radii (`:radii`):** when bottom and top corners need different radii (for instance a contoured device shell), pass `:radii '(r-bl r-br r-tr r-tl)` to `rounded-rect` or per-vertex `:radii '(r0 r1 ...)` to `rounded-polygon` (`0` leaves a corner sharp).
+- **2D sketch booleans and vertical planes (`:plane`):** combine coplanar sketches directly with `union`, `difference`, `intersection`, or `xor` before `extrude`, or place side-wall cutouts directly on `yz` / `xz` (`(extrude (slot-overall 14mm 6mm :plane yz) 10mm :symmetric #t)`) so `extrude` follows the plane normal without manual rotation.
+- **Conditional features (`(empty)`):** when an optional rib, detent, or boss is guarded by `(if (> bump 0) ... (empty))`, `(empty)` acts as an identity operand in `union`, `difference` cutters, `compound`, and transforms.
+
+Reference: [rounded-rect](/docs/primitive-solids-and-sketches/#rounded-rect), [empty](/docs/primitive-solids-and-sketches/#empty), [offset](/docs/extrusion-paths-and-surfaces/#offset), [profile](/docs/primitive-solids-and-sketches/#profile), [extrude](/docs/extrusion-paths-and-surfaces/#extrude).
 
 ### Cut a clean cavity, add a divider and finger scoop {#tray-features}
 
@@ -1784,7 +1790,7 @@ In production parts, separate hard blockers (`severity error`) from advisory che
   (expect contact (>= 0.08)))
 ```
 
-Every `verify` clause documents *why* it exists (`intent`), how strongly it gates export (`severity`), what runtime metric it inspects (`metric`), and what predicate passes (`expect`).
+Every `verify` clause documents *why* it exists (`intent`), how strongly it gates export (`severity`), what runtime metric it inspects (`metric`), and what predicate passes (`expect`). When a check only applies in one mode (such as print layout versus assembled preview), gate it with `(when (not assembly-preview))` or `:when (not assembly-preview)` using boolean parameter names plus `not`, `and`, or `or`; a false gate records explicit `skipped` evidence instead of a false failure. For pure parameter-space bounds before rendering, declare `:relations` in `(params ...)` with compound arithmetic expressions such as `(< (+ lip_overlap clearance) wall)`.
 
 ### Compile, render, and package from the command line {#cli-production}
 

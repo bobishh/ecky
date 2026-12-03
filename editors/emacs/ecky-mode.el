@@ -98,7 +98,7 @@
 (defconst ecky-cad-ops-portable
   '("box" "sphere" "cylinder" "cone" "circle" "ring"
     "rectangle" "rounded-rect" "rounded-polygon" "polygon"
-    "profile" "make-face" "text" "svg" "import-stl"
+    "profile" "make-face" "text" "svg" "import-stl" "empty"
     "path" "polyline" "bezier-path" "bspline"
     "extrude" "revolve" "loft" "sweep" "helical-ridge"
     "thread" "tapped-hole" "rib" "groove" "torus" "ellipse"
@@ -116,11 +116,11 @@
   "Portable CAD operations in Ecky.")
 
 (defconst ecky-cad-ops-ecky-rust-only
-  '("mesh" "polyhedron" "protrude" "wall-pattern" "surface-trim" "mesh-anchor")
+  '("mesh" "polyhedron" "protrude" "heightfield" "wall-pattern" "surface-trim" "mesh-anchor")
   "EckyRust-only CAD operations in Ecky.")
 
 (defconst ecky-cad-ops-ecky-rust-direct-only
-  '("hull" "voronoi-cell" "import-step")
+  '("hull" "voronoi-cell" "import-step" "import-profile")
   "EckyRust direct-OCCT-only CAD operations in Ecky.")
 
 (defconst ecky-wall-pattern-modes

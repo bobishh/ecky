@@ -42,10 +42,15 @@ Return one complete `(model ...)` program. Use millimetres for length and degree
   `:step`, and `:unit`; selects accept `:options`; every control accepts
   `:frozen`. Suffixed numeric defaults infer their unit.
 - Put cross-parameter bounds in `:relations`, for example
-  `(params ... :relations ((< inner-radius outer-radius)))`. Supported relation
-  operators are `<`, `<=`, `>`, and `>=`.
-- Defaults belong to source. Current target parameter values may override them at
-  render time. Changing a default does not prove the active value changed.
+  `(params ... :relations ((< (+ lip-overlap clearance) 6.5)))`. Supported
+  relation operators are `<`, `<=`, `>`, and `>=`, and operands accept
+  parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`,
+  `min`, `max`, `abs`, `sqrt`).
+- Editing a parameter's default in `(params ...)` adopts the new default in
+  active thread parameters on the next sync/render, while untouched parameters
+  preserve their active overrides within declared bounds. Use
+  `params_preview_render` to test temporary overrides without changing source
+  defaults.
 - One parameter key means one physical concept. Remove unused controls and old
   version suffixes; do not retain dead compatibility parameters.
 - Use model-level `let*` for shared derived dimensions, part-local `let*` for
@@ -126,10 +131,13 @@ ranges or `latest`.
 
 - Round primitives accept dimensions only: `(cylinder radius height)`, `(cone bottom-radius top-radius height)`, `(circle radius)`, and `(ring outer-radius inner-radius)`. For hexagonal or other polygonal geometry use `regular-polygon` plus `extrude`; segment counts are not accepted by round primitives.
 - Start with primitives or closed 2D profiles. Use `extrude`, `revolve`, `sweep`, or `loft` to create solids.
+- `rounded-rect` accepts per-corner `:radii '(r-bl r-br r-tr r-tl)` and `rounded-polygon` accepts per-vertex `:radii '(r0 r1 ...)` (`0` = sharp corner) instead of unioning multiple profiles.
+- Use `(empty)` as the neutral geometry branch in `(if cond feature (empty))` inside `union`, `difference` cutters, `compound`, transforms, and `extrude`.
+- Coplanar 2D sketches support `union`, `difference`, `intersection`, and `xor` before extrusion (do not mix `Sketch` and `Solid` in one boolean). 2D sketch primitives (`circle`, `ellipse`, `rectangle`, `rounded-rect`, `rounded-polygon`, `polygon`, `slot-overall`, `slot-arc`, `profile`) and `extrude` accept `:plane xy|yz|xz`; `extrude` automatically extrudes along the plane normal (`+Z` on `xy`, `+X` on `yz`, `-Y` on `xz`).
 - `(hole :type solid|sketch|path|shape :goal "...")` is a typed planning
   placeholder. It deliberately fails lowering; never ship it as finished geometry.
 - Boolean cutters must cross the target completely. Overshoot instead of leaving coincident faces.
-- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, array forms, or component instances. Do not copy shape blocks.
+- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, `(for-union (index count) body)` / `(for-compound (index count) body)`, array forms, or component instances. Do not copy shape blocks. (For arbitrary lists, use `(apply union (map (lambda (x) ...) items))`.)
 - Name every fit-critical dimension or relation: wall thickness, clearance, bore radius, pitch, seat height, and mating axis. Do not hide physical fit in anonymous offsets.
 - Prefer selectors based on physical meaning or stable tags. Boolean operations rebuild topology, so raw face or edge indices are not stable design intent.
 - Backend support is authoritative. If a diagnostic rejects an operation on the active backend, change the operation or backend; do not retry unchanged source.
@@ -164,7 +172,7 @@ Write top-level `verify` clauses from measurable requirements. Keep them during 
   (part body (box 30 20 10)))
 ```
 
-Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. False `when` conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
+Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. Both `(when bool-expr)` and `:when bool-expr` are supported (`not`, `and`, `or`, boolean params); false conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
 
 Use `bed-contact-area-ratio`, `bed-contact-x-span-ratio`, and
 `bed-contact-y-span-ratio` for print-bed grounding. Optional part id scopes the

@@ -63,12 +63,13 @@ Each command entry:
 
 - `output` (number, required): output slot id
 - `op` (string, required): canonical ABI vocabulary from executor emission:  
-  `box`, `sphere`, `cylinder`, `cone`, `circle`, `rectangle`, `rounded-rect`,
-  `rounded-polygon`, `polygon`, `profile`, `make-face`, `extrude`, `revolve`,
+  `box`, `sphere`, `cylinder`, `cone`, `circle`, `ellipse`, `rectangle`, `rounded-rect`,
+  `rounded-polygon`, `polygon`, `slot-overall`, `slot-arc`, `profile`, `make-face`,
+  `empty`, `extrude`, `revolve`,
   `loft`, `sweep`, `twist`, `taper`, `offset`, `path`, `bezier-path`,
   `bspline`, `plane`, `location`, `path-frame`, `place`, `clip-box`,
   `linear-array`, `radial-array`, `grid-array`, `arc-array`, `union`,
-  `difference`, `intersection`, `fillet`, `chamfer`, `shell`, `translate`,
+  `difference`, `intersection`, `xor`, `fillet`, `chamfer`, `shell`, `translate`,
   `rotate`, `scale`, `mirror`, `compound`
 - `args` (array, required): typed arguments
 - `keywords` (array, required): name/value pairs
@@ -238,14 +239,18 @@ the proven runner subset below:
 - `sphere`
 - `cylinder`
 - `cone`
-- `circle`
-- `rectangle`
-- `rounded-rect`
-- `rounded-polygon`
-- `polygon`
-- `profile` (keyword-free single outer ref, or `:outer` / `:holes` arg keywords)
+- `circle` (optional `:plane xy|yz|xz`)
+- `ellipse` (optional `:plane xy|yz|xz`)
+- `rectangle` (optional `:plane xy|yz|xz`)
+- `rounded-rect` (uniform radius or per-corner `:radii '(r-bl r-br r-tr r-tl)`, optional `:plane xy|yz|xz`)
+- `rounded-polygon` (uniform radius or per-vertex `:radii '(r0 r1 ...)`, optional `:plane xy|yz|xz`)
+- `polygon` (optional `:plane xy|yz|xz`)
+- `slot-overall` (optional `:plane xy|yz|xz`)
+- `slot-arc` (optional `:plane xy|yz|xz`)
+- `profile` (keyword-free single outer ref, or `:outer` / `:holes` arg keywords, optional `:plane xy|yz|xz`)
 - `make-face`
-- `extrude`
+- `empty` (neutral geometry slot skipped during export; fails if all parts reduce to empty)
+- `extrude` (normal-aware along sketch plane; optional `:plane xy|yz|xz`, `:symmetric #t|#f`)
 - `revolve`
 - `loft`
 - `sweep`
@@ -268,9 +273,10 @@ the proven runner subset below:
 - `radial-array`
 - `grid-array`
 - `arc-array`
-- `union`
-- `difference`
-- `intersection`
+- `union` (solids or coplanar 2D sketches)
+- `difference` (solids or coplanar 2D sketches)
+- `intersection` (solids or coplanar 2D sketches)
+- `xor` (solids or coplanar 2D sketches)
 - `translate`
 - `rotate`
 - `scale`

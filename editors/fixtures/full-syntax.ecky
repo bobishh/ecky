@@ -219,9 +219,9 @@
 
 (rectangle 40 20)
 
-(rounded-rect 40 20 3)
+(rounded-rect 40 20 :radii '(8 8 2 2))
 
-(rounded-polygon points 2)
+(rounded-polygon points :radii '(2 2 0 0))
 
 (polygon ((0 0) (40 0) (40 20) (0 20)))
 
@@ -234,6 +234,8 @@
 (svg iconData)
 
 (import-stl "/tmp/part.stl")
+
+(empty)
 
 ; CAD operations - paths
 (path (polyline points))
@@ -339,9 +341,9 @@
 
 (repeat-pick 6 rib)
 
-(for-union (range 6) (lambda (i) ...))
+(for-union (i 6) (translate (* i 10) 0 0 (box 4 4 4)))
 
-(for-compound points (lambda (p) ...))
+(for-compound (i 6) (translate (* i 10) 0 0 (box 4 4 4)))
 
 ; CAD operations - frames and placement
 (plane :origin '(80 0 6) :normal '(0 0 1))
@@ -375,11 +377,15 @@
 
 (protrude image-path 4 :width 100 :depth 70 :foreground dark)
 
+(heightfield image-path :width 40mm :depth 30mm :relief-height 4mm :base-thickness 2mm)
+
 (wall-pattern (:mode gyroid :depth 0.6 :uFreq 4 :vFreq 5 :seed 7) (shell 2 (cylinder 20 80)))
 
 (hull (sphere 6) (translate 30 0 0 (sphere 6)))
 
 (import-step "/absolute/path/component.step")
+
+(import-profile "/absolute/path/profile-assets/digest.step")
 
 (voronoi-cell (voronoi-cells 3 3 12 12 1.5 23) 4 40 40 1.2)
 

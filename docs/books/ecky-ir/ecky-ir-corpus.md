@@ -684,9 +684,9 @@ Tapered wedge or ramp solid: a `dx × dy × dz` base whose top face shrinks to t
 
 ### `circle`
 
-`(circle radius)` → `Sketch`.
+`(circle radius [:plane xy|yz|xz])` → `Sketch`.
 
-Circular 2D profile centered at the origin in XY.
+Circular 2D profile centered at the origin on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -706,9 +706,9 @@ Annular 2D profile with circular outer loop and centered circular hole (`inner-r
 
 ### `ellipse`
 
-`(ellipse rx ry)` → `Sketch`.
+`(ellipse rx ry [:plane xy|yz|xz])` → `Sketch`.
 
-Elliptical 2D profile centered at the origin with semi-axes `rx` along X and `ry` along Y.
+Elliptical 2D profile centered at the origin with semi-axes `rx` and `ry` on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -717,9 +717,9 @@ Elliptical 2D profile centered at the origin with semi-axes `rx` along X and `ry
 
 ### `rectangle`
 
-`(rectangle width height)` → `Sketch`.
+`(rectangle width height [:plane xy|yz|xz])` → `Sketch`.
 
-Centered 2D rectangle in XY.
+Centered 2D rectangle on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -761,9 +761,9 @@ Regular *n*-sided polygon inscribed in a circle of circumradius `radius`.
 
 ### `polygon`
 
-`(polygon points)` → `Sketch`.
+`(polygon points [:plane xy|yz|xz])` → `Sketch`.
 
-Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinear points, non-self-intersecting).
+Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinear points, non-self-intersecting) on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
@@ -831,9 +831,9 @@ Obround 2D profile running from center `(cx cy)` to endpoint `(px py)` with over
 
 ### `slot-arc`
 
-`(slot-arc radius start-deg end-deg width)` → `Sketch`.
+`(slot-arc radius start-deg end-deg width [:plane xy|yz|xz])` → `Sketch`.
 
-Curved annular slot following a circular arc of `radius` from `start-deg` to `end-deg`, thickened by `width`. Ideal for rotary adjustment slots.
+Curved annular slot following a circular arc of `radius` from `start-deg` to `end-deg`, thickened by `width`, on `xy` (default), `yz`, or `xz`. Ideal for rotary adjustment slots.
 
 ```scheme
 (model
@@ -842,9 +842,9 @@ Curved annular slot following a circular arc of `radius` from `start-deg` to `en
 
 ### `profile`
 
-`(profile :outer outer-sketch [:holes hole-or-list])` or `(profile loop1 loop2 ...)` → `Sketch`.
+`(profile :outer outer-sketch [:holes hole-or-list] [:plane xy|yz|xz])` or `(profile loop1 loop2 ... [:plane xy|yz|xz])` → `Sketch`.
 
-Combines one outer 2D boundary with one or more enclosed holes before extrusion.
+Combines one outer 2D boundary with one or more enclosed holes before extrusion, optionally oriented onto `yz` or `xz`.
 
 ```scheme
 (model
@@ -897,13 +897,13 @@ Reads triangle mesh geometry from an STL file. Optional preparation keywords der
 
 ## Booleans and Transforms
 
-Boolean operators combine, subtract, intersect, or wrap solids. Transforms relocate, orient, scale, or reflect geometry. Expressions evaluate from the inside out: `(translate 20 0 0 (rotate 0 0 45 shape))` rotates first around the origin, then translates.
+Boolean operators combine, subtract, intersect, or wrap solids — or combine coplanar 2D `Sketch` profiles before extrusion (mixing `Sketch` and `Solid` operands in one boolean is rejected). Transforms relocate, orient, scale, or reflect geometry. Expressions evaluate from the inside out: `(translate 20 0 0 (rotate 0 0 45 shape))` rotates first around the origin, then translates.
 
 ### `union`
 
-`(union shape1 shape2 ...)` → `Solid`.
+`(union shape1 shape2 ...)` → `Solid | Sketch`.
 
-Fuses overlapping solids into one connected solid. Solids that do not overlap remain disconnected components inside the result. Use `compound` when grouping parts that must stay separate.
+Fuses overlapping solids into one connected solid, or unions coplanar 2D sketches into one planar profile. Solids that do not overlap remain disconnected components inside the result. `(empty)` acts as an identity operand. Use `compound` when grouping parts that must stay separate.
 
 ### `fuse`
 
@@ -911,16 +911,18 @@ Alias of `union`.
 
 ### `difference`
 
-`(difference base cutter1 cutter2 ...)` → `Solid`.
+`(difference base cutter1 cutter2 ...)` → `Solid | Sketch`.
 
-Subtracts all cutter solids from `base`. Extend through-cutters at least 1 mm past both entry and exit faces to prevent zero-thickness residual skins.
+Subtracts all cutter solids from `base` (or subtracts coplanar 2D cutter sketches from a 2D `Sketch` before `extrude`). `(empty)` cutters are ignored. Extend 3D through-cutters at least 1 mm past both entry and exit faces to prevent zero-thickness residual skins.
 
 ```scheme
 (model
   (part plate
-    (difference
-      (box 60mm 30mm 4mm)
-      (translate 0 0 -1mm (cylinder 4mm 6mm)))))
+    (extrude
+      (difference
+        (rounded-rect 60mm 30mm 4mm)
+        (slot-overall 24mm 8mm))
+      4mm)))
 ```
 
 ### `cut`
@@ -929,9 +931,9 @@ Alias of `difference`.
 
 ### `intersection`
 
-`(intersection shape1 shape2 ...)` → `Solid`.
+`(intersection shape1 shape2 ...)` → `Solid | Sketch`.
 
-Retains only the volume shared by all supplied solids.
+Retains only the volume shared by all supplied solids, or the overlapping area shared by coplanar 2D sketches.
 
 ### `common`
 
@@ -939,9 +941,9 @@ Alias of `intersection`.
 
 ### `xor`
 
-`(xor shape1 shape2 ...)` → `Solid`.
+`(xor shape1 shape2 ...)` → `Solid | Sketch`.
 
-Retains regions belonging to an odd number of inputs, removing shared overlap.
+Retains regions belonging to an odd number of solid or coplanar 2D sketch inputs, removing shared overlap.
 
 ### `hull`
 
@@ -1020,9 +1022,9 @@ Operations that turn 2D sketches and 3D paths into solids, hollow shells, bevele
 
 ### `extrude`
 
-`(extrude sketch-or-image height [:symmetric #t|#f] [:width w] [:depth d] [:fit contain|stretch] [:threshold 0..1] [:foreground dark|light])` → `Solid`.
+`(extrude sketch-or-image height [:plane xy|yz|xz] [:symmetric #t|#f] [:width w] [:depth d] [:fit contain|stretch] [:threshold 0..1] [:foreground dark|light])` → `Solid`.
 
-Extrudes a planar `Sketch` along Z by `height` (or half in each direction when `:symmetric #t`). When given a raster image path, traces foreground contours at `:threshold` before extruding; specifying one physical dimension preserves aspect ratio, while specifying both contains and centers unless `:fit stretch` is requested.
+Extrudes a planar `Sketch` along its plane normal (`+Z` on `xy`, `+X` on `yz`, `-Y` on `xz`, or half in each direction when `:symmetric #t`). Pass `:plane yz` or `:plane xz` either on the sketch primitive or on `extrude` to cut or add features directly on vertical walls without manual rotations. When given a raster image path, traces foreground contours at `:threshold` before extruding; specifying one physical dimension preserves aspect ratio, while specifying both contains and centers unless `:fit stretch` is requested.
 
 ```scheme
 (model
@@ -1692,7 +1694,7 @@ Executable contracts embedded directly inside `(model ...)` (or `define-componen
 
 ### `verify`
 
-`(verify (tag id) [(intent text)] [(severity error|warning)] [(when bool-expr)] (metric alias metric-expr) (expect alias predicate))` → runtime verification contract.
+`(verify (tag id) [(intent text)] [(severity error|warning)] [(when bool-expr) | :when bool-expr] (metric alias metric-expr) (expect alias predicate))` → runtime verification contract.
 
 ```scheme
 (verify
@@ -1754,9 +1756,9 @@ Binds material properties, tetrahedral mesh controls, fixed boundary conditions,
 
 ## Bound Project Lifecycle
 
-When you open a file-backed project in Ecky, its `.ecky` file is the authoritative source. Saving edits in Ecky or an external editor automatically records an immutable revision, compiles, and renders it; failed revisions stay in history with their diagnostics.
+When you open a file-backed project in Ecky, its `.ecky` file is the authoritative source. Saving edits in Ecky or an external editor automatically records an immutable revision, compiles, and renders it; failed revisions stay in history with their diagnostics without stalling the watcher — saving a fix or reverting `model.ecky` to the last working source re-triggers sync and recovers automatically.
 
-Source defaults and active parameter controls are distinct: changing a default in source does not silently overwrite an active slider value in an open project. Export STL, STEP, or 3MF from a rendered revision; STEP availability reflects actual analytic B-Rep provenance rather than a hidden conversion. Use `view` with `offset-part` for exploded inspection without altering exported coordinates.
+Changing a parameter's default in `(params ...)` updates that parameter's active value to the new default on the next sync/render, while preserving untouched user overrides on other parameters (within declared bounds). Export STL, STEP, or 3MF from a rendered revision; STEP availability reflects actual analytic B-Rep provenance rather than a hidden conversion. Use `view` with `offset-part` for exploded inspection without altering exported coordinates.
 
 <!-- ECKY_GENERATED_SURFACE_REFERENCE_START -->
 | Form | Kind | Signature | Backends | Description | Example |
@@ -1807,13 +1809,13 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `diamond-field` | wallPatternMode | `diamond-field` | mesh/native | Alias-style diamond periodic implicit field. | `(wall-pattern (:mode diamond-field :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `difference` | cadOp | `(difference base cutter...)` | freecad, mesh/native | Subtracts cutter solids or coplanar 2D sketches from a base. | `(difference body hole)` |
 | `draft` | cadOp | `(draft angle solid)` | freecad, mesh/native | Applies a draft angle to a solid. | `(draft 2deg body)` |
-| `ellipse` | cadOp | `(ellipse rx ry)` | freecad, mesh/native | Creates an elliptical 2D profile with radii along X and Y. | `(ellipse 10 4)` |
+| `ellipse` | cadOp | `(ellipse rx ry [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates an elliptical 2D profile with radii along local X and Y on XY (default), YZ, or XZ. | `(ellipse 10 4)` |
 | `empty` | cadOp | `(empty)` | freecad, mesh/native | Empty geometry identity element for conditional features. Neutral in \`union\`, \`difference\` cutters, \`compound\`, and propagates empty through transforms and \`extrude\`. | `(union body (if (> bump 0) (box 4 4 bump) (empty)))` |
 | `empty?` | booleanHelper | `(empty? value)` | freecad, mesh/native | Boolean predicate or comparator for conditionals and filtering. | `(empty? '())` |
 | `end` | coreConstant | `end` | freecad, mesh/native | Symbolic endpoint accepted by path-frame \`:at\`. | `(path-frame rail :at end :up '(0 0 1))` |
 | `enumerate` | expressionForm | `(enumerate list)` | freecad, mesh/native | Pairs each index with its list item. | `(map (lambda ((index value)) (list index value)) (enumerate (range 4)))` |
 | `even?` | booleanHelper | `(even? number)` | freecad, mesh/native | Boolean predicate or comparator for conditionals and filtering. | `(even? 2)` |
-| `extrude` | cadOp | `(extrude sketch-or-image height [:symmetric #t\|#f] [:width w] [:depth d] [:fit contain\|stretch] [:threshold 0..1] [:foreground dark\|light])` | freecad, mesh/native | Extrudes a sketch, or traces raster foreground coverage into contours before the same extrusion. One raster dimension preserves source aspect ratio; two contain and center by default. \`:fit stretch\` explicitly fills a non-matching box. | `(extrude image-path 3 :width 40 :depth 30 :fit contain :threshold 0.5 :foreground dark)` |
+| `extrude` | cadOp | `(extrude sketch-or-image height [:plane xy\|yz\|xz] [:symmetric #t\|#f] [:width w] [:depth d] [:fit contain\|stretch] [:threshold 0..1] [:foreground dark\|light])` | freecad, mesh/native | Extrudes a planar sketch along its plane normal (+Z on XY, +X on YZ, -Y on XZ; \`:plane\` can also orient an XY sketch at extrude time), or traces raster foreground coverage into contours before the same extrusion. One raster dimension preserves source aspect ratio; two contain and center by default. \`:fit stretch\` explicitly fills a non-matching box. | `(extrude (slot-overall 16mm 6mm :plane yz) 10mm :symmetric #t)` |
 | `false` | coreConstant | `false` | freecad, mesh/native | Boolean constant equivalent to \`#t\` or \`#f\`. | `(if false body fallback)` |
 | `fbm` | wallPatternMode | `fbm` | mesh/native | Fractal noise displacement field. | `(wall-pattern (:mode fbm :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `fbm2` | numericHelper | `(fbm2 x y seed octaves lacunarity gain)` | freecad, mesh/native | fractal Brownian motion built from deterministic noise2 octaves. | `(fbm2 x y seed 4 2.0 0.5)` |
@@ -1875,7 +1877,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `offset-rounded` | cadOp | `(offset-rounded distance sketch)` | freecad, mesh/native | Offsets a sketch with rounded joins where supported. | `(offset-rounded 2 profile)` |
 | `or` | booleanHelper | `(or value...)` | freecad, mesh/native | Boolean predicate or comparator for conditionals and filtering. | `(or true false)` |
 | `organic-loop` | pointListHelper | `(organic-loop count radius amount seed)` | freecad, mesh/native | Builds a deterministic irregular loop around a radius. | `(organic-loop 32 30 4 seed)` |
-| `params` | modelClause | `(params control...)` | freecad, mesh/native | Declares user-visible controls and default parameter values for the model. | `(params (number radius 20 :label "Radius" :min 5 :max 80))` |
+| `params` | modelClause | `(params control... [:relations ((op expr-a expr-b)...)])` | freecad, mesh/native | Declares user-visible controls, default parameter values, and optional cross-parameter \`:relations\` constraints (\`<\`, \`<=\`, \`>\`, \`>=\`) supporting parameter keys, numbers, and arithmetic expressions (\`+\`, \`-\`, \`*\`, \`/\`, \`min\`, \`max\`, \`abs\`, \`sqrt\`). | `(params (number wall 2mm :min 1 :max 6) (number radius 20mm :min 5 :max 80) :relations ((< (* 2 wall) radius)))` |
 | `part` | modelClause | `(part id geometry)` | freecad, mesh/native | Declares a named renderable part from a solid, sketch, path, or compound expression. | `(part body (cylinder radius height))` |
 | `path` | cadOp | `(path segment...)` | freecad, mesh/native | Builds a path from path segments. | `(path (polyline points))` |
 | `path-frame` | cadOp | `(path-frame path :at start\|end\|t :up '(x y z))` | freecad, mesh/native | Computes a local frame along a path parameter. | `(path-frame rail :at end :up '(0 0 1))` |
@@ -1890,7 +1892,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `port` | componentPlacementForm | `(port id :type type-id :frame frame [:compatible-with '(type-id ...)] [:params ((name value) ...)])` | freecad, mesh/native | Declares one stable typed local interface. | `(port mount :type "mount.v1" :frame local-frame)` |
 | `port-ref` | componentPlacementForm | `(port-ref part-id port-id)` | freecad, mesh/native | References one target port. | `(port-ref enclosure side-left-latch)` |
 | `ports` | componentPlacementForm | `(ports (port ...) ...)` | freecad, mesh/native | Groups local interfaces. | `(ports (port mount :type "mount.v1" :frame local-frame))` |
-| `profile` | cadOp | `(profile :outer sketch :holes sketch-or-list)` | freecad, mesh/native | Builds a face profile from an outer loop and optional hole loops. | `(profile :outer (circle 20) :holes (circle 6))` |
+| `profile` | cadOp | `(profile :outer sketch :holes sketch-or-list [:plane xy\|yz\|xz])` | freecad, mesh/native | Builds a face profile from an outer loop and optional hole loops on XY (default), YZ, or XZ. | `(profile :outer (circle 20) :holes (circle 6))` |
 | `protrude` | cadOp | `(protrude image-path height [:width w] [:depth d] [:fit contain\|stretch] [:foreground dark\|light])` | mesh/native | Raises continuous raster foreground coverage above local Z=0. One physical dimension preserves source aspect ratio; two contain and center by default. \`:fit stretch\` explicitly fills a non-matching box. Transparent pixels remain empty; an internal closure epsilon stays below the authored base plane. | `(protrude image-path 4 :width 100 :depth 70 :fit contain :foreground dark)` |
 | `quote` | expressionForm | `(quote value) or 'value` | freecad, mesh/native | Prevents evaluation of symbols/lists for literal data such as align tuples. | `'(center center min)` |
 | `rad` | numericHelper | `(rad degrees)` | freecad, mesh/native | Converts degrees to radians. | `(rad 90)` |
@@ -1923,7 +1925,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `shape` | cadOp | `(shape geometry)` | freecad, mesh/native | Marks or wraps a geometry expression in build contexts. | `(shape body)` |
 | `shell` | cadOp | `(shell thickness [:faces selector] solid)` | freecad, mesh/native | Hollows or thickens a solid by wall thickness. Exact backends also accept \`:faces\` with \`target-id:<id>\` or \`target-ids:<id>\|<id>\` to choose shell opening faces. | `(shell 2 :faces "target-id:body:face:0-0-20:1256.637" (cylinder 20 80))` |
 | `sin` | numericHelper | `(sin radians)` | freecad, mesh/native | Trigonometric helper using radians. | `(sin (deg->rad 45))` |
-| `slot-arc` | cadOp | `(slot-arc radius start end width)` | freecad, mesh/native | Curved (annular) obround: a circular-arc centerline of given radius from \`start\` to \`end\` degrees, thickened by width. | `(slot-arc 20 0 90 10)` |
+| `slot-arc` | cadOp | `(slot-arc radius start end width [:plane xy\|yz\|xz])` | freecad, mesh/native | Curved (annular) obround: a circular-arc centerline of given radius from \`start\` to \`end\` degrees, thickened by width, on XY (default), YZ, or XZ. | `(slot-arc 20 0 90 10)` |
 | `slot-center-point` | cadOp | `(slot-center-point cx cy px py width)` | freecad, mesh/native | Obround 2D profile from a center point to an end point, with width. | `(slot-center-point 0 0 20 0 10)` |
 | `slot-center-to-center` | cadOp | `(slot-center-to-center separation width)` | freecad, mesh/native | Obround 2D profile specified by the distance between the two end-arc centers. | `(slot-center-to-center 30 10)` |
 | `slot-overall` | cadOp | `(slot-overall length width [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates an obround (stadium) 2D profile of given overall length and width on XY (default), YZ, or XZ. | `(slot-overall 40 10 :plane yz)` |
@@ -1954,7 +1956,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `union` | cadOp | `(union shape...)` | freecad, mesh/native | Boolean union/fuse of solids or coplanar 2D sketches. | `(union a b c)` |
 | `vec2` | pointListHelper | `(vec2 x y)` | freecad, mesh/native | Constructs a two-coordinate point list. | `(vec2 10 20)` |
 | `vec3` | pointListHelper | `(vec3 x y z)` | freecad, mesh/native | Constructs a three-coordinate point list. | `(vec3 10 20 30)` |
-| `verify` | modelClause | `(verify (tag id) [(intent text)] [(severity error\|warning)] [(when bool-expr)] (metric id metric-expr) (expect id predicate))` | freecad, mesh/native | Declares one conditional runtime check with intent, severity, and typed evidence. | `(verify (tag mesh-clean) (metric bad-edges (stl non-manifold-edge-count)) (expect bad-edges (= 0)))` |
+| `verify` | modelClause | `(verify (tag id) [(intent text)] [(severity error\|warning)] [(when bool-expr) \| :when bool-expr] (metric id metric-expr) (expect id predicate))` | freecad, mesh/native | Declares one conditional runtime check with intent, severity, optional \`(when ...)\` / \`:when\` boolean gate, and typed evidence. | `(verify (tag mesh-clean) (when (not assembly-preview)) (metric bad-edges (stl non-manifold-edge-count)) (expect bad-edges (= 0)))` |
 | `view` | modelClause | `(view id (offset-part part dx dy dz)...) ` | freecad, mesh/native | Declares a preview-only exploded or print-layout view without changing export geometry. | `(view print-layout (offset-part lid 90 0 0) (offset-part body 0 0 0))` |
 | `voronoi-cell` | cadOp | `(voronoi-cell sites index width height inset)` | mesh/native | Creates one exact bounded Voronoi polygon, uniformly inset and expressed relative to its selected site. | `(voronoi-cell (voronoi-cells 3 3 12 12 1.5 23) 4 40 40 1.2)` |
 | `voronoi-cells` | pointListHelper | `(voronoi-cells rows cols dx dy amount seed)` | freecad, mesh/native | Builds jittered grid points suitable as Voronoi-ish perforation centers. | `(voronoi-cells 4 6 14 12 2 seed)` |
@@ -2015,10 +2017,15 @@ Return one complete `(model ...)` program. Use millimetres for length and degree
   `:step`, and `:unit`; selects accept `:options`; every control accepts
   `:frozen`. Suffixed numeric defaults infer their unit.
 - Put cross-parameter bounds in `:relations`, for example
-  `(params ... :relations ((< inner-radius outer-radius)))`. Supported relation
-  operators are `<`, `<=`, `>`, and `>=`.
-- Defaults belong to source. Current target parameter values may override them at
-  render time. Changing a default does not prove the active value changed.
+  `(params ... :relations ((< (+ lip-overlap clearance) 6.5)))`. Supported
+  relation operators are `<`, `<=`, `>`, and `>=`, and operands accept
+  parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`,
+  `min`, `max`, `abs`, `sqrt`).
+- Editing a parameter's default in `(params ...)` adopts the new default in
+  active thread parameters on the next sync/render, while untouched parameters
+  preserve their active overrides within declared bounds. Use
+  `params_preview_render` to test temporary overrides without changing source
+  defaults.
 - One parameter key means one physical concept. Remove unused controls and old
   version suffixes; do not retain dead compatibility parameters.
 - Use model-level `let*` for shared derived dimensions, part-local `let*` for
@@ -2099,10 +2106,13 @@ ranges or `latest`.
 
 - Round primitives accept dimensions only: `(cylinder radius height)`, `(cone bottom-radius top-radius height)`, `(circle radius)`, and `(ring outer-radius inner-radius)`. For hexagonal or other polygonal geometry use `regular-polygon` plus `extrude`; segment counts are not accepted by round primitives.
 - Start with primitives or closed 2D profiles. Use `extrude`, `revolve`, `sweep`, or `loft` to create solids.
+- `rounded-rect` accepts per-corner `:radii '(r-bl r-br r-tr r-tl)` and `rounded-polygon` accepts per-vertex `:radii '(r0 r1 ...)` (`0` = sharp corner) instead of unioning multiple profiles.
+- Use `(empty)` as the neutral geometry branch in `(if cond feature (empty))` inside `union`, `difference` cutters, `compound`, transforms, and `extrude`.
+- Coplanar 2D sketches support `union`, `difference`, `intersection`, and `xor` before extrusion (do not mix `Sketch` and `Solid` in one boolean). 2D sketch primitives (`circle`, `ellipse`, `rectangle`, `rounded-rect`, `rounded-polygon`, `polygon`, `slot-overall`, `slot-arc`, `profile`) and `extrude` accept `:plane xy|yz|xz`; `extrude` automatically extrudes along the plane normal (`+Z` on `xy`, `+X` on `yz`, `-Y` on `xz`).
 - `(hole :type solid|sketch|path|shape :goal "...")` is a typed planning
   placeholder. It deliberately fails lowering; never ship it as finished geometry.
 - Boolean cutters must cross the target completely. Overshoot instead of leaving coincident faces.
-- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, array forms, or component instances. Do not copy shape blocks.
+- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, `(for-union (index count) body)` / `(for-compound (index count) body)`, array forms, or component instances. Do not copy shape blocks. (For arbitrary lists, use `(apply union (map (lambda (x) ...) items))`.)
 - Name every fit-critical dimension or relation: wall thickness, clearance, bore radius, pitch, seat height, and mating axis. Do not hide physical fit in anonymous offsets.
 - Prefer selectors based on physical meaning or stable tags. Boolean operations rebuild topology, so raw face or edge indices are not stable design intent.
 - Backend support is authoritative. If a diagnostic rejects an operation on the active backend, change the operation or backend; do not retry unchanged source.
@@ -2137,7 +2147,7 @@ Write top-level `verify` clauses from measurable requirements. Keep them during 
   (part body (box 30 20 10)))
 ```
 
-Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. False `when` conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
+Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. Both `(when bool-expr)` and `:when bool-expr` are supported (`not`, `and`, `or`, boolean params); false conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
 
 Use `bed-contact-area-ratio`, `bed-contact-x-span-ratio`, and
 `bed-contact-y-span-ratio` for print-bed grounding. Optional part id scopes the

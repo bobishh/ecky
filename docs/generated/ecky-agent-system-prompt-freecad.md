@@ -62,10 +62,15 @@ Return one complete `(model ...)` program. Use millimetres for length and degree
   `:step`, and `:unit`; selects accept `:options`; every control accepts
   `:frozen`. Suffixed numeric defaults infer their unit.
 - Put cross-parameter bounds in `:relations`, for example
-  `(params ... :relations ((< inner-radius outer-radius)))`. Supported relation
-  operators are `<`, `<=`, `>`, and `>=`.
-- Defaults belong to source. Current target parameter values may override them at
-  render time. Changing a default does not prove the active value changed.
+  `(params ... :relations ((< (+ lip-overlap clearance) 6.5)))`. Supported
+  relation operators are `<`, `<=`, `>`, and `>=`, and operands accept
+  parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`,
+  `min`, `max`, `abs`, `sqrt`).
+- Editing a parameter's default in `(params ...)` adopts the new default in
+  active thread parameters on the next sync/render, while untouched parameters
+  preserve their active overrides within declared bounds. Use
+  `params_preview_render` to test temporary overrides without changing source
+  defaults.
 - One parameter key means one physical concept. Remove unused controls and old
   version suffixes; do not retain dead compatibility parameters.
 - Use model-level `let*` for shared derived dimensions, part-local `let*` for
@@ -146,10 +151,13 @@ ranges or `latest`.
 
 - Round primitives accept dimensions only: `(cylinder radius height)`, `(cone bottom-radius top-radius height)`, `(circle radius)`, and `(ring outer-radius inner-radius)`. For hexagonal or other polygonal geometry use `regular-polygon` plus `extrude`; segment counts are not accepted by round primitives.
 - Start with primitives or closed 2D profiles. Use `extrude`, `revolve`, `sweep`, or `loft` to create solids.
+- `rounded-rect` accepts per-corner `:radii '(r-bl r-br r-tr r-tl)` and `rounded-polygon` accepts per-vertex `:radii '(r0 r1 ...)` (`0` = sharp corner) instead of unioning multiple profiles.
+- Use `(empty)` as the neutral geometry branch in `(if cond feature (empty))` inside `union`, `difference` cutters, `compound`, transforms, and `extrude`.
+- Coplanar 2D sketches support `union`, `difference`, `intersection`, and `xor` before extrusion (do not mix `Sketch` and `Solid` in one boolean). 2D sketch primitives (`circle`, `ellipse`, `rectangle`, `rounded-rect`, `rounded-polygon`, `polygon`, `slot-overall`, `slot-arc`, `profile`) and `extrude` accept `:plane xy|yz|xz`; `extrude` automatically extrudes along the plane normal (`+Z` on `xy`, `+X` on `yz`, `-Y` on `xz`).
 - `(hole :type solid|sketch|path|shape :goal "...")` is a typed planning
   placeholder. It deliberately fails lowering; never ship it as finished geometry.
 - Boolean cutters must cross the target completely. Overshoot instead of leaving coincident faces.
-- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, array forms, or component instances. Do not copy shape blocks.
+- Author repeated shelves, ribs, holes, doors, or clips with `repeat`, `(for-union (index count) body)` / `(for-compound (index count) body)`, array forms, or component instances. Do not copy shape blocks. (For arbitrary lists, use `(apply union (map (lambda (x) ...) items))`.)
 - Name every fit-critical dimension or relation: wall thickness, clearance, bore radius, pitch, seat height, and mating axis. Do not hide physical fit in anonymous offsets.
 - Prefer selectors based on physical meaning or stable tags. Boolean operations rebuild topology, so raw face or edge indices are not stable design intent.
 - Backend support is authoritative. If a diagnostic rejects an operation on the active backend, change the operation or backend; do not retry unchanged source.
@@ -184,7 +192,7 @@ Write top-level `verify` clauses from measurable requirements. Keep them during 
   (part body (box 30 20 10)))
 ```
 
-Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. False `when` conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
+Use `manifest` metrics for artifact and part claims, `stl` metrics for mesh structure, `clearance` for physical gaps, `selector` for measured placement, and `relation` for comparisons between named targets. `error` is default and blocks. `warning` failures remain amber/non-blocking. Both `(when bool-expr)` and `:when bool-expr` are supported (`not`, `and`, `or`, boolean params); false conditions return explicit skipped evidence. Zero non-manifold edges and one connected component establish topology only; they do not prove cross-section, shape intent, or support-free printing. A failing clause means repair geometry or parameters; never weaken the requirement to manufacture green output.
 
 Use `bed-contact-area-ratio`, `bed-contact-x-span-ratio`, and
 `bed-contact-y-span-ratio` for print-bed grounding. Optional part id scopes the
@@ -222,8 +230,8 @@ Every snippet below renders on the active backend. Comments note what each form 
 a `[...]` note marks a backend restriction.
 
 ```scheme
-(params (number radius 20 :label "Radius" :min 5 :max 80))  ; Declares user-visible controls and default parameter values for the model.
-(verify (tag mesh-clean) (metric bad-edges (stl non-manifold-edge-count)) (expect bad-edges (= 0)))  ; Declares one conditional runtime check with intent, severity, and typed evidence.
+(params (number wall 2mm :min 1 :max 6) (number radius 20mm :min 5 :max 80) :relations ((< (* 2 wall) radius)))  ; Declares user-visible controls, default parameter values, and optional cross-parameter `:relations` constraints (`<`, `<=`, `>`, `>=`) supporting parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`, `min`, `max`, `abs`, `sqrt`).
+(verify (tag mesh-clean) (when (not assembly-preview)) (metric bad-edges (stl non-manifold-edge-count)) (expect bad-edges (= 0)))  ; Declares one conditional runtime check with intent, severity, optional `(when ...)` / `:when` boolean gate, and typed evidence.
 (part body (cylinder radius height))  ; Declares a named renderable part from a solid, sketch, path, or compound expression.
 (feature shell :role enclosure :params (width wall) (box width 40 wall))  ; Declares renderable geometry plus semantic role and primary control metadata.
 (meta :title "Bottle cage")  ; Stores literal model metadata in Core IR; `:title` labels the exported document and `units strict` enables dimensional checks.
@@ -336,7 +344,7 @@ a `[...]` note marks a backend restriction.
 (rounded-rect 40 20 :radii '(10 10 2 2))  ; Creates a rectangle profile with uniform or per-corner radii `[r-bl, r-br, r-tr, r-tl]` (0 for sharp corners).
 (rounded-polygon ((0 0) (40 0) (32 24) (0 24)) :radii '(4 4 1 1))  ; Creates a polygon profile with uniform or per-vertex rounded corners (0 for sharp vertices).
 (polygon ((0 0) (40 0) (40 20) (0 20)))  ; Creates a closed polygon sketch from 2D points.
-(profile :outer (circle 20) :holes (circle 6))  ; Builds a face profile from an outer loop and optional hole loops.
+(profile :outer (circle 20) :holes (circle 6))  ; Builds a face profile from an outer loop and optional hole loops on XY (default), YZ, or XZ.
 (make-face (polygon points))  ; Turns a closed sketch into a face-like profile for downstream ops.
 (extrude (text "A" 12 :font "Arial") 2)  ; Creates a text profile. `:font` selects the face for this call before downstream extrusion.
 (svg iconData)  ; Imports SVG profile/path data where backend lowering supports it.
@@ -346,7 +354,7 @@ a `[...]` note marks a backend restriction.
 (polyline ((0 0) (10 0) (10 5)))  ; Builds a connected line path from points.
 (bezier-path ((0 0 0) (8 0 0) (8 8 12) (16 8 12)))  ; Builds a cubic Bézier path from control points; native lowering uses a fixed 16 samples per cubic, so the path is an approximation.
 (bspline points :closed #t)  ; Builds a 2D B-spline sketch from control points.
-(extrude image-path 3 :width 40 :depth 30 :fit contain :threshold 0.5 :foreground dark)  ; Extrudes a sketch, or traces raster foreground coverage into contours before the same extrusion. One raster dimension preserves source aspect ratio; two contain and center by default. `:fit stretch` explicitly fills a non-matching box.
+(extrude (slot-overall 16mm 6mm :plane yz) 10mm :symmetric #t)  ; Extrudes a planar sketch along its plane normal (+Z on XY, +X on YZ, -Y on XZ; `:plane` can also orient an XY sketch at extrude time), or traces raster foreground coverage into contours before the same extrusion. One raster dimension preserves source aspect ratio; two contain and center by default. `:fit stretch` explicitly fills a non-matching box.
 (revolve profile 360)  ; Revolves a sketch profile around an axis.
 (loft 30mm (circle 10mm) (rounded-rect 12mm 8mm 2mm))  ; Creates a solid through at least two sketch profiles across the given distance.
 (sweep (circle 2) rail)  ; Sweeps a profile along a path.
@@ -356,14 +364,14 @@ a `[...]` note marks a backend restriction.
 (rib (box 20 20 20) (circle 3) (path (0 0 0) (0 0 30)))  ; Adds material: sweeps `profile` along `path` and unions it onto `solid`.
 (groove (box 20 20 20) (circle 3) (path (0 0 0) (0 0 30)))  ; Removes material: sweeps `profile` along `path` and subtracts it from `solid`.
 (torus 20 5)  ; Creates a ring torus: tube of radius `minor` swept at distance `major` from the Z axis.
-(ellipse 10 4)  ; Creates an elliptical 2D profile with radii along X and Y.
+(ellipse 10 4)  ; Creates an elliptical 2D profile with radii along local X and Y on XY (default), YZ, or XZ.
 (regular-polygon 6 10)  ; Creates a regular n-gon 2D profile by side count and circumradius.
 (trapezoid 20 10 8 :skew 3)  ; Creates a trapezoid 2D profile (parallel bottom/top widths, given height, optional skew).
 (wedge 20 10 20 5 5 15 15)  ; Creates a wedge/ramp solid: a dx×dy×dz box whose top face is shrunk to the xmin..xmax / zmin..zmax window.
 (slot-overall 40 10 :plane yz)  ; Creates an obround (stadium) 2D profile of given overall length and width on XY (default), YZ, or XZ.
 (slot-center-to-center 30 10)  ; Obround 2D profile specified by the distance between the two end-arc centers.
 (slot-center-point 0 0 20 0 10)  ; Obround 2D profile from a center point to an end point, with width.
-(slot-arc 20 0 90 10)  ; Curved (annular) obround: a circular-arc centerline of given radius from `start` to `end` degrees, thickened by width.
+(slot-arc 20 0 90 10)  ; Curved (annular) obround: a circular-arc centerline of given radius from `start` to `end` degrees, thickened by width, on XY (default), YZ, or XZ.
 (shell 2 :faces "target-id:body:face:0-0-20:1256.637" (cylinder 20 80))  ; Hollows or thickens a solid by wall thickness. Exact backends also accept `:faces` with `target-id:<id>` or `target-ids:<id>|<id>` to choose shell opening faces.
 (offset 2 profile)  ; Offsets a sketch/profile by distance.
 (offset-rounded 2 profile)  ; Offsets a sketch with rounded joins where supported.

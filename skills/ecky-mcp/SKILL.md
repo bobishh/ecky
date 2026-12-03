@@ -29,15 +29,29 @@ flows through MCP.
    - When `sourcePath` exists, edit that file with normal file tools. The
      project-folder watcher appends, validates, and renders the settled edit.
      Do not call `macro_preview_render` for a full-source replacement.
+     Failed compiles stay in history without stalling the watcher: saving a fix
+     or reverting `model.ecky` to the last working source re-triggers sync
+     automatically.
+   - Changing a parameter's default in `(params ...)` automatically adopts the
+     new default in active thread parameters on the next sync/render while
+     preserving untouched overrides on other parameters (within declared
+     bounds). Use `params_preview_render` to test temporary parameter overrides
+     without editing source defaults.
    - When `sourcePath` is absent, validate and render a draft with
-     `macro_preview_render`, which appends before validation and attaches its
-     outcome to that version automatically.
-   - Guarded `ecky_ast_*` patches are the intentional draft exception. Use
-     `ecky_ast_patch_validate` → `ecky_ast_patch_preview` → verification →
-     Bound-file refresh happens automatically after preview persistence.
-3. **Validate and verify.** Check compilation/Core IR before rendering. For a
-   rendered draft, call `verify_generated_model`; it updates that existing
-   version with pass/fail evidence.
+     `macro_preview_render` (or `macro_buffer_replace_and_preview`), which
+     appends before validation and attaches its outcome to that version
+     automatically.
+   - When AST tools are enabled for a compatibility session, guarded
+     `ecky_ast_*` patches (`ecky_ast_patch_validate` → `ecky_ast_patch_preview`)
+     are the narrow draft exception; bound-file refresh happens automatically
+     after preview persistence.
+3. **Validate and verify.** Check constraints with `ecky_constraints_validate`
+   before or alongside rendering (supports arithmetic expressions in
+   `:relations`). For a rendered draft, call `verify_generated_model`; it
+   updates that existing version with pass/fail evidence. Both tools surface
+   key fields (`passed`, `passCount`, `failCount`, `metrics`,
+   `authoredVerifyChecks`, `issues`, and constraint `rows`) directly in the
+   concise MCP text response as well as `structuredContent`.
 4. **Observe.** Wait for watcher sync on bound-file edits. Record returned
    `threadId`, `messageId`, and `modelId`. No commit/finalize command exists.
 
@@ -78,7 +92,10 @@ failed version remains in history.
 
 ## The language
 
-For Ecky IR syntax and patterns — primitives, booleans, parameters, selectors,
-fillets/shells, repetition, components, and verification — read the **Ecky IR
-Field Guide** (`docs/books/ecky-ir/`), which builds up real models chapter by
-chapter. Also available over MCP as the `ecky://guides/ecky-source` resource.
+For Ecky IR syntax and patterns — primitives, per-corner `:radii`, `(empty)`,
+2D sketch booleans, `:plane xy|yz|xz`, parameters and expression `:relations`,
+selectors, fillets/shells, `(for-union (index count) body)` repetition,
+components, and `(when ...)` / `:when` verification — read **Parametric Craft**
+(`docs/books/ecky-ir/index.md`) and the language reference
+(`public/docs/ecky-ir.md`). Also available over MCP as the
+`ecky://guides/ecky-source` resource.
