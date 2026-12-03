@@ -225,6 +225,7 @@ fn core_operation_name_local(op: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text".to_string(),
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg".to_string(),
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl".to_string(),
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection".to_string(),
@@ -576,6 +577,7 @@ enum GeomKind {
     Solid3d,
     Path3d,
     Frame,
+    Empty,
 }
 
 impl GeomKind {
@@ -585,6 +587,7 @@ impl GeomKind {
             Self::Solid3d => "3D solid",
             Self::Path3d => "3D path",
             Self::Frame => "frame",
+            Self::Empty => "empty geometry",
         }
     }
 }
@@ -620,6 +623,7 @@ impl RuntimeListKind {
                 GeomKind::Solid3d => "runtime 3D solid list",
                 GeomKind::Path3d => "runtime 3D path list",
                 GeomKind::Frame => "runtime frame list",
+                GeomKind::Empty => "runtime empty geometry list",
             },
         }
     }
@@ -2495,58 +2499,72 @@ impl FreecadLowerer {
                 });
             }
             "circle" => {
-                if args.len() != 1 {
+                let parsed = ParsedCallArgs::parse("circle", args, &["plane"])?;
+                if parsed.positional.len() != 1 {
                     return Err(validation("`circle` expects radius."));
                 }
-                let r = self.lower_num_expr(&args[0], scope)?;
+                let r = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_circle({r})"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_circle({r}), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
                 });
             }
             "slot-overall" | "slot_overall" => {
-                if args.len() != 2 {
+                let parsed = ParsedCallArgs::parse("slot-overall", args, &["plane"])?;
+                if parsed.positional.len() != 2 {
                     return Err(validation("`slot-overall` expects length and width."));
                 }
-                let length = self.lower_num_expr(&args[0], scope)?;
-                let width = self.lower_num_expr(&args[1], scope)?;
+                let length = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let width = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_slot({length}, {width})"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_slot({length}, {width}), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
                 });
             }
             "slot-center-to-center" | "slot_center_to_center" => {
-                if args.len() != 2 {
+                let parsed = ParsedCallArgs::parse("slot-center-to-center", args, &["plane"])?;
+                if parsed.positional.len() != 2 {
                     return Err(validation(
                         "`slot-center-to-center` expects center separation and width.",
                     ));
                 }
-                let sep = self.lower_num_expr(&args[0], scope)?;
-                let width = self.lower_num_expr(&args[1], scope)?;
+                let sep = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let width = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_slot_c2c({sep}, {width})"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_slot_c2c({sep}, {width}), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
                 });
             }
             "slot-arc" | "slot_arc" => {
-                if args.len() != 4 {
+                let parsed = ParsedCallArgs::parse("slot-arc", args, &["plane"])?;
+                if parsed.positional.len() != 4 {
                     return Err(validation(
                         "`slot-arc` expects radius, start angle, end angle, width.",
                     ));
                 }
-                let radius = self.lower_num_expr(&args[0], scope)?;
-                let start = self.lower_num_expr(&args[1], scope)?;
-                let end = self.lower_num_expr(&args[2], scope)?;
-                let width = self.lower_num_expr(&args[3], scope)?;
+                let radius = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let start = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let end = self.lower_num_expr(&parsed.positional[2], scope)?;
+                let width = self.lower_num_expr(&parsed.positional[3], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
                 self.emit(format!(
-                    "{result} = _ecky_slot_arc({radius}, {start}, {end}, {width})"
+                    "{result} = _ecky_apply_plane(_ecky_slot_arc({radius}, {start}, {end}, {width}), {plane})"
                 ));
                 return Ok(LoweredNode {
                     expr: result,
@@ -2554,19 +2572,21 @@ impl FreecadLowerer {
                 });
             }
             "slot-center-point" | "slot_center_point" => {
-                if args.len() != 5 {
+                let parsed = ParsedCallArgs::parse("slot-center-point", args, &["plane"])?;
+                if parsed.positional.len() != 5 {
                     return Err(validation(
                         "`slot-center-point` expects cx, cy, px, py, width.",
                     ));
                 }
-                let cx = self.lower_num_expr(&args[0], scope)?;
-                let cy = self.lower_num_expr(&args[1], scope)?;
-                let px = self.lower_num_expr(&args[2], scope)?;
-                let py = self.lower_num_expr(&args[3], scope)?;
-                let width = self.lower_num_expr(&args[4], scope)?;
+                let cx = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let cy = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let px = self.lower_num_expr(&parsed.positional[2], scope)?;
+                let py = self.lower_num_expr(&parsed.positional[3], scope)?;
+                let width = self.lower_num_expr(&parsed.positional[4], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
                 self.emit(format!(
-                    "{result} = _ecky_slot_center_point({cx}, {cy}, {px}, {py}, {width})"
+                    "{result} = _ecky_apply_plane(_ecky_slot_center_point({cx}, {cy}, {px}, {py}, {width}), {plane})"
                 ));
                 return Ok(LoweredNode {
                     expr: result,
@@ -2574,45 +2594,90 @@ impl FreecadLowerer {
                 });
             }
             "ellipse" => {
-                if args.len() != 2 {
+                let parsed = ParsedCallArgs::parse("ellipse", args, &["plane"])?;
+                if parsed.positional.len() != 2 {
                     return Err(validation("`ellipse` expects x radius and y radius."));
                 }
-                let rx = self.lower_num_expr(&args[0], scope)?;
-                let ry = self.lower_num_expr(&args[1], scope)?;
+                let rx = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let ry = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_ellipse({rx}, {ry})"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_ellipse({rx}, {ry}), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
                 });
             }
             "rounded_rect" | "rounded-rect" => {
-                if args.len() < 3 || args.len() > 4 {
+                let parsed = ParsedCallArgs::parse("rounded-rect", args, &["radii", "plane"])?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
+                if let Some(radii_expr) = parsed.keywords.get("radii") {
+                    if parsed.positional.len() < 2 || parsed.positional.len() > 3 {
+                        return Err(validation(
+                            "`rounded-rect` with `:radii` expects width and height.",
+                        ));
+                    }
+                    let w = self.lower_num_expr(&parsed.positional[0], scope)?;
+                    let h = self.lower_num_expr(&parsed.positional[1], scope)?;
+                    let radii = self.lower_number_list_expr(radii_expr, scope)?;
+                    let result = self.next_var();
+                    self.emit(format!(
+                        "{result} = _ecky_apply_plane(_ecky_rounded_rect({w}, {h}, {radii}), {plane})"
+                    ));
+                    return Ok(LoweredNode {
+                        expr: result,
+                        kind: GeomKind::Sketch2d,
+                    });
+                }
+                if parsed.positional.len() < 3 || parsed.positional.len() > 4 {
                     return Err(validation(
                         "`rounded_rect` expects width, height, corner radius, and optional segments.",
                     ));
                 }
-                let w = self.lower_num_expr(&args[0], scope)?;
-                let h = self.lower_num_expr(&args[1], scope)?;
-                let r = self.lower_num_expr(&args[2], scope)?;
+                let w = self.lower_num_expr(&parsed.positional[0], scope)?;
+                let h = self.lower_num_expr(&parsed.positional[1], scope)?;
+                let r = self.lower_num_expr(&parsed.positional[2], scope)?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_rounded_rect({w}, {h}, {r})"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_rounded_rect({w}, {h}, {r}), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
                 });
             }
             "rounded_polygon" | "rounded-polygon" => {
-                if args.len() < 2 {
+                let parsed = ParsedCallArgs::parse("rounded-polygon", args, &["radii", "plane"])?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
+                if let Some(radii_expr) = parsed.keywords.get("radii") {
+                    if parsed.positional.is_empty() || parsed.positional.len() > 3 {
+                        return Err(validation(
+                            "`rounded-polygon` with `:radii` expects point list.",
+                        ));
+                    }
+                    let points = self.lower_point_list(&parsed.positional[0], scope, false)?;
+                    let radii = self.lower_number_list_expr(radii_expr, scope)?;
+                    let result = self.next_var();
+                    self.emit(format!(
+                        "{result} = _ecky_apply_plane(_ecky_rounded_polygon([{points}], {radii}), {plane})"
+                    ));
+                    return Ok(LoweredNode {
+                        expr: result,
+                        kind: GeomKind::Sketch2d,
+                    });
+                }
+                if parsed.positional.len() < 2 {
                     return Err(validation(
                         "`rounded-polygon` expects point list and corner radius.",
                     ));
                 }
-                let points = self.lower_point_list(&args[0], scope, false)?;
-                let radius = self.lower_num_expr(&args[1], scope)?;
+                let points = self.lower_point_list(&parsed.positional[0], scope, false)?;
+                let radius = self.lower_num_expr(&parsed.positional[1], scope)?;
                 let result = self.next_var();
                 self.emit(format!(
-                    "{result} = _ecky_rounded_polygon([{points}], {radius})"
+                    "{result} = _ecky_apply_plane(_ecky_rounded_polygon([{points}], {radius}), {plane})"
                 ));
                 return Ok(LoweredNode {
                     expr: result,
@@ -2620,12 +2685,16 @@ impl FreecadLowerer {
                 });
             }
             "polygon" => {
-                if args.len() != 1 {
+                let parsed = ParsedCallArgs::parse("polygon", args, &["plane"])?;
+                if parsed.positional.len() != 1 {
                     return Err(validation("`polygon` expects a point list."));
                 }
-                let points = self.lower_point_list(&args[0], scope, false)?;
+                let points = self.lower_point_list(&parsed.positional[0], scope, false)?;
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
-                self.emit(format!("{result} = _ecky_polygon([{points}])"));
+                self.emit(format!(
+                    "{result} = _ecky_apply_plane(_ecky_polygon([{points}]), {plane})"
+                ));
                 return Ok(LoweredNode {
                     expr: result,
                     kind: GeomKind::Sketch2d,
@@ -3032,7 +3101,7 @@ impl FreecadLowerer {
                 });
             }
             "extrude" => {
-                let parsed = ParsedCallArgs::parse("extrude", args, &["symmetric"])?;
+                let parsed = ParsedCallArgs::parse("extrude", args, &["symmetric", "plane"])?;
                 if parsed.positional.len() != 2 {
                     return Err(validation("`extrude` expects a sketch and height."));
                 }
@@ -3044,10 +3113,11 @@ impl FreecadLowerer {
                     .map(|value| self.lower_bool_expr(value, scope))
                     .transpose()?
                     .unwrap_or_else(|| "False".to_string());
+                let plane = self.lower_optional_plane_kw(parsed.keywords.get("plane"))?;
                 let result = self.next_var();
                 self.emit(format!(
-                    "{result} = _ecky_extrude({}, {}, {})",
-                    sketch.expr, h, symmetric
+                    "{result} = _ecky_extrude({}, {}, {}, {})",
+                    sketch.expr, h, symmetric, plane
                 ));
                 return Ok(LoweredNode {
                     expr: result,
@@ -3861,6 +3931,17 @@ impl FreecadLowerer {
                     kind: GeomKind::Frame,
                 });
             }
+            "empty" => {
+                if !args.is_empty() {
+                    return Err(validation("`empty` expects no arguments."));
+                }
+                let result = self.next_var();
+                self.emit(format!("{result} = Part.Shape()"));
+                return Ok(LoweredNode {
+                    expr: result,
+                    kind: GeomKind::Empty,
+                });
+            }
             "if" => {
                 if args.len() != 3 {
                     return Err(validation(
@@ -3872,13 +3953,17 @@ impl FreecadLowerer {
                     self.lower_geom_expr_locally(&args[1], scope)?;
                 let (else_lines, else_result, else_kind, next_counter2) =
                     self.lower_geom_expr_locally(&args[2], scope)?;
-                if then_kind != else_kind {
-                    return Err(unsupported(format!(
-                        "Node `if` requires matching branch kinds, got {} and {}.",
-                        then_kind.noun(),
-                        else_kind.noun()
-                    )));
-                }
+                let resolved_kind = match (&then_kind, &else_kind) {
+                    (GeomKind::Empty, other) | (other, GeomKind::Empty) => other.clone(),
+                    (a, b) if a == b => a.clone(),
+                    _ => {
+                        return Err(unsupported(format!(
+                            "Node `if` requires matching branch kinds, got {} and {}.",
+                            then_kind.noun(),
+                            else_kind.noun()
+                        )));
+                    }
+                };
                 let result = self.next_var();
                 let mut lines = vec![format!("if {cond}:")];
                 lines.extend(then_lines.into_iter().map(|line| format!("    {line}")));
@@ -3890,7 +3975,7 @@ impl FreecadLowerer {
                 self.counter = self.counter.max(next_counter).max(next_counter2);
                 return Ok(LoweredNode {
                     expr: result,
-                    kind: then_kind,
+                    kind: resolved_kind,
                 });
             }
             other => {
@@ -4017,17 +4102,56 @@ impl FreecadLowerer {
         Ok(format!("max({}, int(round(float({expr}))))", minimum))
     }
 
-    fn same_kind(&self, operands: &[LoweredNode]) -> AuthoringResult<GeomKind> {
-        let kind = operands
-            .first()
-            .map(|node| node.kind.clone())
-            .ok_or_else(|| validation("expected at least one operand"))?;
-        if operands.iter().any(|node| node.kind != kind) {
-            return Err(unsupported(
-                "Mixed geometry kinds are not supported by the FreeCAD lowerer.".to_string(),
-            ));
+    fn lower_optional_plane_kw(&self, expr: Option<&IrExpr>) -> AuthoringResult<String> {
+        let Some(expr) = expr else {
+            return Ok("None".to_string());
+        };
+        let raw = expr_parse_stringish(expr, "plane")?
+            .trim()
+            .to_ascii_lowercase();
+        match raw.as_str() {
+            "xy" | "yz" | "xz" => Ok(format!("{raw:?}")),
+            _ => Err(validation(format!(
+                "Unsupported `:plane` `{raw}`; expected `xy`, `yz`, or `xz`."
+            ))),
         }
-        Ok(kind)
+    }
+
+    fn lower_number_list_expr(
+        &mut self,
+        expr: &IrExpr,
+        scope: &LoweringScope,
+    ) -> AuthoringResult<String> {
+        let items = expr_list_items(expr, "numeric list")?;
+        let slice = match items.first() {
+            Some(IrExpr::Symbol(head)) if head == "list" => &items[1..],
+            _ => items,
+        };
+        let mut lowered = Vec::with_capacity(slice.len());
+        for item in slice {
+            lowered.push(self.lower_num_expr(item, scope)?);
+        }
+        Ok(format!("[{}]", lowered.join(", ")))
+    }
+
+    fn same_kind(&self, operands: &[LoweredNode]) -> AuthoringResult<GeomKind> {
+        let mut kind: Option<GeomKind> = None;
+        for node in operands {
+            if node.kind == GeomKind::Empty {
+                continue;
+            }
+            match &kind {
+                None => kind = Some(node.kind.clone()),
+                Some(existing) if *existing == node.kind => {}
+                Some(_) => {
+                    return Err(unsupported(
+                        "Mixed geometry kinds are not supported by the FreeCAD lowerer."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(kind.unwrap_or(GeomKind::Empty))
     }
 }
 
@@ -4137,9 +4261,11 @@ fn freecad_preamble() -> Vec<String> {
         String::new(),
         "def _ecky_ellipse(rx, ry):\n    rx = float(rx)\n    ry = float(ry)\n    major = max(rx, ry)\n    minor = min(rx, ry)\n    ellipse = Part.Ellipse(App.Vector(0, 0, 0), major, minor)\n    wire = Part.Wire(ellipse.toShape())\n    if ry > rx:\n        wire.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 90.0)\n    return wire".into(),
         String::new(),
-        "def _ecky_rounded_rect(width, height, radius):\n    w = float(width)\n    h = float(height)\n    r = min(float(radius), abs(w) / 2.0, abs(h) / 2.0)\n    x0 = -w / 2.0\n    y0 = -h / 2.0\n    x1 = w / 2.0\n    y1 = h / 2.0\n    if r <= 1e-12:\n        return _ecky_polygon([App.Vector(x0, y0, 0), App.Vector(x1, y0, 0), App.Vector(x1, y1, 0), App.Vector(x0, y1, 0)])\n    edges = [\n        Part.LineSegment(App.Vector(x0 + r, y0, 0), App.Vector(x1 - r, y0, 0)).toShape(),\n        Part.Arc(App.Vector(x1 - r, y0, 0), App.Vector(x1, y0, 0), App.Vector(x1, y0 + r, 0)).toShape(),\n        Part.LineSegment(App.Vector(x1, y0 + r, 0), App.Vector(x1, y1 - r, 0)).toShape(),\n        Part.Arc(App.Vector(x1, y1 - r, 0), App.Vector(x1, y1, 0), App.Vector(x1 - r, y1, 0)).toShape(),\n        Part.LineSegment(App.Vector(x1 - r, y1, 0), App.Vector(x0 + r, y1, 0)).toShape(),\n        Part.Arc(App.Vector(x0 + r, y1, 0), App.Vector(x0, y1, 0), App.Vector(x0, y1 - r, 0)).toShape(),\n        Part.LineSegment(App.Vector(x0, y1 - r, 0), App.Vector(x0, y0 + r, 0)).toShape(),\n        Part.Arc(App.Vector(x0, y0 + r, 0), App.Vector(x0, y0, 0), App.Vector(x0 + r, y0, 0)).toShape(),\n    ]\n    return Part.Wire(edges)".into(),
+        "def _ecky_apply_plane(shape, plane=None):\n    if plane is None or _ecky_is_null(shape):\n        return shape\n    p = str(plane).strip().lower()\n    if p == 'xy':\n        return shape\n    result = shape.copy()\n    if p == 'xz':\n        result.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)\n        return result\n    if p == 'yz':\n        result.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)\n        result.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 90.0)\n        return result\n    raise ValueError(f'Unsupported plane {plane!r}; expected xy, yz, or xz.')".into(),
         String::new(),
-        "def _ecky_rounded_polygon(points, radius):\n    pts = list(points)\n    if len(pts) >= 2 and pts[0] == pts[-1]:\n        pts = pts[:-1]\n    if len(pts) < 3:\n        raise ValueError('`rounded-polygon` expects at least three points.')\n    req_r = abs(float(radius))\n    if req_r <= 1e-12:\n        return _ecky_polygon(pts)\n    def _xy(v):\n        return (float(v.x), float(v.y))\n    def _sub(a, b):\n        return (a[0] - b[0], a[1] - b[1])\n    def _add(a, b):\n        return (a[0] + b[0], a[1] + b[1])\n    def _mul(a, scalar):\n        return (a[0] * scalar, a[1] * scalar)\n    def _len(a):\n        return math.hypot(a[0], a[1])\n    def _norm(a):\n        length = _len(a)\n        if length <= 1e-12:\n            raise ValueError('`rounded-polygon` got a zero-length edge.')\n        return (a[0] / length, a[1] / length)\n    corners = []\n    count = len(pts)\n    for index in range(count):\n        prev = _xy(pts[index - 1])\n        curr = _xy(pts[index])\n        nxt = _xy(pts[(index + 1) % count])\n        in_vec = _sub(prev, curr)\n        out_vec = _sub(nxt, curr)\n        len_in = _len(in_vec)\n        len_out = _len(out_vec)\n        if len_in <= 1e-12 or len_out <= 1e-12:\n            raise ValueError('`rounded-polygon` got a zero-length edge.')\n        in_dir = _norm(in_vec)\n        out_dir = _norm(out_vec)\n        dot = max(-1.0, min(1.0, in_dir[0] * out_dir[0] + in_dir[1] * out_dir[1]))\n        theta = math.acos(dot)\n        tan_half = math.tan(theta / 2.0) if theta > 1e-12 else 0.0\n        bisector = _add(in_dir, out_dir)\n        bisector_len = _len(bisector)\n        if tan_half <= 1e-12 or bisector_len <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        corner_r = min(req_r, min(len_in, len_out) * tan_half)\n        if corner_r <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        tangent = corner_r / tan_half\n        bisector = _mul(bisector, 1.0 / bisector_len)\n        center_dist = corner_r / math.sin(theta / 2.0)\n        p_in = _add(curr, _mul(in_dir, tangent))\n        p_out = _add(curr, _mul(out_dir, tangent))\n        center = _add(curr, _mul(bisector, center_dist))\n        mid_dir = _sub(curr, center)\n        mid_len = _len(mid_dir)\n        if mid_len <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        mid = _add(center, _mul(mid_dir, corner_r / mid_len))\n        corners.append((p_in, p_out, mid, True))\n    edges = []\n    for index in range(count):\n        _, p_out, _, _ = corners[index]\n        p_in_next, p_out_next, mid_next, rounded_next = corners[(index + 1) % count]\n        line_start = App.Vector(p_out[0], p_out[1], 0)\n        line_end = App.Vector(p_in_next[0], p_in_next[1], 0)\n        if line_start.distanceToPoint(line_end) > 1e-9:\n            edges.append(Part.LineSegment(line_start, line_end).toShape())\n        if rounded_next:\n            edges.append(\n                Part.Arc(\n                    App.Vector(p_in_next[0], p_in_next[1], 0),\n                    App.Vector(mid_next[0], mid_next[1], 0),\n                    App.Vector(p_out_next[0], p_out_next[1], 0),\n                ).toShape()\n            )\n    if not edges:\n        return _ecky_polygon(pts)\n    return Part.Wire(edges)".into(),
+        "def _ecky_rounded_rect(width, height, radius):\n    w = float(width)\n    h = float(height)\n    x0 = -w / 2.0\n    y0 = -h / 2.0\n    x1 = w / 2.0\n    y1 = h / 2.0\n    pts = [App.Vector(x0, y0, 0), App.Vector(x1, y0, 0), App.Vector(x1, y1, 0), App.Vector(x0, y1, 0)]\n    return _ecky_rounded_polygon(pts, radius)".into(),
+        String::new(),
+        "def _ecky_rounded_polygon(points, radius):\n    pts = list(points)\n    if len(pts) >= 2 and pts[0] == pts[-1]:\n        pts = pts[:-1]\n    if len(pts) < 3:\n        raise ValueError('`rounded-polygon` expects at least three points.')\n    count = len(pts)\n    if isinstance(radius, (list, tuple)):\n        radii = [max(0.0, float(r)) for r in radius]\n        if len(radii) != count:\n            raise ValueError(f'`rounded-polygon` :radii expected {count} values, got {len(radii)}.')\n    else:\n        radii = [max(0.0, float(radius))] * count\n    if all(r <= 1e-12 for r in radii):\n        return _ecky_polygon(pts)\n    def _xy(v):\n        return (float(v.x), float(v.y))\n    def _sub(a, b):\n        return (a[0] - b[0], a[1] - b[1])\n    def _add(a, b):\n        return (a[0] + b[0], a[1] + b[1])\n    def _mul(a, scalar):\n        return (a[0] * scalar, a[1] * scalar)\n    def _len(a):\n        return math.hypot(a[0], a[1])\n    def _norm(a):\n        length = _len(a)\n        if length <= 1e-12:\n            raise ValueError('`rounded-polygon` got a zero-length edge.')\n        return (a[0] / length, a[1] / length)\n    edge_lens = [_len(_sub(_xy(pts[(i + 1) % count]), _xy(pts[i]))) for i in range(count)]\n    in_dirs = []\n    out_dirs = []\n    thetas = []\n    desired_t = []\n    for index in range(count):\n        prev = _xy(pts[index - 1])\n        curr = _xy(pts[index])\n        nxt = _xy(pts[(index + 1) % count])\n        in_vec = _sub(prev, curr)\n        out_vec = _sub(nxt, curr)\n        len_in = _len(in_vec)\n        len_out = _len(out_vec)\n        if len_in <= 1e-12 or len_out <= 1e-12:\n            raise ValueError('`rounded-polygon` got a zero-length edge.')\n        in_dir = _norm(in_vec)\n        out_dir = _norm(out_vec)\n        in_dirs.append(in_dir)\n        out_dirs.append(out_dir)\n        dot = max(-1.0, min(1.0, in_dir[0] * out_dir[0] + in_dir[1] * out_dir[1]))\n        theta = math.acos(dot)\n        thetas.append(theta)\n        tan_half = math.tan(theta / 2.0) if theta > 1e-12 else 0.0\n        if radii[index] <= 1e-12 or tan_half <= 1e-12 or abs(math.pi - theta) <= 1e-6:\n            desired_t.append(0.0)\n        else:\n            desired_t.append(radii[index] / tan_half)\n    edge_scales = [1.0] * count\n    for i in range(count):\n        s = desired_t[i] + desired_t[(i + 1) % count]\n        if s > edge_lens[i] and s > 1e-12:\n            edge_scales[i] = edge_lens[i] / s\n    corners = []\n    for index in range(count):\n        curr = _xy(pts[index])\n        scale = min(edge_scales[(index - 1) % count], edge_scales[index])\n        tangent = desired_t[index] * scale\n        if tangent <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        theta = thetas[index]\n        corner_r = tangent * math.tan(theta / 2.0)\n        bisector = _add(in_dirs[index], out_dirs[index])\n        bisector_len = _len(bisector)\n        if bisector_len <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        bisector = _mul(bisector, 1.0 / bisector_len)\n        center_dist = corner_r / math.sin(theta / 2.0)\n        p_in = _add(curr, _mul(in_dirs[index], tangent))\n        p_out = _add(curr, _mul(out_dirs[index], tangent))\n        center = _add(curr, _mul(bisector, center_dist))\n        mid_dir = _sub(curr, center)\n        mid_len = _len(mid_dir)\n        if mid_len <= 1e-12:\n            corners.append((curr, curr, curr, False))\n            continue\n        mid = _add(center, _mul(mid_dir, corner_r / mid_len))\n        corners.append((p_in, p_out, mid, True))\n    edges = []\n    for index in range(count):\n        _, p_out, _, _ = corners[index]\n        p_in_next, p_out_next, mid_next, rounded_next = corners[(index + 1) % count]\n        line_start = App.Vector(p_out[0], p_out[1], 0)\n        line_end = App.Vector(p_in_next[0], p_in_next[1], 0)\n        if line_start.distanceToPoint(line_end) > 1e-9:\n            edges.append(Part.LineSegment(line_start, line_end).toShape())\n        if rounded_next:\n            edges.append(\n                Part.Arc(\n                    App.Vector(p_in_next[0], p_in_next[1], 0),\n                    App.Vector(mid_next[0], mid_next[1], 0),\n                    App.Vector(p_out_next[0], p_out_next[1], 0),\n                ).toShape()\n            )\n    if not edges:\n        return _ecky_polygon(pts)\n    return Part.Wire(edges)".into(),
         String::new(),
         "def _ecky_polygon(points):\n    pts = list(points)\n    if len(pts) >= 2 and pts[0] != pts[-1]:\n        pts.append(pts[0])\n    return Part.makePolygon(pts)".into(),
         "def _ecky_regular_polygon(sides, radius, rotation=0.0):\n    sides = int(round(float(sides))); radius = float(radius); rot = math.radians(float(rotation))\n    if sides < 3: raise ValueError('regular-polygon needs at least 3 sides')\n    if radius <= 0.0: raise ValueError('regular-polygon radius must be positive')\n    pts = [App.Vector(radius * math.cos(rot + 2.0 * math.pi * i / sides), radius * math.sin(rot + 2.0 * math.pi * i / sides), 0.0) for i in range(sides)]\n    pts.append(pts[0])\n    return Part.makePolygon(pts)".into(),
@@ -4167,27 +4293,31 @@ fn freecad_preamble() -> Vec<String> {
         String::new(),
         "def _ecky_non_null_items(items):\n    kept = []\n    for item in items:\n        if item is None:\n            continue\n        try:\n            if item.isNull():\n                continue\n        except Exception:\n            pass\n        kept.append(item)\n    return kept".into(),
         String::new(),
-        "def _ecky_union_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        raise ValueError('union needs at least one item')\n    if all(getattr(item, \"ShapeType\", \"\") in (\"Solid\", \"CompSolid\") for item in items):\n        result = items[0].copy()\n        for item in items[1:]:\n            result = result.fuse(item)\n        return result\n    edges = []\n    for item in items:\n        if hasattr(item, \"Edges\"):\n            edges.extend(list(item.Edges))\n        else:\n            edges.append(item)\n    try:\n        return Part.Wire(edges)\n    except Exception:\n        return Part.makeCompound(items)".into(),
+        "def _ecky_is_null(shape):\n    if shape is None:\n        return True\n    try:\n        return bool(shape.isNull())\n    except Exception:\n        return False".into(),
+        String::new(),
+        "def _ecky_as_boolean_operand(item):\n    st = getattr(item, 'ShapeType', '')\n    if st in ('Solid', 'CompSolid', 'Face', 'Compound'):\n        if st == 'Compound' and not list(getattr(item, 'Solids', []) or []) and not list(getattr(item, 'Faces', []) or []):\n            return _ecky_face(item)\n        return item\n    return _ecky_face(item)".into(),
+        String::new(),
+        "def _ecky_union_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    operands = [_ecky_as_boolean_operand(item) for item in items]\n    result = operands[0].copy()\n    for item in operands[1:]:\n        result = result.fuse(item)\n    return result".into(),
         String::new(),
         "def _ecky_fuse_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    result = items[0].copy()\n    for item in items[1:]:\n        result = result.fuse(item)\n    return result".into(),
         String::new(),
-        "def _ecky_cut_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    result = items[0].copy()\n    for item in items[1:]:\n        result = result.cut(item)\n    return result".into(),
+        "def _ecky_cut_many(*items):\n    if not items or _ecky_is_null(items[0]):\n        return Part.Shape()\n    result = _ecky_as_boolean_operand(items[0]).copy()\n    for item in _ecky_non_null_items(items[1:]):\n        result = result.cut(_ecky_as_boolean_operand(item))\n    return result".into(),
         String::new(),
-        "def _ecky_common_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    result = items[0].copy()\n    for item in items[1:]:\n        result = result.common(item)\n    return result".into(),
+        "def _ecky_common_many(*items):\n    if not items or any(_ecky_is_null(item) for item in items):\n        return Part.Shape()\n    operands = [_ecky_as_boolean_operand(item) for item in items]\n    result = operands[0].copy()\n    for item in operands[1:]:\n        result = result.common(item)\n    return result".into(),
         String::new(),
-        "def _ecky_xor_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    union = items[0].copy()\n    common = items[0].copy()\n    for item in items[1:]:\n        union = union.fuse(item)\n        common = common.common(item)\n    try:\n        if common.isNull():\n            return union\n    except Exception:\n        pass\n    return union.cut(common)".into(),
+        "def _ecky_xor_many(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    operands = [_ecky_as_boolean_operand(item) for item in items]\n    union = operands[0].copy()\n    common = operands[0].copy()\n    for item in operands[1:]:\n        union = union.fuse(item)\n        common = common.common(item)\n    try:\n        if common.isNull():\n            return union\n    except Exception:\n        pass\n    return union.cut(common)".into(),
         String::new(),
         "def _ecky_compound(*items):\n    items = _ecky_non_null_items(items)\n    if not items:\n        return Part.Shape()\n    return Part.makeCompound(list(items))".into(),
         String::new(),
-        "def _ecky_translate(shape, offset):\n    result = shape.copy()\n    result.translate(App.Vector(*[float(v) for v in offset]))\n    return result".into(),
+        "def _ecky_translate(shape, offset):\n    if _ecky_is_null(shape):\n        return Part.Shape()\n    result = shape.copy()\n    result.translate(App.Vector(*[float(v) for v in offset]))\n    return result".into(),
         String::new(),
-        "def _ecky_rotate(shape, rotate):\n    result = shape.copy()\n    rx, ry, rz = [float(v) for v in rotate]\n    if abs(rx) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), rx)\n    if abs(ry) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(0, 1, 0), ry)\n    if abs(rz) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), rz)\n    return result".into(),
+        "def _ecky_rotate(shape, rotate):\n    if _ecky_is_null(shape):\n        return Part.Shape()\n    result = shape.copy()\n    rx, ry, rz = [float(v) for v in rotate]\n    if abs(rx) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), rx)\n    if abs(ry) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(0, 1, 0), ry)\n    if abs(rz) > 1e-12:\n        result.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), rz)\n    return result".into(),
         String::new(),
-        "def _ecky_scale(shape, scale):\n    result = shape.copy()\n    sx, sy, sz = [float(v) for v in scale]\n    if abs(sx - sy) < 1e-9 and abs(sy - sz) < 1e-9:\n        result.scale(sx)\n        return result\n    matrix = App.Matrix()\n    matrix.A11 = sx\n    matrix.A22 = sy\n    matrix.A33 = sz\n    transformed = result.transformGeometry(matrix)\n    return transformed if transformed is not None else result".into(),
+        "def _ecky_scale(shape, scale):\n    if _ecky_is_null(shape):\n        return Part.Shape()\n    result = shape.copy()\n    sx, sy, sz = [float(v) for v in scale]\n    if abs(sx - sy) < 1e-9 and abs(sy - sz) < 1e-9:\n        result.scale(sx)\n        return result\n    matrix = App.Matrix()\n    matrix.A11 = sx\n    matrix.A22 = sy\n    matrix.A33 = sz\n    transformed = result.transformGeometry(matrix)\n    return transformed if transformed is not None else result".into(),
         String::new(),
-        "def _ecky_mirror(shape, axis, offset):\n    result = shape.copy()\n    axis = axis.lower()\n    point = App.Vector(0, 0, 0)\n    normal = App.Vector(1, 0, 0)\n    if axis == 'y':\n        normal = App.Vector(0, 1, 0)\n    elif axis == 'z':\n        normal = App.Vector(0, 0, 1)\n    point = App.Vector(float(offset), 0, 0)\n    result.mirror(point, normal)\n    return result".into(),
+        "def _ecky_mirror(shape, axis, offset):\n    if _ecky_is_null(shape):\n        return Part.Shape()\n    result = shape.copy()\n    axis = axis.lower()\n    point = App.Vector(0, 0, 0)\n    normal = App.Vector(1, 0, 0)\n    if axis == 'y':\n        normal = App.Vector(0, 1, 0)\n    elif axis == 'z':\n        normal = App.Vector(0, 0, 1)\n    point = App.Vector(float(offset), 0, 0)\n    result.mirror(point, normal)\n    return result".into(),
         String::new(),
-        "def _ecky_extrude(sketch, height, symmetric=False):\n    face = _ecky_face(sketch)\n    amount = float(height)\n    result = face.copy()\n    if symmetric:\n        result.translate(App.Vector(0, 0, -amount / 2.0))\n    return result.extrude(App.Vector(0, 0, amount))".into(),
+        "def _ecky_extrude(sketch, height, symmetric=False, plane=None):\n    if _ecky_is_null(sketch):\n        return Part.Shape()\n    face = _ecky_apply_plane(_ecky_face(sketch), plane)\n    amount = float(height)\n    result = face.copy()\n    normal = App.Vector(0, 0, 1)\n    try:\n        faces = list(getattr(result, 'Faces', []) or [])\n        if faces:\n            normal = faces[0].normalAt(0, 0)\n            if normal.Length > 1e-9:\n                normal.normalize()\n    except Exception:\n        pass\n    vec = App.Vector(normal.x * amount, normal.y * amount, normal.z * amount)\n    if symmetric:\n        result.translate(App.Vector(-vec.x / 2.0, -vec.y / 2.0, -vec.z / 2.0))\n    return result.extrude(vec)".into(),
         String::new(),
         "def _ecky_revolve(sketch, angle):\n    face = _ecky_face(sketch).copy()\n    face.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)\n    return face.revolve(App.Vector(0, 0, 0), App.Vector(0, 0, 1), float(angle))".into(),
         String::new(),

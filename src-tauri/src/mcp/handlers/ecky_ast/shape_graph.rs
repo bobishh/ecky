@@ -24,39 +24,33 @@ fn relation_operand_label(
     program: &crate::ecky_core_ir::CoreProgram,
     operand: &crate::ecky_core_ir::CoreRelationOperand,
 ) -> String {
-    match operand {
-        crate::ecky_core_ir::CoreRelationOperand::Number(value) => {
-            if value.fract() == 0.0 {
-                format!("{}", *value as i64)
-            } else {
-                value.to_string()
-            }
-        }
-        crate::ecky_core_ir::CoreRelationOperand::Parameter(param_id) => program
+    operand.format_sexpr(&|param_id| {
+        program
             .parameters
             .iter()
-            .find(|param| param.id == *param_id)
+            .find(|param| param.id == param_id)
             .map(|param| param.key.clone())
-            .unwrap_or_else(|| format!("param#{}", param_id.raw())),
-    }
+            .unwrap_or_else(|| format!("param#{}", param_id.raw()))
+    })
 }
 
 fn collect_relation_param_keys(
     program: &crate::ecky_core_ir::CoreProgram,
     relation: &crate::ecky_core_ir::CoreRelationConstraint,
 ) -> Vec<String> {
+    let mut param_ids = Vec::new();
+    relation.left.collect_param_ids(&mut param_ids);
+    relation.right.collect_param_ids(&mut param_ids);
     let mut keys = Vec::new();
-    for operand in [&relation.left, &relation.right] {
-        if let crate::ecky_core_ir::CoreRelationOperand::Parameter(param_id) = operand {
-            if let Some(param_key) = program
-                .parameters
-                .iter()
-                .find(|param| param.id == *param_id)
-                .map(|param| param.key.clone())
-            {
-                if !keys.iter().any(|existing| existing == &param_key) {
-                    keys.push(param_key);
-                }
+    for param_id in param_ids {
+        if let Some(param_key) = program
+            .parameters
+            .iter()
+            .find(|param| param.id == param_id)
+            .map(|param| param.key.clone())
+        {
+            if !keys.iter().any(|existing| existing == &param_key) {
+                keys.push(param_key);
             }
         }
     }

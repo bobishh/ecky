@@ -214,6 +214,7 @@ pub enum OcctOp {
     Compound,
     Hull,
     Solidify,
+    Empty,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -403,7 +404,7 @@ fn plan_expanded_core_program_with_bindings(
                 max_node_id(&part.root) + 1,
                 requested_let_bindings.clone(),
             );
-            let root = planner.plan_node(&part.root)?;
+            let mut root = planner.plan_node(&part.root)?;
             let authored_shape_bindings = planner.authored_shape_bindings.clone();
             let protected_slots = authored_shape_bindings
                 .iter()
@@ -411,12 +412,14 @@ fn plan_expanded_core_program_with_bindings(
                 .map(|(_, slot)| *slot)
                 .collect::<BTreeSet<_>>();
             let commands = if optimize_graph {
-                optimize_part_commands(root, planner.commands, &protected_slots).map_err(|err| {
-                    backend_error(
-                        AuthoringReason::Type,
-                        format!("Direct OCCT adapter produced an invalid command graph: {err}"),
-                    )
-                })?
+                optimize_part_commands(&mut root, planner.commands, &protected_slots).map_err(
+                    |err| {
+                        backend_error(
+                            AuthoringReason::Type,
+                            format!("Direct OCCT adapter produced an invalid command graph: {err}"),
+                        )
+                    },
+                )?
             } else {
                 planner.commands
             };
@@ -482,13 +485,221 @@ pub(crate) fn plan_core_program_unoptimized(program: &CoreProgram) -> AuthoringR
     plan_expanded_core_program(&expanded, &parameters, false)
 }
 
+fn resolve_slot_alias(slot: OcctSlot, aliases: &BTreeMap<OcctSlot, OcctSlot>) -> OcctSlot {
+    let mut current = slot;
+    let mut steps = 0usize;
+    while let Some(&next) = aliases.get(&current) {
+        if next == current || steps > aliases.len() {
+            break;
+        }
+        current = next;
+        steps += 1;
+    }
+    current
+}
+
+fn rewrite_arg_aliases(arg: OcctArg, aliases: &BTreeMap<OcctSlot, OcctSlot>) -> OcctArg {
+    match arg {
+        OcctArg::Ref(slot) => OcctArg::Ref(resolve_slot_alias(slot, aliases)),
+        OcctArg::List(items) => OcctArg::List(
+            items
+                .into_iter()
+                .map(|item| rewrite_arg_aliases(item, aliases))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn arg_is_empty(arg: &OcctArg, empty_slots: &BTreeSet<OcctSlot>) -> bool {
+    matches!(arg, OcctArg::Ref(slot) if empty_slots.contains(slot))
+}
+
+fn eliminate_empty_commands(root: &mut OcctSlot, commands: Vec<OcctCommand>) -> Vec<OcctCommand> {
+    let mut empty_slots = BTreeSet::<OcctSlot>::new();
+    let mut aliases = BTreeMap::<OcctSlot, OcctSlot>::new();
+    let mut out = Vec::with_capacity(commands.len());
+
+    for mut command in commands {
+        command.args = command
+            .args
+            .into_iter()
+            .map(|arg| rewrite_arg_aliases(arg, &aliases))
+            .collect();
+        for kw in &mut command.keywords {
+            match &mut kw.value {
+                OcctKeywordValue::Arg(arg) => {
+                    let prev = std::mem::replace(arg, OcctArg::Boolean(false));
+                    *arg = rewrite_arg_aliases(prev, &aliases);
+                }
+                OcctKeywordValue::Selector { source, .. } => {
+                    let prev = std::mem::replace(source, OcctArg::Boolean(false));
+                    *source = rewrite_arg_aliases(prev, &aliases);
+                }
+            }
+        }
+
+        let make_empty = |output: OcctSlot| OcctCommand {
+            output,
+            op: OcctOp::Empty,
+            args: Vec::new(),
+            keywords: Vec::new(),
+        };
+
+        match command.op {
+            OcctOp::Empty => {
+                empty_slots.insert(command.output);
+                out.push(command);
+            }
+            OcctOp::Union | OcctOp::Compound | OcctOp::Hull => {
+                let original_len = command.args.len();
+                let remaining: Vec<OcctArg> = command
+                    .args
+                    .into_iter()
+                    .filter(|arg| !arg_is_empty(arg, &empty_slots))
+                    .collect();
+                let removed_empty = remaining.len() < original_len;
+                if remaining.is_empty() {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else if removed_empty && remaining.len() == 1 && command.keywords.is_empty() {
+                    if let OcctArg::Ref(single) = remaining[0] {
+                        aliases.insert(command.output, single);
+                    } else {
+                        command.args = remaining;
+                        out.push(command);
+                    }
+                } else {
+                    command.args = remaining;
+                    out.push(command);
+                }
+            }
+            OcctOp::Difference if !command.args.is_empty() => {
+                if arg_is_empty(&command.args[0], &empty_slots) {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    let base = command.args[0].clone();
+                    let cutters: Vec<OcctArg> = command.args[1..]
+                        .iter()
+                        .filter(|arg| !arg_is_empty(arg, &empty_slots))
+                        .cloned()
+                        .collect();
+                    if cutters.is_empty() && command.keywords.is_empty() {
+                        if let OcctArg::Ref(base_slot) = base {
+                            aliases.insert(command.output, base_slot);
+                        } else {
+                            command.args = vec![base];
+                            out.push(command);
+                        }
+                    } else {
+                        let mut next_args = Vec::with_capacity(1 + cutters.len());
+                        next_args.push(base);
+                        next_args.extend(cutters);
+                        command.args = next_args;
+                        out.push(command);
+                    }
+                }
+            }
+            OcctOp::Intersection => {
+                if command
+                    .args
+                    .iter()
+                    .any(|arg| arg_is_empty(arg, &empty_slots))
+                {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    out.push(command);
+                }
+            }
+            OcctOp::Translate
+            | OcctOp::Rotate
+            | OcctOp::Scale
+            | OcctOp::Mirror
+            | OcctOp::LinearArray
+            | OcctOp::RadialArray
+            | OcctOp::GridArray
+            | OcctOp::ArcArray
+            | OcctOp::Offset
+            | OcctOp::Fillet
+            | OcctOp::Chamfer
+            | OcctOp::Shell
+            | OcctOp::Taper
+            | OcctOp::Twist
+            | OcctOp::Draft => {
+                if command
+                    .args
+                    .last()
+                    .is_some_and(|arg| arg_is_empty(arg, &empty_slots))
+                {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    out.push(command);
+                }
+            }
+            OcctOp::Place => {
+                if command
+                    .args
+                    .get(1)
+                    .is_some_and(|arg| arg_is_empty(arg, &empty_slots))
+                {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    out.push(command);
+                }
+            }
+            OcctOp::Extrude
+            | OcctOp::Revolve
+            | OcctOp::ClipBox
+            | OcctOp::ClipPlane
+            | OcctOp::ClipThreadEnvelope
+            | OcctOp::MakeFace
+            | OcctOp::Solidify => {
+                if command
+                    .args
+                    .first()
+                    .is_some_and(|arg| arg_is_empty(arg, &empty_slots))
+                {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    out.push(command);
+                }
+            }
+            OcctOp::Loft | OcctOp::Sweep => {
+                if command
+                    .args
+                    .iter()
+                    .any(|arg| arg_is_empty(arg, &empty_slots))
+                {
+                    empty_slots.insert(command.output);
+                    out.push(make_empty(command.output));
+                } else {
+                    out.push(command);
+                }
+            }
+            _ => out.push(command),
+        }
+    }
+
+    *root = resolve_slot_alias(*root, &aliases);
+    out
+}
+
 fn optimize_part_commands(
-    root: OcctSlot,
+    root: &mut OcctSlot,
     mut commands: Vec<OcctCommand>,
     protected_slots: &BTreeSet<OcctSlot>,
 ) -> AuthoringResult<Vec<OcctCommand>> {
     let producers = command_producers(&commands)?;
-    validate_command_graph(root, &commands, &producers)?;
+    validate_command_graph(*root, &commands, &producers)?;
+
+    commands = eliminate_empty_commands(root, commands);
+    let producers = command_producers(&commands)?;
+    validate_command_graph(*root, &commands, &producers)?;
 
     let original = commands.clone();
     // Fresh output slots for transforms synthesized while distributing a
@@ -550,7 +761,7 @@ fn optimize_part_commands(
 
     let optimized_producers = command_producers(&commands)?;
     let mut reachable = BTreeSet::new();
-    collect_reachable_slots(root, &commands, &optimized_producers, &mut reachable)?;
+    collect_reachable_slots(*root, &commands, &optimized_producers, &mut reachable)?;
     // Keep authored topology bindings even when the boolean consumes their
     // flattened children. The bound union remains inspectable, while the final
     // geometry avoids using its potentially disconnected fused result.
@@ -5008,6 +5219,7 @@ fn occt_op(op: &CoreOperation) -> AuthoringResult<OcctOp> {
         CoreOperation::Primitive(CorePrimitive::Profile) => Ok(OcctOp::Profile),
         CoreOperation::Primitive(CorePrimitive::MakeFace) => Ok(OcctOp::MakeFace),
         CoreOperation::Primitive(CorePrimitive::Stl) => Ok(OcctOp::ImportStl),
+        CoreOperation::Primitive(CorePrimitive::Empty) => Ok(OcctOp::Empty),
         CoreOperation::Custom(name) if name == "import-step" => Ok(OcctOp::ImportStep),
         CoreOperation::Custom(name) if name == "import-profile" => Ok(OcctOp::ImportProfile),
         CoreOperation::Surface(CoreSurfaceOp::Extrude) => Ok(OcctOp::Extrude),
@@ -5161,6 +5373,7 @@ fn operation_name(op: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text",
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg",
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl",
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty",
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union",
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference",
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection",
@@ -5583,8 +5796,9 @@ mod tests {
 
     #[test]
     fn rejects_missing_command_dependency_before_runner_serialization() {
+        let mut root = OcctSlot(2);
         let error = optimize_part_commands(
-            OcctSlot(2),
+            &mut root,
             vec![OcctCommand {
                 output: OcctSlot(2),
                 op: OcctOp::Translate,
@@ -5605,8 +5819,9 @@ mod tests {
 
     #[test]
     fn rejects_cyclic_command_dependency_before_runner_serialization() {
+        let mut root = OcctSlot(1);
         let error = optimize_part_commands(
-            OcctSlot(1),
+            &mut root,
             vec![
                 OcctCommand {
                     output: OcctSlot(1),

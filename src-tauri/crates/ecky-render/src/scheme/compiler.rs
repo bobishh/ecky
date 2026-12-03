@@ -20,11 +20,11 @@ use crate::core_ir::{
     CoreLiteral, CoreMetaOp, CoreMetadataValue, CoreNode, CoreNodeKind, CoreOperation,
     CoreParameter, CoreParameterConstraints, CoreParameterKind, CoreParameterValue, CorePart,
     CorePathOp, CorePreviewPartOffset, CorePreviewViewDecl, CorePrimitive, CoreProgram,
-    CoreProgramConstraints, CoreReference, CoreRelationConstraint, CoreRelationOperand,
-    CoreRelationOperator, CoreResult, CoreSelectorPayload, CoreSelectorTagDecl,
-    CoreSelectorTagKind, CoreShapeBinding, CoreSurfaceOp, CoreSymbol, CoreTransformOp,
-    CoreValueKind, CoreVerifyClause, CoreVerifySection, CoreVerifyValue, NodeId, ParamId, PartId,
-    ProgramId, SourceFileId, SourceSpan,
+    CoreProgramConstraints, CoreReference, CoreRelationConstraint, CoreRelationExprOp,
+    CoreRelationOperand, CoreRelationOperator, CoreResult, CoreSelectorPayload,
+    CoreSelectorTagDecl, CoreSelectorTagKind, CoreShapeBinding, CoreSurfaceOp, CoreSymbol,
+    CoreTransformOp, CoreValueKind, CoreVerifyClause, CoreVerifySection, CoreVerifyValue, NodeId,
+    ParamId, PartId, ProgramId, SourceFileId, SourceSpan,
 };
 use crate::deterministic as ecky_deterministic;
 
@@ -3815,11 +3815,101 @@ fn expanded_ast_source_prelude() -> &'static str {
     "(require \"ecky/params\")\n(require \"ecky/cad\")\n"
 }
 
+fn collect_verify_macro_quote_offsets(expr: &ExprKind, offsets: &mut BTreeSet<usize>) {
+    let ExprKind::List(list) = expr else {
+        return;
+    };
+    let mut idx = 1;
+    while idx < list.args.len() {
+        let item = &list.args[idx];
+        if let Some(keyword) = expr_name(item)
+            .ok()
+            .map(|name| normalize_keyword(&name))
+            .and_then(|name| name.strip_prefix(':').map(str::to_string))
+        {
+            if keyword == "when" {
+                if let Some(ExprKind::List(cond_list)) = list.args.get(idx + 1) {
+                    offsets.insert(cond_list.location.start as usize);
+                }
+                idx += 2;
+                continue;
+            }
+        }
+        if let ExprKind::List(section_list) = item {
+            if section_list
+                .args
+                .first()
+                .and_then(|head| expr_name(head).ok())
+                .as_deref()
+                .is_some_and(|head| matches!(head, "when" | "unless" | "and" | "or"))
+            {
+                offsets.insert(section_list.location.start as usize);
+            }
+        }
+        idx += 1;
+    }
+}
+
+fn collect_verify_clause_quote_offsets_in_expr(expr: &ExprKind, offsets: &mut BTreeSet<usize>) {
+    match expr {
+        ExprKind::List(list) => {
+            let Some(head) = list.args.first().and_then(|item| expr_name(item).ok()) else {
+                return;
+            };
+            match head.as_str() {
+                "verify" => {
+                    collect_verify_macro_quote_offsets(expr, offsets);
+                }
+                "model" | "begin" => {
+                    for child in list.args.iter().skip(1) {
+                        collect_verify_clause_quote_offsets_in_expr(child, offsets);
+                    }
+                }
+                "let" | "let*" => {
+                    for child in list.args.iter().skip(2) {
+                        collect_verify_clause_quote_offsets_in_expr(child, offsets);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ExprKind::Begin(begin) => {
+            for child in &begin.exprs {
+                collect_verify_clause_quote_offsets_in_expr(child, offsets);
+            }
+        }
+        ExprKind::Let(let_expr) => {
+            collect_verify_clause_quote_offsets_in_expr(&let_expr.body_expr, offsets);
+        }
+        _ => {}
+    }
+}
+
+fn collect_verify_clause_quote_offsets(source: &str) -> BTreeSet<usize> {
+    let mut offsets = BTreeSet::new();
+    if !source.contains("verify") {
+        return offsets;
+    }
+    let Ok(forms) = Parser::parse_without_lowering(source) else {
+        return offsets;
+    };
+    for form in &forms {
+        collect_verify_clause_quote_offsets_in_expr(form, &mut offsets);
+    }
+    offsets
+}
+
 fn wrap_expanded_ast_source(source: &str) -> (String, Vec<u32>) {
-    let mut normalized = String::with_capacity(source.len() + 32);
+    let verify_quote_offsets = collect_verify_clause_quote_offsets(source);
+    let mut normalized = String::with_capacity(source.len() + 32 + verify_quote_offsets.len());
     let mut normalized_offsets = vec![0u32];
     let bytes = source.as_bytes();
     for (index, ch) in source.char_indices() {
+        if verify_quote_offsets.contains(&index) {
+            normalized.push('\'');
+            normalized_offsets.push(index as u32);
+        }
+
         let prev = index
             .checked_sub(1)
             .and_then(|prev_index| bytes.get(prev_index).copied());
@@ -3850,12 +3940,7 @@ fn wrap_expanded_ast_source(source: &str) -> (String, Vec<u32>) {
 }
 
 fn wrap_expanded_ast_source_legacy(source: &str) -> String {
-    let keyword_re = Regex::new(r#"(^|[\s(])\:([A-Za-z][A-Za-z0-9_-]*)"#).expect("keyword regex");
-    let normalized = keyword_re.replace_all(source, "$1#:$2");
-    format!(
-        "(require \"ecky/params\")\n(require \"ecky/cad\")\n{}",
-        normalized
-    )
+    wrap_expanded_ast_source(source).0
 }
 
 fn decode_expanded_expr(value: &ExprKind) -> ExprKind {
@@ -4097,6 +4182,10 @@ impl ExpandedModelClause {
 enum PendingRelationOperand {
     ParameterKey(String),
     Number(f64),
+    Expr {
+        op: CoreRelationExprOp,
+        args: Vec<PendingRelationOperand>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -4470,7 +4559,37 @@ fn insert_model_metadata(
 
 fn parse_expanded_verify_clause(items: &[ExprKind]) -> CoreResult<CoreVerifyClause> {
     let mut sections = BTreeMap::new();
-    for value in &items[1..] {
+    let mut keyword_when: Option<&ExprKind> = None;
+    let mut idx = 1;
+    while idx < items.len() {
+        let value = &items[idx];
+        if let Some(keyword) = expr_name(value)
+            .ok()
+            .map(|name| normalize_keyword(&name))
+            .and_then(|name| name.strip_prefix(':').map(str::to_string))
+        {
+            if keyword == "when" {
+                let expr = items.get(idx + 1).ok_or_else(|| {
+                    CompilerError::new(
+                        CompilerErrorKind::Parse,
+                        "Verify `:when` keyword expects a condition expression.",
+                    )
+                })?;
+                if keyword_when.is_some() || sections.contains_key("when") {
+                    return Err(CompilerError::new(
+                        CompilerErrorKind::Parse,
+                        "Duplicate verify section `when`.",
+                    ));
+                }
+                keyword_when = Some(expr);
+                idx += 2;
+                continue;
+            }
+            return Err(CompilerError::new(
+                CompilerErrorKind::Parse,
+                format!("Unknown verify keyword `:{keyword}`."),
+            ));
+        }
         let section_items = expr_list_items(value, "verify section")?;
         let name = expr_name(section_items.first().ok_or_else(|| {
             CompilerError::new(CompilerErrorKind::Parse, "Verify section is empty.")
@@ -4484,12 +4603,15 @@ fn parse_expanded_verify_clause(items: &[ExprKind]) -> CoreResult<CoreVerifyClau
                 format!("Unknown verify section `{name}`."),
             ));
         }
-        if sections.insert(name.clone(), value).is_some() {
+        if (name == "when" && keyword_when.is_some())
+            || sections.insert(name.clone(), value).is_some()
+        {
             return Err(CompilerError::new(
                 CompilerErrorKind::Parse,
                 format!("Duplicate verify section `{name}`."),
             ));
         }
+        idx += 1;
     }
     let required = |name: &str| {
         sections.get(name).copied().ok_or_else(|| {
@@ -4498,6 +4620,16 @@ fn parse_expanded_verify_clause(items: &[ExprKind]) -> CoreResult<CoreVerifyClau
                 format!("Verify clause requires `({name} ...)`."),
             )
         })
+    };
+    let when = if let Some(expr) = keyword_when {
+        Some(CoreVerifySection {
+            items: vec![parse_expanded_verify_value(expr)?],
+        })
+    } else {
+        sections
+            .get("when")
+            .map(|value| parse_expanded_verify_section(value, "when"))
+            .transpose()?
     };
     Ok(CoreVerifyClause {
         tag: parse_expanded_verify_section(required("tag")?, "tag")?,
@@ -4509,10 +4641,7 @@ fn parse_expanded_verify_clause(items: &[ExprKind]) -> CoreResult<CoreVerifyClau
             .get("severity")
             .map(|value| parse_expanded_verify_section(value, "severity"))
             .transpose()?,
-        when: sections
-            .get("when")
-            .map(|value| parse_expanded_verify_section(value, "when"))
-            .transpose()?,
+        when,
         metric: parse_expanded_verify_section(required("metric")?, "metric")?,
         expect: parse_expanded_verify_section(required("expect")?, "expect")?,
     })
@@ -4726,12 +4855,71 @@ fn parse_expanded_relation_constraint(value: &ExprKind) -> CoreResult<PendingRel
     })
 }
 
+fn parse_relation_expr_op(symbol: &str, arg_count: usize) -> CoreResult<CoreRelationExprOp> {
+    let op = match symbol {
+        "+" => CoreRelationExprOp::Add,
+        "-" => CoreRelationExprOp::Sub,
+        "*" => CoreRelationExprOp::Mul,
+        "/" => CoreRelationExprOp::Div,
+        "min" => CoreRelationExprOp::Min,
+        "max" => CoreRelationExprOp::Max,
+        "abs" => CoreRelationExprOp::Abs,
+        "sqrt" => CoreRelationExprOp::Sqrt,
+        other => {
+            return Err(CompilerError::new(
+                CompilerErrorKind::UnsupportedFeature,
+                format!(
+                    "Unsupported relation expression operator `{}`. Supported: +, -, *, /, min, max, abs, sqrt.",
+                    other
+                ),
+            ));
+        }
+    };
+    let valid_arity = match op {
+        CoreRelationExprOp::Add
+        | CoreRelationExprOp::Sub
+        | CoreRelationExprOp::Mul
+        | CoreRelationExprOp::Min
+        | CoreRelationExprOp::Max => arg_count >= 1,
+        CoreRelationExprOp::Div => arg_count >= 2,
+        CoreRelationExprOp::Abs | CoreRelationExprOp::Sqrt => arg_count == 1,
+    };
+    if !valid_arity {
+        return Err(CompilerError::new(
+            CompilerErrorKind::Parse,
+            format!(
+                "Relation operator `{}` received invalid operand count {}.",
+                op.as_str(),
+                arg_count
+            ),
+        ));
+    }
+    Ok(op)
+}
+
 fn parse_expanded_relation_operand(value: &ExprKind) -> CoreResult<PendingRelationOperand> {
     if expr_numeric_literal(value).is_some() {
         return Ok(PendingRelationOperand::Number(expr_number_value(
             value,
             "relation operand",
         )?));
+    }
+    if let ExprKind::List(list) = value {
+        let head = list.args.first().ok_or_else(|| {
+            CompilerError::new(
+                CompilerErrorKind::Parse,
+                "Relation expression cannot be empty.",
+            )
+        })?;
+        let op_name = expr_name(head)?;
+        let op = parse_relation_expr_op(op_name.trim(), list.args.len().saturating_sub(1))?;
+        let args = list
+            .args
+            .iter()
+            .skip(1)
+            .map(parse_expanded_relation_operand)
+            .collect::<CoreResult<Vec<_>>>()?;
+        return Ok(PendingRelationOperand::Expr { op, args });
     }
     Ok(PendingRelationOperand::ParameterKey(
         expr_value_symbol_or_text(value, "relation operand")?,
@@ -4802,12 +4990,18 @@ fn resolve_relation_operand(
             })?;
             Ok(CoreRelationOperand::Parameter(param_id))
         }
+        PendingRelationOperand::Expr { op, args } => Ok(CoreRelationOperand::Expr {
+            op: *op,
+            args: args
+                .iter()
+                .map(|arg| resolve_relation_operand(arg, param_ids))
+                .collect::<CoreResult<Vec<_>>>()?,
+        }),
     }
 }
 
 fn relation_uses_param(relation: &CoreRelationConstraint, param_id: ParamId) -> bool {
-    matches!(relation.left, CoreRelationOperand::Parameter(id) if id == param_id)
-        || matches!(relation.right, CoreRelationOperand::Parameter(id) if id == param_id)
+    relation.left.uses_param(param_id) || relation.right.uses_param(param_id)
 }
 
 fn collect_expanded_model_clauses(
@@ -6019,7 +6213,11 @@ fn parse_expanded_node(
                     _ => unreachable!(),
                 }
             } else if let Some(head) = items.first() {
-                if let Ok(op_name) = expr_name(head).map(|name| normalize_hygienic_op_name(&name)) {
+                if let Some(op_name) = expr_name(head)
+                    .ok()
+                    .filter(|_| expr_numeric_literal(head).is_none())
+                    .map(|name| normalize_hygienic_op_name(&name))
+                {
                     if op_name == "build" {
                         let build = parse_expanded_build_node(
                             &items,
@@ -10090,7 +10288,37 @@ fn parse_meta_clause(items: &[SteelVal]) -> CoreResult<(String, CoreMetadataValu
 
 fn parse_verify_clause(items: &[SteelVal]) -> CoreResult<CoreVerifyClause> {
     let mut sections = BTreeMap::new();
-    for value in &items[1..] {
+    let mut keyword_when: Option<&SteelVal> = None;
+    let mut idx = 1;
+    while idx < items.len() {
+        let value = &items[idx];
+        if let Some(keyword) = symbol_name(value)
+            .ok()
+            .map(|name| normalize_keyword(&name))
+            .and_then(|name| name.strip_prefix(':').map(str::to_string))
+        {
+            if keyword == "when" {
+                let expr = items.get(idx + 1).ok_or_else(|| {
+                    CompilerError::new(
+                        CompilerErrorKind::Parse,
+                        "Verify `:when` keyword expects a condition expression.",
+                    )
+                })?;
+                if keyword_when.is_some() || sections.contains_key("when") {
+                    return Err(CompilerError::new(
+                        CompilerErrorKind::Parse,
+                        "Duplicate verify section `when`.",
+                    ));
+                }
+                keyword_when = Some(expr);
+                idx += 2;
+                continue;
+            }
+            return Err(CompilerError::new(
+                CompilerErrorKind::Parse,
+                format!("Unknown verify keyword `:{keyword}`."),
+            ));
+        }
         let section_items = list_items(value, "verify section")?;
         let name = symbol_name(section_items.first().ok_or_else(|| {
             CompilerError::new(CompilerErrorKind::Parse, "Verify section is empty.")
@@ -10104,12 +10332,15 @@ fn parse_verify_clause(items: &[SteelVal]) -> CoreResult<CoreVerifyClause> {
                 format!("Unknown verify section `{name}`."),
             ));
         }
-        if sections.insert(name.clone(), value).is_some() {
+        if (name == "when" && keyword_when.is_some())
+            || sections.insert(name.clone(), value).is_some()
+        {
             return Err(CompilerError::new(
                 CompilerErrorKind::Parse,
                 format!("Duplicate verify section `{name}`."),
             ));
         }
+        idx += 1;
     }
     let required = |name: &str| {
         sections.get(name).copied().ok_or_else(|| {
@@ -10118,6 +10349,16 @@ fn parse_verify_clause(items: &[SteelVal]) -> CoreResult<CoreVerifyClause> {
                 format!("Verify clause requires `({name} ...)`."),
             )
         })
+    };
+    let when = if let Some(expr) = keyword_when {
+        Some(CoreVerifySection {
+            items: vec![parse_verify_value(expr)?],
+        })
+    } else {
+        sections
+            .get("when")
+            .map(|value| parse_verify_section(value, "when"))
+            .transpose()?
     };
     Ok(CoreVerifyClause {
         tag: parse_verify_section(required("tag")?, "tag")?,
@@ -10129,10 +10370,7 @@ fn parse_verify_clause(items: &[SteelVal]) -> CoreResult<CoreVerifyClause> {
             .get("severity")
             .map(|value| parse_verify_section(value, "severity"))
             .transpose()?,
-        when: sections
-            .get("when")
-            .map(|value| parse_verify_section(value, "when"))
-            .transpose()?,
+        when,
         metric: parse_verify_section(required("metric")?, "metric")?,
         expect: parse_verify_section(required("expect")?, "expect")?,
     })
@@ -10334,6 +10572,22 @@ fn parse_relation_operand(value: &SteelVal) -> CoreResult<PendingRelationOperand
             value,
             "relation operand",
         )?));
+    }
+    if let Ok(items) = list_items(value, "relation expression") {
+        let head = items.first().ok_or_else(|| {
+            CompilerError::new(
+                CompilerErrorKind::Parse,
+                "Relation expression cannot be empty.",
+            )
+        })?;
+        let op_name = symbol_name(head)?;
+        let op = parse_relation_expr_op(op_name.trim(), items.len().saturating_sub(1))?;
+        let args = items
+            .iter()
+            .skip(1)
+            .map(parse_relation_operand)
+            .collect::<CoreResult<Vec<_>>>()?;
+        return Ok(PendingRelationOperand::Expr { op, args });
     }
     Ok(PendingRelationOperand::ParameterKey(value_symbol_or_text(
         value,
@@ -11364,7 +11618,11 @@ fn parse_node(
                     _ => unreachable!(),
                 }
             } else if let Some(head) = items.first() {
-                if let Ok(op_name) = symbol_name(head) {
+                if let Ok(op_name) = symbol_name(head)
+                    .ok()
+                    .filter(|_| steel_numeric_literal(head).is_none())
+                    .ok_or(())
+                {
                     if normalize_keyword(&op_name).starts_with(':') {
                         (
                             CoreNodeKind::List(
@@ -11842,6 +12100,7 @@ fn map_operation(name: &str) -> CoreOperation {
         "text" => CoreOperation::Primitive(CorePrimitive::Text),
         "svg" => CoreOperation::Primitive(CorePrimitive::Svg),
         "import-stl" => CoreOperation::Primitive(CorePrimitive::Stl),
+        "empty" => CoreOperation::Primitive(CorePrimitive::Empty),
         "union" | "fuse" => CoreOperation::Boolean(CoreBooleanOp::Union),
         "difference" | "cut" => CoreOperation::Boolean(CoreBooleanOp::Difference),
         "intersection" | "common" => CoreOperation::Boolean(CoreBooleanOp::Intersection),
@@ -11916,6 +12175,7 @@ fn infer_value_kind(name: &str) -> CoreValueKind {
         | "henon-points" => CoreValueKind::List,
         "jitter2" | "superellipse-point" => CoreValueKind::Point2,
         "mesh" => CoreValueKind::Mesh,
+        "empty" => CoreValueKind::Any,
         "circle"
         | "ellipse"
         | "ring"
@@ -11976,6 +12236,24 @@ fn infer_call_value_kind(name: &str, args: &[CoreNode]) -> CoreValueKind {
             .get(1)
             .map(|shape| shape.value_kind)
             .unwrap_or(CoreValueKind::Any),
+        "union" | "fuse" | "difference" | "cut" | "intersection" | "common" | "xor" => {
+            let mut saw_sketch = false;
+            let mut saw_solid = false;
+            for arg in args {
+                match arg.value_kind {
+                    CoreValueKind::Sketch => saw_sketch = true,
+                    CoreValueKind::Solid | CoreValueKind::Compound | CoreValueKind::Mesh => {
+                        saw_solid = true
+                    }
+                    _ => {}
+                }
+            }
+            if saw_sketch && !saw_solid {
+                CoreValueKind::Sketch
+            } else {
+                infer_value_kind(name)
+            }
+        }
         _ => infer_value_kind(name),
     }
 }
@@ -12231,6 +12509,14 @@ fn emit_relation_operand(
             .cloned()
             .unwrap_or_else(|| format!("p{}", param_id.raw())),
         CoreRelationOperand::Number(value) => emit_number(*value),
+        CoreRelationOperand::Expr { op, args } => {
+            let rendered = args
+                .iter()
+                .map(|arg| emit_relation_operand(arg, param_names))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("({} {})", op.as_str(), rendered)
+        }
     }
 }
 
@@ -12444,6 +12730,7 @@ fn emit_operation(op: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text".to_string(),
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg".to_string(),
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl".to_string(),
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection".to_string(),
@@ -13932,6 +14219,103 @@ mod tests {
             vec![CoreVerifyValue::Symbol("warning".into())]
         );
         assert!(clause.when.is_some());
+    }
+
+    #[test]
+    fn compiles_parametric_model_with_when_and_keyword_when_in_verify() {
+        let program = compile_to_core_program(
+            r#"
+            (model
+              (params
+                (number width 20mm :min 10 :max 60)
+                (toggle assembly-preview #f)
+                (toggle show-lid #t))
+              (verify
+                (tag solid-connected)
+                (when (not assembly-preview))
+                (metric connected (stl connected-component-count))
+                (expect connected (= 1)))
+              (verify
+                (tag lid-connected)
+                (when (and (not assembly-preview) show-lid))
+                (metric connected (stl connected-component-count))
+                (expect connected (= 1)))
+              (verify
+                (tag kw-when-check)
+                :when (or assembly-preview show-lid)
+                (metric connected (stl connected-component-count))
+                (expect connected (= 1)))
+              (part body (box (+ width 2) 10 10)))
+            "#,
+        )
+        .expect(
+            "parametric model with (when ...) and :when in verify must compile via expanded AST",
+        );
+
+        assert_eq!(program.constraints.verify_clauses.len(), 3);
+        assert!(program.constraints.verify_clauses[0].when.is_some());
+        assert!(program.constraints.verify_clauses[1].when.is_some());
+        assert!(program.constraints.verify_clauses[2].when.is_some());
+    }
+
+    #[test]
+    fn compiles_and_roundtrips_arithmetic_expressions_in_param_relations() {
+        let source = r#"
+            (model
+              (params
+                (number lip-overlap 2.5mm :min 0.5 :max 5)
+                (number slot-clearance-xy 0.35mm :min 0.1 :max 1.5)
+                (number width 20mm :min 10 :max 60)
+                (number wall 2mm :min 1 :max 10)
+                :relations ((< (+ lip-overlap slot-clearance-xy) 6.5)
+                            (> (- width (* 2 wall)) 4)))
+              (part body (box width 10 10)))
+        "#;
+        let program = compile_to_core_program(source).expect("compile relation expressions");
+        assert_eq!(program.constraints.relations.len(), 2);
+
+        let lip = program
+            .parameters
+            .iter()
+            .find(|p| p.key == "lip-overlap")
+            .expect("lip-overlap");
+        assert_eq!(lip.constraints.relations.len(), 1);
+        let wall = program
+            .parameters
+            .iter()
+            .find(|p| p.key == "wall")
+            .expect("wall");
+        assert_eq!(wall.constraints.relations.len(), 1);
+
+        let values = HashMap::from([
+            (lip.id, 2.5),
+            (
+                program
+                    .parameters
+                    .iter()
+                    .find(|p| p.key == "slot-clearance-xy")
+                    .unwrap()
+                    .id,
+                0.35,
+            ),
+        ]);
+        let lhs = program.constraints.relations[0]
+            .left
+            .eval(&|id| Ok(values[&id]))
+            .expect("eval lhs");
+        assert!((lhs - 2.85).abs() < 1e-9);
+
+        let emitted = compile_to_legacy_source(source).expect("emit relation expressions");
+        assert!(
+            emitted.contains("(< (+ lip-overlap slot-clearance-xy) 6.5)"),
+            "{emitted}"
+        );
+        assert!(emitted.contains("(> (- width (* 2 wall)) 4)"), "{emitted}");
+        let reparsed = compile_to_core_program(&emitted).expect("reparse emitted relations");
+        assert_eq!(
+            reparsed.constraints.relations,
+            program.constraints.relations
+        );
     }
 
     #[test]

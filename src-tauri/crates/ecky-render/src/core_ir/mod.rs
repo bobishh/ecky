@@ -294,10 +294,152 @@ impl CoreRelationOperator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CoreRelationExprOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+    Abs,
+    Sqrt,
+}
+
+impl CoreRelationExprOp {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Abs => "abs",
+            Self::Sqrt => "sqrt",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreRelationOperand {
     Parameter(ParamId),
     Number(f64),
+    Expr {
+        op: CoreRelationExprOp,
+        args: Vec<CoreRelationOperand>,
+    },
+}
+
+impl CoreRelationOperand {
+    pub fn collect_param_ids(&self, out: &mut Vec<ParamId>) {
+        match self {
+            Self::Parameter(id) => {
+                if !out.contains(id) {
+                    out.push(*id);
+                }
+            }
+            Self::Number(_) => {}
+            Self::Expr { args, .. } => {
+                for arg in args {
+                    arg.collect_param_ids(out);
+                }
+            }
+        }
+    }
+
+    pub fn uses_param(&self, param_id: ParamId) -> bool {
+        match self {
+            Self::Parameter(id) => *id == param_id,
+            Self::Number(_) => false,
+            Self::Expr { args, .. } => args.iter().any(|arg| arg.uses_param(param_id)),
+        }
+    }
+
+    pub fn format_sexpr(&self, param_label: &impl Fn(ParamId) -> String) -> String {
+        match self {
+            Self::Parameter(id) => param_label(*id),
+            Self::Number(value) => {
+                if value.fract() == 0.0 && value.abs() < 1e15 {
+                    format!("{}", *value as i64)
+                } else {
+                    value.to_string()
+                }
+            }
+            Self::Expr { op, args } => {
+                let rendered = args
+                    .iter()
+                    .map(|arg| arg.format_sexpr(param_label))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("({} {})", op.as_str(), rendered)
+            }
+        }
+    }
+
+    pub fn eval(&self, lookup: &impl Fn(ParamId) -> Result<f64, String>) -> Result<f64, String> {
+        let value = match self {
+            Self::Number(v) => *v,
+            Self::Parameter(id) => lookup(*id)?,
+            Self::Expr { op, args } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for arg in args {
+                    vals.push(arg.eval(lookup)?);
+                }
+                match op {
+                    CoreRelationExprOp::Add => vals.into_iter().sum(),
+                    CoreRelationExprOp::Sub => match vals.as_slice() {
+                        [only] => -only,
+                        [first, rest @ ..] => rest.iter().fold(*first, |acc, v| acc - v),
+                        [] => return Err("Relation `-` expects at least one operand.".to_string()),
+                    },
+                    CoreRelationExprOp::Mul => vals.into_iter().product(),
+                    CoreRelationExprOp::Div => {
+                        if vals.len() < 2 {
+                            return Err("Relation `/` expects at least two operands.".to_string());
+                        }
+                        let mut acc = vals[0];
+                        for divisor in &vals[1..] {
+                            if *divisor == 0.0 {
+                                return Err("Relation division by zero.".to_string());
+                            }
+                            acc /= divisor;
+                        }
+                        acc
+                    }
+                    CoreRelationExprOp::Min => {
+                        vals.into_iter().reduce(f64::min).ok_or_else(|| {
+                            "Relation `min` expects at least one operand.".to_string()
+                        })?
+                    }
+                    CoreRelationExprOp::Max => {
+                        vals.into_iter().reduce(f64::max).ok_or_else(|| {
+                            "Relation `max` expects at least one operand.".to_string()
+                        })?
+                    }
+                    CoreRelationExprOp::Abs => {
+                        let [only] = vals.as_slice() else {
+                            return Err("Relation `abs` expects exactly one operand.".to_string());
+                        };
+                        only.abs()
+                    }
+                    CoreRelationExprOp::Sqrt => {
+                        let [only] = vals.as_slice() else {
+                            return Err("Relation `sqrt` expects exactly one operand.".to_string());
+                        };
+                        if *only < 0.0 {
+                            return Err(format!("Relation `sqrt` received negative value {only}."));
+                        }
+                        only.sqrt()
+                    }
+                }
+            }
+        };
+        if !value.is_finite() {
+            return Err("Relation expression evaluated to a non-finite number.".to_string());
+        }
+        Ok(value)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -767,6 +909,7 @@ pub enum CorePrimitive {
     Text,
     Svg,
     Stl,
+    Empty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

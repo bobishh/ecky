@@ -1221,6 +1221,7 @@ fn runtime_core_operation_name(op: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text".to_string(),
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg".to_string(),
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl".to_string(),
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection".to_string(),

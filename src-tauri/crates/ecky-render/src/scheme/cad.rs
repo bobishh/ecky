@@ -101,11 +101,18 @@ pub const MODULE: ModuleSpec = ModuleSpec {
         "for-union",
         "for-compound",
         "wall-pattern",
+        "empty",
     ],
 };
 
 pub fn source() -> String {
-    let exported = MODULE.exports.join(" ");
+    let exported = MODULE
+        .exports
+        .iter()
+        .copied()
+        .filter(|name| *name != "empty")
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut out = format!(
         "(provide {})\n\
          (define-syntax model\n\
@@ -178,6 +185,7 @@ pub fn source() -> String {
             name, name
         ));
     }
+    out.push_str("(provide empty)\n");
 
     out
 }

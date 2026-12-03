@@ -38,10 +38,20 @@ use super::sketch::{
     bspline_points, circle_points, contour_all_loops, contour_hole_loops, contour_outer_loops,
     contour_set_to_sketch, contour_sweep_slice_from_contours, contours_from_sketch,
     loft_between_sketches, loft_segments, loft_segments_transformed, offset_sketch,
-    parse_profile_sketch, rounded_polygon_points, rounded_rectangle_points, sample_bezier_path,
-    shell_from_contour_slices, sketch_contours_from_loops, SketchContours,
+    parse_profile_sketch, rounded_polygon_points, rounded_polygon_points_radii,
+    rounded_rectangle_points, rounded_rectangle_points_radii, sample_bezier_path,
+    shell_from_contour_slices, sketch_contours_from_loops, slot_overall_points, SketchContours,
     ROUND_PRIMITIVE_SEGMENTS,
 };
+
+fn eval_number_list(expr: &IrExpr, env: &BTreeMap<String, ParamValue>) -> AppResult<Vec<f64>> {
+    let items = expr_list_items(expr, "numeric list")?;
+    let slice = match items.first() {
+        Some(IrExpr::Symbol(head)) if head == "list" => &items[1..],
+        _ => items,
+    };
+    slice.iter().map(|item| eval_number(item, env)).collect()
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Frame3d {
@@ -80,6 +90,7 @@ impl Frame3d {
 
 #[derive(Clone, Debug)]
 pub(super) enum Geometry {
+    Empty,
     Mesh(IrMesh),
     Compound(Vec<IrMesh>),
     Sketch(IrSketch),
@@ -90,6 +101,7 @@ pub(super) enum Geometry {
 impl Geometry {
     pub(super) fn into_mesh(self, node: &str) -> AppResult<IrMesh> {
         match self {
+            Self::Empty => Ok(IrMesh::new()),
             Self::Mesh(mesh) => Ok(mesh),
             Self::Compound(meshes) => Ok(compound_mesh(&meshes)),
             _ => Err(unsupported(format!(
@@ -102,6 +114,7 @@ impl Geometry {
 
     pub(super) fn into_sketch(self, node: &str) -> AppResult<IrSketch> {
         match self {
+            Self::Empty => Ok(IrSketch::new()),
             Self::Sketch(sketch) => Ok(sketch),
             _ => Err(unsupported(format!(
                 "Node `{}` expected a 2D sketch but received {}.",
@@ -124,6 +137,7 @@ impl Geometry {
 
     pub(super) fn into_solids(self, node: &str) -> AppResult<Vec<IrMesh>> {
         match self {
+            Self::Empty => Ok(Vec::new()),
             Self::Mesh(mesh) => Ok(vec![mesh]),
             Self::Compound(meshes) => Ok(meshes),
             _ => Err(unsupported(format!(
@@ -147,6 +161,7 @@ impl Geometry {
 
     fn kind_str(&self) -> &'static str {
         match self {
+            Self::Empty => "empty geometry",
             Self::Mesh(_) => "a 3D solid",
             Self::Compound(_) => "a 3D compound",
             Self::Sketch(_) => "a 2D sketch",
@@ -1771,6 +1786,12 @@ pub(super) fn eval_geometry_with_bindings(
                 align,
             )))
         }
+        "empty" => {
+            if !args.is_empty() {
+                return Err(validation("`empty` expects no arguments."));
+            }
+            Ok(Geometry::Empty)
+        }
         "circle" => {
             if args.len() != 1 {
                 return Err(validation("`circle` expects radius."));
@@ -1781,16 +1802,59 @@ pub(super) fn eval_geometry_with_bindings(
                 None,
             )))
         }
+        "slot-overall" | "slot_overall" => {
+            let (positional, _) = split_call_args("slot-overall", args, &["plane"])?;
+            if positional.len() != 2 {
+                return Err(validation("`slot-overall` expects length and width."));
+            }
+            let length = eval_number(positional[0], env)?;
+            let width = eval_number(positional[1], env)?;
+            Ok(Geometry::Sketch(IrSketch::polygon(
+                &slot_overall_points(length, width, 16),
+                None,
+            )))
+        }
         "rounded_rect" | "rounded-rect" => {
-            if args.len() < 3 || args.len() > 4 {
+            let (positional, keywords) =
+                split_call_args("rounded-rect", args, &["radii", "plane"])?;
+            let width = positional
+                .first()
+                .ok_or_else(|| validation("`rounded-rect` expects width and height."))
+                .and_then(|arg| eval_number(arg, env))?;
+            let height = positional
+                .get(1)
+                .ok_or_else(|| validation("`rounded-rect` expects width and height."))
+                .and_then(|arg| eval_number(arg, env))?;
+            if let Some(radii_expr) = keywords.get("radii") {
+                let radii = eval_number_list(radii_expr, env)?;
+                if radii.len() != 4 {
+                    return Err(validation(format!(
+                        "`rounded-rect` `:radii` expects 4 numbers `(r-bl r-br r-tr r-tl)`, got {}.",
+                        radii.len()
+                    )));
+                }
+                let segments = positional
+                    .get(3)
+                    .map(|arg| eval_number(arg, env))
+                    .transpose()?
+                    .unwrap_or(12.0) as usize;
+                return Ok(Geometry::Sketch(IrSketch::polygon(
+                    &rounded_rectangle_points_radii(
+                        width,
+                        height,
+                        [radii[0], radii[1], radii[2], radii[3]],
+                        segments.max(2),
+                    ),
+                    None,
+                )));
+            }
+            if positional.len() < 3 || positional.len() > 4 {
                 return Err(validation(
                     "`rounded_rect` expects width, height, corner radius, and optional segments.",
                 ));
             }
-            let width = eval_number(&args[0], env)?;
-            let height = eval_number(&args[1], env)?;
-            let corner_radius = eval_number(&args[2], env)?;
-            let segments = args
+            let corner_radius = eval_number(positional[2], env)?;
+            let segments = positional
                 .get(3)
                 .map(|arg| eval_number(arg, env))
                 .transpose()?
@@ -1801,24 +1865,42 @@ pub(super) fn eval_geometry_with_bindings(
             )))
         }
         "polygon" => {
-            if args.len() != 1 {
+            let (positional, _) = split_call_args("polygon", args, &["plane"])?;
+            if positional.len() != 1 {
                 return Err(validation("`polygon` expects a single point list."));
             }
             Ok(Geometry::Sketch(IrSketch::polygon(
-                &eval_points(&args[0], env)?,
+                &eval_points(positional[0], env)?,
                 None,
             )))
         }
         "profile" => Ok(Geometry::Sketch(parse_profile_sketch(args, env)?)),
         "rounded-polygon" | "rounded_polygon" => {
-            if args.len() < 2 || args.len() > 3 {
+            let (positional, keywords) =
+                split_call_args("rounded-polygon", args, &["radii", "plane"])?;
+            let points = positional
+                .first()
+                .ok_or_else(|| validation("`rounded-polygon` expects point list."))
+                .and_then(|arg| eval_points(arg, env))?;
+            if let Some(radii_expr) = keywords.get("radii") {
+                let radii = eval_number_list(radii_expr, env)?;
+                let segments = positional
+                    .get(2)
+                    .map(|arg| parse_count(arg, env, "rounded-polygon segments", 2))
+                    .transpose()?
+                    .unwrap_or(8usize);
+                return Ok(Geometry::Sketch(IrSketch::polygon(
+                    &rounded_polygon_points_radii(&points, &radii, segments)?,
+                    None,
+                )));
+            }
+            if positional.len() < 2 || positional.len() > 3 {
                 return Err(validation(
                     "`rounded-polygon` expects point list, corner radius, and optional segments.",
                 ));
             }
-            let points = eval_points(&args[0], env)?;
-            let radius = eval_number(&args[1], env)?;
-            let segments = args
+            let radius = eval_number(positional[1], env)?;
+            let segments = positional
                 .get(2)
                 .map(|arg| parse_count(arg, env, "rounded-polygon segments", 2))
                 .transpose()?
@@ -1917,8 +1999,10 @@ pub(super) fn eval_geometry_with_bindings(
                         )));
                     }
                 }
-                eval_geometry_with_bindings(positional[0], env, bindings)?
-                    .into_sketch("extrude")?
+                match eval_geometry_with_bindings(positional[0], env, bindings)? {
+                    Geometry::Empty => return Ok(Geometry::Empty),
+                    other => other.into_sketch("extrude")?,
+                }
             };
             let mesh = if raster_source {
                 // csgrs Sketch::extrude can stitch separate raster islands
@@ -2170,6 +2254,7 @@ pub(super) fn eval_geometry_with_bindings(
                     y_axis: placed_frame.apply_vector(frame.y_axis),
                     z_axis: placed_frame.apply_vector(frame.z_axis),
                 }),
+                Geometry::Empty => Geometry::Empty,
                 Geometry::Sketch(_) => {
                     return Err(unsupported(
                         "Node `place` does not yet support 2D sketches in the EckyRust backend.",
@@ -2243,6 +2328,7 @@ pub(super) fn eval_geometry_with_bindings(
             |left, right| left.xor(&right),
         ),
         "translate" => transform_mesh_or_sketch("translate", args, env, bindings, |shape, x, y, z| match shape {
+            Geometry::Empty => Geometry::Empty,
             Geometry::Mesh(mesh) => Geometry::Mesh(mesh.translate(x, y, z)),
             Geometry::Compound(meshes) => Geometry::Compound(
                 meshes
@@ -2262,6 +2348,7 @@ pub(super) fn eval_geometry_with_bindings(
             }),
         }),
         "rotate" => transform_mesh_or_sketch("rotate", args, env, bindings, |shape, x, y, z| match shape {
+            Geometry::Empty => Geometry::Empty,
             Geometry::Mesh(mesh) => Geometry::Mesh(mesh.rotate(x, y, z)),
             Geometry::Compound(meshes) => Geometry::Compound(
                 meshes
@@ -2296,6 +2383,7 @@ pub(super) fn eval_geometry_with_bindings(
             }
         }),
         "scale" => transform_mesh_or_sketch("scale", args, env, bindings, |shape, x, y, z| match shape {
+            Geometry::Empty => Geometry::Empty,
             Geometry::Mesh(mesh) => Geometry::Mesh(mesh.scale(x, y, z)),
             Geometry::Compound(meshes) => Geometry::Compound(
                 meshes
@@ -2329,6 +2417,7 @@ pub(super) fn eval_geometry_with_bindings(
             let offset = eval_number(&args[1], env)?;
             let plane = mirror_plane(axis.as_str(), offset)?;
             Ok(match eval_geometry_with_bindings(&args[2], env, bindings)? {
+                Geometry::Empty => Geometry::Empty,
                 Geometry::Mesh(mesh) => Geometry::Mesh(mesh.mirror(plane)),
                 Geometry::Compound(meshes) => Geometry::Compound(
                     meshes
@@ -2879,29 +2968,44 @@ pub(super) fn fold_boolean_geometry(
             name
         )));
     }
-    let mut iter = args.iter();
-    let first_geom = eval_geometry_with_bindings(iter.next().expect("checked"), env, bindings)?;
+    let mut evaluated = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated.push(eval_geometry_with_bindings(arg, env, bindings)?);
+    }
+    if evaluated.iter().all(|g| matches!(g, Geometry::Empty)) {
+        return Ok(Geometry::Empty);
+    }
+    if name == "intersection" && evaluated.iter().any(|g| matches!(g, Geometry::Empty)) {
+        return Ok(Geometry::Empty);
+    }
+    if name == "difference" && matches!(evaluated.first(), Some(Geometry::Empty)) {
+        return Ok(Geometry::Empty);
+    }
+    let non_empty: Vec<Geometry> = evaluated
+        .into_iter()
+        .filter(|g| !matches!(g, Geometry::Empty))
+        .collect();
+    if non_empty.len() == 1 {
+        return Ok(non_empty.into_iter().next().unwrap());
+    }
+    let mut iter = non_empty.into_iter();
+    let first_geom = iter.next().expect("checked");
     match first_geom {
+        Geometry::Empty => Ok(Geometry::Empty),
         Geometry::Mesh(_) | Geometry::Compound(_) => {
             let first = flatten_solids(first_geom, name)?;
             match name {
                 "union" => {
                     let mut solids = first;
-                    for arg in iter {
-                        solids.extend(flatten_solids(
-                            eval_geometry_with_bindings(arg, env, bindings)?,
-                            name,
-                        )?);
+                    for geom in iter {
+                        solids.extend(flatten_solids(geom, name)?);
                     }
                     Ok(fuse_solids(solids))
                 }
                 "difference" => {
                     let mut cuts = Vec::new();
-                    for arg in iter {
-                        cuts.extend(flatten_solids(
-                            eval_geometry_with_bindings(arg, env, bindings)?,
-                            name,
-                        )?);
+                    for geom in iter {
+                        cuts.extend(flatten_solids(geom, name)?);
                     }
                     let base = match first.len() {
                         0 => Geometry::Compound(Vec::new()),
@@ -2910,27 +3014,33 @@ pub(super) fn fold_boolean_geometry(
                     };
                     cut_solids(base, cuts, name)
                 }
-                "intersection" => common_solids_from_first(name, first, iter, env, bindings),
+                "intersection" => {
+                    let mut acc = first;
+                    for geom in iter {
+                        let next = flatten_solids(geom, name)?;
+                        let left_mesh = fuse_solids(acc).into_mesh(name)?;
+                        let right_mesh = fuse_solids(next).into_mesh(name)?;
+                        let inter = left_mesh.intersection(&right_mesh);
+                        acc = if is_empty_mesh(&inter) {
+                            Vec::new()
+                        } else {
+                            vec![inter]
+                        };
+                    }
+                    Ok(fuse_solids(acc))
+                }
                 "xor" => {
-                    if args.len() != 2 {
+                    let rest: Vec<Geometry> = iter.collect();
+                    if rest.len() != 1 {
                         return Err(validation("`xor` expects exactly two solid operands."));
                     }
                     let left = first.clone();
-                    let right = flatten_solids(
-                        eval_geometry_with_bindings(&args[1], env, bindings)?,
-                        name,
-                    )?;
+                    let right = flatten_solids(rest.into_iter().next().unwrap(), name)?;
+                    let left_mesh = fuse_solids(left.clone()).into_mesh("xor")?;
+                    let right_mesh = fuse_solids(right.clone()).into_mesh("xor")?;
                     let union =
-                        fuse_solids(left.iter().cloned().chain(right.iter().cloned()).collect())
-                            .into_mesh("xor")?;
-                    let inter = common_solids_from_first(
-                        name,
-                        first,
-                        [&args[1]].into_iter(),
-                        env,
-                        bindings,
-                    )?
-                    .into_mesh("xor")?;
+                        fuse_solids(left.into_iter().chain(right).collect()).into_mesh("xor")?;
+                    let inter = left_mesh.intersection(&right_mesh);
                     if is_empty_mesh(&inter) {
                         Ok(Geometry::Mesh(union))
                     } else {
@@ -2941,15 +3051,14 @@ pub(super) fn fold_boolean_geometry(
             }
         }
         Geometry::Sketch(first) => {
-            let sketch = iter.try_fold(first, |acc, arg| {
-                match eval_geometry_with_bindings(arg, env, bindings)? {
-                    Geometry::Sketch(next) => Ok(combine_sketch(acc, next)),
-                    other => Err(unsupported(format!(
-                        "Node `{}` cannot mix 2D sketches and {} in one boolean expression.",
-                        name,
-                        other.kind_str()
-                    ))),
-                }
+            let sketch = iter.try_fold(first, |acc, geom| match geom {
+                Geometry::Empty => Ok(acc),
+                Geometry::Sketch(next) => Ok(combine_sketch(acc, next)),
+                other => Err(unsupported(format!(
+                    "Node `{}` cannot mix 2D sketches and {} in one boolean expression.",
+                    name,
+                    other.kind_str()
+                ))),
             })?;
             Ok(Geometry::Sketch(sketch))
         }

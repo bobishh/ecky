@@ -1357,34 +1357,39 @@ fn evaluate_relation_operand(
     program: &crate::ecky_core_ir::CoreProgram,
     params: &DesignParams,
     operand: &crate::ecky_core_ir::CoreRelationOperand,
-) -> Result<(f64, Option<String>), String> {
-    match operand {
-        crate::ecky_core_ir::CoreRelationOperand::Number(value) => Ok((*value, None)),
-        crate::ecky_core_ir::CoreRelationOperand::Parameter(param_id) => {
-            let param = program
-                .parameters
-                .iter()
-                .find(|candidate| candidate.id == *param_id)
-                .ok_or_else(|| {
-                    format!(
-                        "Relation references unknown parameter id {}.",
-                        param_id.raw()
-                    )
-                })?;
-            let value = params
-                .get(&param.key)
-                .cloned()
-                .unwrap_or_else(|| param_value_from_core(&param.default_value));
-            match value {
-                ParamValue::Number(number) => Ok((number, Some(param.key.clone()))),
-                other => Err(format!(
-                    "Relation operand `{}` expected number, got {}.",
-                    param.key,
-                    other.kind()
-                )),
+) -> Result<(f64, Vec<String>), String> {
+    let involved = std::cell::RefCell::new(Vec::<String>::new());
+    let value = operand.eval(&|param_id| {
+        let param = program
+            .parameters
+            .iter()
+            .find(|candidate| candidate.id == param_id)
+            .ok_or_else(|| {
+                format!(
+                    "Relation references unknown parameter id {}.",
+                    param_id.raw()
+                )
+            })?;
+        let value = params
+            .get(&param.key)
+            .cloned()
+            .unwrap_or_else(|| param_value_from_core(&param.default_value));
+        match value {
+            ParamValue::Number(number) => {
+                let mut keys = involved.borrow_mut();
+                if !keys.iter().any(|candidate| candidate == &param.key) {
+                    keys.push(param.key.clone());
+                }
+                Ok(number)
             }
+            other => Err(format!(
+                "Relation operand `{}` expected number, got {}.",
+                param.key,
+                other.kind()
+            )),
         }
-    }
+    })?;
+    Ok((value, involved.into_inner()))
 }
 
 fn validate_ecky_relation_constraint_row(
@@ -1397,14 +1402,14 @@ fn validate_ecky_relation_constraint_row(
     let mut failures = Vec::new();
     let mut involved_param_keys = Vec::new();
     let mut depends_on_param_keys = Vec::new();
-    for operand in [&relation.left, &relation.right] {
-        let crate::ecky_core_ir::CoreRelationOperand::Parameter(param_id) = operand else {
-            continue;
-        };
+    let mut param_ids = Vec::new();
+    relation.left.collect_param_ids(&mut param_ids);
+    relation.right.collect_param_ids(&mut param_ids);
+    for param_id in param_ids {
         let Some(param_key) = program
             .parameters
             .iter()
-            .find(|param| param.id == *param_id)
+            .find(|param| param.id == param_id)
             .map(|param| param.key.clone())
         else {
             continue;
@@ -1424,8 +1429,8 @@ fn validate_ecky_relation_constraint_row(
         failures.push(err);
     });
 
-    let left_value = left.ok().map(|(value, key)| {
-        if let Some(key) = key {
+    let left_value = left.ok().map(|(value, keys)| {
+        for key in keys {
             if !involved_param_keys
                 .iter()
                 .any(|candidate| candidate == &key)
@@ -1435,8 +1440,8 @@ fn validate_ecky_relation_constraint_row(
         }
         value
     });
-    let right_value = right.ok().map(|(value, key)| {
-        if let Some(key) = key {
+    let right_value = right.ok().map(|(value, keys)| {
+        for key in keys {
             if !involved_param_keys
                 .iter()
                 .any(|candidate| candidate == &key)

@@ -419,15 +419,17 @@ fn relation_parameter_keys(
     program: &CoreProgram,
     relation: &CoreRelationConstraint,
 ) -> Vec<String> {
-    [&relation.left, &relation.right]
+    let mut param_ids = Vec::new();
+    relation.left.collect_param_ids(&mut param_ids);
+    relation.right.collect_param_ids(&mut param_ids);
+    param_ids
         .into_iter()
-        .filter_map(|operand| match operand {
-            CoreRelationOperand::Parameter(id) => program
+        .filter_map(|id| {
+            program
                 .parameters
                 .iter()
-                .find(|param| param.id == *id)
-                .map(|param| param.key.clone()),
-            CoreRelationOperand::Number(_) => None,
+                .find(|param| param.id == id)
+                .map(|param| param.key.clone())
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -435,15 +437,14 @@ fn relation_parameter_keys(
 }
 
 fn relation_operand(program: &CoreProgram, operand: &CoreRelationOperand) -> String {
-    match operand {
-        CoreRelationOperand::Number(value) => value.to_string(),
-        CoreRelationOperand::Parameter(id) => program
+    operand.format_sexpr(&|id| {
+        program
             .parameters
             .iter()
-            .find(|param| param.id == *id)
+            .find(|param| param.id == id)
             .map(|param| param.key.clone())
-            .unwrap_or_else(|| format!("param#{}", id.raw())),
-    }
+            .unwrap_or_else(|| format!("param#{}", id.raw()))
+    })
 }
 
 fn feature_target_ids(feature: &FeatureNode) -> Vec<String> {

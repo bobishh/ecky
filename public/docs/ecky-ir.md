@@ -9,10 +9,10 @@ Every callable form and operation supported by the compiler. Select a name to ju
 <!-- ECKY_GENERATED_OP_INDEX_START -->
 | Form | Reference |
 | --- | --- |
-| [`-`](#) | Core Expression and Math Library |
 | [`*`](#) | Core Expression and Math Library |
-| [`/`](#) | Core Expression and Math Library |
 | [`+`](#) | Core Expression and Math Library |
+| [`-`](#) | Core Expression and Math Library |
+| [`/`](#) | Core Expression and Math Library |
 | [`<`](#) | Core Expression and Math Library |
 | [`<=`](#) | Core Expression and Math Library |
 | [`=`](#) | Core Expression and Math Library |
@@ -56,6 +56,7 @@ Every callable form and operation supported by the compiler. Select a name to ju
 | [`difference`](#difference) | Booleans and Transforms |
 | [`draft`](#draft) | Extrusion, Paths, and Surfaces |
 | [`ellipse`](#ellipse) | Primitive Solids and Sketches |
+| [`empty`](#empty) | Primitive Solids and Sketches |
 | [`empty?`](#empty) | Core Expression and Math Library |
 | [`end`](#end) | Core Expression and Math Library |
 | [`enumerate`](#enumerate) | Core Expression and Math Library |
@@ -413,15 +414,15 @@ Declare editable workbench inputs inside `params`. Each key becomes a variable i
 
 ### `params`
 
-`(params decl... [:relations ((op a b)...)])` → model parameter block.
+`(params decl... [:relations ((op expr-a expr-b)...)])` → model parameter block.
 
-Declares user-visible controls and optional cross-parameter `:relations` constraints using `<`, `<=`, `>`, or `>=`.
+Declares user-visible controls and optional cross-parameter `:relations` constraints using `<`, `<=`, `>`, or `>=`. Relation operands accept parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`, `min`, `max`, `abs`, `sqrt`).
 
 ```scheme
 (params
   (number wall 2.4mm :label "Wall" :min 1.2 :max 6 :step 0.2)
   (number outer_r 20mm :label "Outer radius" :min 10 :max 50 :step 1)
-  :relations ((< wall outer_r)))
+  :relations ((< (* 2 wall) outer_r)))
 ```
 
 ### `number`
@@ -727,13 +728,13 @@ Centered 2D rectangle in XY.
 
 ### `rounded-rect`
 
-`(rounded-rect width height radius)` → `Sketch`.
+`(rounded-rect width height radius [:plane xy|yz|xz])` or `(rounded-rect width height :radii '(r-bl r-br r-tr r-tl) [:plane xy|yz|xz])` → `Sketch`.
 
-Centered 2D rectangle with corner fillet arcs of `radius` (must be smaller than half the shorter side).
+Centered 2D rectangle with a uniform corner `radius` or per-corner `:radii` in CCW order `(r-bl r-br r-tr r-tl)` (`0` produces a sharp corner). Optional `:plane` places the profile on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
-  (part card_base (extrude (rounded-rect 85mm 54mm 6mm) 3mm)))
+  (part card_base (extrude (rounded-rect 85mm 54mm :radii '(10mm 10mm 2.5mm 2.5mm)) 3mm)))
 ```
 
 ### `regular-polygon`
@@ -771,24 +772,39 @@ Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinea
 
 ### `rounded-polygon`
 
-`(rounded-polygon points radius [segments])` → `Sketch`.
+`(rounded-polygon points radius [segments] [:plane xy|yz|xz])` or `(rounded-polygon points :radii '(r0 r1 ...) [:plane xy|yz|xz])` → `Sketch`.
 
-Closed 2D polygon with corners rounded by `radius`.
+Closed 2D polygon with corners rounded uniformly by `radius` or per-vertex via `:radii` (`0` keeps a vertex sharp). Optional `:plane` places the profile on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
-  (part pad (extrude (rounded-polygon ((0 0) (40 0) (32 24) (0 24)) 3mm) 4mm)))
+  (part pad (extrude (rounded-polygon ((0 0) (40 0) (32 24) (0 24)) :radii '(4mm 4mm 1mm 1mm)) 4mm)))
 ```
 
 ### `slot-overall`
 
-`(slot-overall length width)` → `Sketch`.
+`(slot-overall length width [:plane xy|yz|xz])` → `Sketch`.
 
-Obround (stadium) 2D profile defined by its total end-to-end `length` and `width`.
+Obround (stadium) 2D profile defined by its total end-to-end `length` and `width`. Pass `:plane yz` or `:plane xz` to place the slot directly on a vertical side wall; `extrude` automatically extrudes along the profile's plane normal.
 
 ```scheme
 (model
   (part link_bar (extrude (slot-overall 48mm 12mm) 4mm)))
+```
+
+### `empty`
+
+`(empty)` → neutral empty geometry (`Solid` or `Sketch`).
+
+Identity element for conditional geometry inside `(if cond feature (empty))`. Neutral in `union`, `difference` cutters, and `compound`, and propagates empty through transforms and `extrude`.
+
+```scheme
+(model
+  (params (number bump 0mm :min 0 :max 4 :step 0.5))
+  (part body
+    (union
+      (box 20mm 20mm 6mm)
+      (if (> bump 0) (translate 0 0 6mm (box 4mm 4mm bump)) (empty)))))
 ```
 
 ### `slot-center-to-center`
@@ -1701,7 +1717,7 @@ Executable contracts embedded directly inside `(model ...)` (or `define-componen
 
 ### `when`
 
-`(when bool-expr)` — optional boolean gate evaluated from active parameters (supports boolean parameter names plus `not`, `and`, `or`). False returns explicit `skipped` evidence.
+`(when bool-expr)` (or `:when bool-expr`) — optional boolean gate evaluated from active parameters (supports boolean parameter names plus `not`, `and`, `or`). False returns explicit `skipped` evidence.
 
 ### `metric`
 

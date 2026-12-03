@@ -9,10 +9,10 @@ Every callable form and operation supported by the compiler. Select a name to ju
 <!-- ECKY_GENERATED_OP_INDEX_START -->
 | Form | Reference |
 | --- | --- |
-| [`-`](#) | Core Expression and Math Library |
 | [`*`](#) | Core Expression and Math Library |
-| [`/`](#) | Core Expression and Math Library |
 | [`+`](#) | Core Expression and Math Library |
+| [`-`](#) | Core Expression and Math Library |
+| [`/`](#) | Core Expression and Math Library |
 | [`<`](#) | Core Expression and Math Library |
 | [`<=`](#) | Core Expression and Math Library |
 | [`=`](#) | Core Expression and Math Library |
@@ -56,6 +56,7 @@ Every callable form and operation supported by the compiler. Select a name to ju
 | [`difference`](#difference) | Booleans and Transforms |
 | [`draft`](#draft) | Extrusion, Paths, and Surfaces |
 | [`ellipse`](#ellipse) | Primitive Solids and Sketches |
+| [`empty`](#empty) | Primitive Solids and Sketches |
 | [`empty?`](#empty) | Core Expression and Math Library |
 | [`end`](#end) | Core Expression and Math Library |
 | [`enumerate`](#enumerate) | Core Expression and Math Library |
@@ -413,15 +414,15 @@ Declare editable workbench inputs inside `params`. Each key becomes a variable i
 
 ### `params`
 
-`(params decl... [:relations ((op a b)...)])` → model parameter block.
+`(params decl... [:relations ((op expr-a expr-b)...)])` → model parameter block.
 
-Declares user-visible controls and optional cross-parameter `:relations` constraints using `<`, `<=`, `>`, or `>=`.
+Declares user-visible controls and optional cross-parameter `:relations` constraints using `<`, `<=`, `>`, or `>=`. Relation operands accept parameter keys, numbers, and arithmetic expressions (`+`, `-`, `*`, `/`, `min`, `max`, `abs`, `sqrt`).
 
 ```scheme
 (params
   (number wall 2.4mm :label "Wall" :min 1.2 :max 6 :step 0.2)
   (number outer_r 20mm :label "Outer radius" :min 10 :max 50 :step 1)
-  :relations ((< wall outer_r)))
+  :relations ((< (* 2 wall) outer_r)))
 ```
 
 ### `number`
@@ -727,13 +728,13 @@ Centered 2D rectangle in XY.
 
 ### `rounded-rect`
 
-`(rounded-rect width height radius)` → `Sketch`.
+`(rounded-rect width height radius [:plane xy|yz|xz])` or `(rounded-rect width height :radii '(r-bl r-br r-tr r-tl) [:plane xy|yz|xz])` → `Sketch`.
 
-Centered 2D rectangle with corner fillet arcs of `radius` (must be smaller than half the shorter side).
+Centered 2D rectangle with a uniform corner `radius` or per-corner `:radii` in CCW order `(r-bl r-br r-tr r-tl)` (`0` produces a sharp corner). Optional `:plane` places the profile on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
-  (part card_base (extrude (rounded-rect 85mm 54mm 6mm) 3mm)))
+  (part card_base (extrude (rounded-rect 85mm 54mm :radii '(10mm 10mm 2.5mm 2.5mm)) 3mm)))
 ```
 
 ### `regular-polygon`
@@ -771,24 +772,39 @@ Closed 2D polygon from an ordered list of `(x y)` pairs (at least 3 non-collinea
 
 ### `rounded-polygon`
 
-`(rounded-polygon points radius [segments])` → `Sketch`.
+`(rounded-polygon points radius [segments] [:plane xy|yz|xz])` or `(rounded-polygon points :radii '(r0 r1 ...) [:plane xy|yz|xz])` → `Sketch`.
 
-Closed 2D polygon with corners rounded by `radius`.
+Closed 2D polygon with corners rounded uniformly by `radius` or per-vertex via `:radii` (`0` keeps a vertex sharp). Optional `:plane` places the profile on `xy` (default), `yz`, or `xz`.
 
 ```scheme
 (model
-  (part pad (extrude (rounded-polygon ((0 0) (40 0) (32 24) (0 24)) 3mm) 4mm)))
+  (part pad (extrude (rounded-polygon ((0 0) (40 0) (32 24) (0 24)) :radii '(4mm 4mm 1mm 1mm)) 4mm)))
 ```
 
 ### `slot-overall`
 
-`(slot-overall length width)` → `Sketch`.
+`(slot-overall length width [:plane xy|yz|xz])` → `Sketch`.
 
-Obround (stadium) 2D profile defined by its total end-to-end `length` and `width`.
+Obround (stadium) 2D profile defined by its total end-to-end `length` and `width`. Pass `:plane yz` or `:plane xz` to place the slot directly on a vertical side wall; `extrude` automatically extrudes along the profile's plane normal.
 
 ```scheme
 (model
   (part link_bar (extrude (slot-overall 48mm 12mm) 4mm)))
+```
+
+### `empty`
+
+`(empty)` → neutral empty geometry (`Solid` or `Sketch`).
+
+Identity element for conditional geometry inside `(if cond feature (empty))`. Neutral in `union`, `difference` cutters, and `compound`, and propagates empty through transforms and `extrude`.
+
+```scheme
+(model
+  (params (number bump 0mm :min 0 :max 4 :step 0.5))
+  (part body
+    (union
+      (box 20mm 20mm 6mm)
+      (if (> bump 0) (translate 0 0 6mm (box 4mm 4mm bump)) (empty)))))
 ```
 
 ### `slot-center-to-center`
@@ -1701,7 +1717,7 @@ Executable contracts embedded directly inside `(model ...)` (or `define-componen
 
 ### `when`
 
-`(when bool-expr)` — optional boolean gate evaluated from active parameters (supports boolean parameter names plus `not`, `and`, `or`). False returns explicit `skipped` evidence.
+`(when bool-expr)` (or `:when bool-expr`) — optional boolean gate evaluated from active parameters (supports boolean parameter names plus `not`, `and`, `or`). False returns explicit `skipped` evidence.
 
 ### `metric`
 
@@ -1771,17 +1787,17 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `cell-distance2` | numericHelper | `(cell-distance2 x y seed)` | freecad, mesh/native | Distance-like deterministic value to nearest jittered cellular site. | `(cell-distance2 x y seed)` |
 | `cellular` | wallPatternMode | `cellular` | mesh/native | Seeded cellular/Voronoi-like displacement field. | `(wall-pattern (:mode cellular :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `chamfer` | cadOp | `(chamfer distance [:edges selector] solid)` | freecad, mesh/native | Bevels edges of a solid. \`:edges\` accepts coarse selectors like \`bottom\`, \`front\`, \`axis-z\`, \`y-max\`, or \`x-min+z-max\`; exact backends also accept \`target-id:<id>\` and \`target-ids:<id>\|<id>\`. | `(chamfer 1 :edges "bottom" body)` |
-| `circle` | cadOp | `(circle radius)` | freecad, mesh/native | Creates a circular sketch/profile. | `(circle 20)` |
+| `circle` | cadOp | `(circle radius [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates a circular sketch/profile on XY (default), YZ, or XZ. | `(circle 20)` |
 | `clamp` | numericHelper | `(clamp value min max)` | freecad, mesh/native | Constrains value to a numeric interval. | `(clamp depth 0 3)` |
 | `clip-box` | cadOp | `(clip-box geometry :x '(min max) :y '(min max) :z '(min max))` | freecad, mesh/native | Clips geometry by an axis-aligned box; all three ranges are required. | `(clip-box body :x '(0 100) :y '(-30 30) :z '(0 40))` |
 | `clip-plane` | cadOp | `(clip-plane geometry :origin '(x y z) :normal '(x y z) [:keep "positive"\|"negative"])` | freecad, mesh/native | Clips geometry against an oriented plane. \`:keep\` is text; quote it to avoid unresolved local symbols. | `(clip-plane body :origin '(0 0 10) :normal '(0 0 1) :keep "positive")` |
-| `common` | cadOp | `(common solid...)` | freecad, mesh/native | Keeps shared volume of solids. | `(common a b)` |
+| `common` | cadOp | `(common shape...)` | freecad, mesh/native | Keeps shared volume of solids or shared area of coplanar 2D sketches. | `(common a b)` |
 | `compound` | cadOp | `(compound geometry...)` | freecad, mesh/native | Groups geometry without fusing into one solid. | `(compound body bolts)` |
 | `concat-map` | expressionForm | `(concat-map fn list)` | freecad, mesh/native | Maps each item to a list and concatenates the results. | `(flat-map (lambda (i) (list i (- i))) (range 3))` |
 | `cone` | cadOp | `(cone r1 r2 height)` | freecad, mesh/native | Creates a circular cone or tapered cylinder along local Z. | `(cone 12 6 30)` |
 | `cos` | numericHelper | `(cos radians)` | freecad, mesh/native | Trigonometric helper using radians. | `(cos (deg->rad 45))` |
 | `cube` | numericHelper | `(cube value)` | freecad, mesh/native | Raises a number to a small fixed power. | `(cube radius)` |
-| `cut` | cadOp | `(cut base cutter...)` | freecad, mesh/native | Subtracts cutter solids from a base solid. | `(cut body hole)` |
+| `cut` | cadOp | `(cut base cutter...)` | freecad, mesh/native | Subtracts cutter solids or coplanar 2D sketches from a base. | `(cut body hole)` |
 | `cylinder` | cadOp | `(cylinder radius height)` | freecad, mesh/native | Creates a circular cylinder along local Z. For a polygonal prism, extrude a regular-polygon. | `(cylinder 8 30)` |
 | `define` | expressionForm | `(define name value)` | freecad, mesh/native | Defines a helper value or function in expression scope. | `(define wall 2)` |
 | `define-component` | componentPlacementForm | `(define-component id (signature...) [(ports ...)] [(verify ...)] geometry)` | freecad, mesh/native | Declares closed reusable local geometry and optional ports. | `(define-component latch () (ports (port mount :type "mount.v1" :frame (frame :origin '(0 0 0) :x-axis '(1 0 0) :z-axis '(0 0 1)))) (box 20 4 2))` |
@@ -1789,9 +1805,10 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `deg->rad` | numericHelper | `(deg->rad degrees)` | freecad, mesh/native | Converts degrees to radians. | `(deg->rad 90)` |
 | `diamond` | wallPatternMode | `diamond` | mesh/native | Cross-hatched diamond displacement field. | `(wall-pattern (:mode diamond :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `diamond-field` | wallPatternMode | `diamond-field` | mesh/native | Alias-style diamond periodic implicit field. | `(wall-pattern (:mode diamond-field :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
-| `difference` | cadOp | `(difference base cutter...)` | freecad, mesh/native | Subtracts cutter solids from a base solid. | `(difference body hole)` |
+| `difference` | cadOp | `(difference base cutter...)` | freecad, mesh/native | Subtracts cutter solids or coplanar 2D sketches from a base. | `(difference body hole)` |
 | `draft` | cadOp | `(draft angle solid)` | freecad, mesh/native | Applies a draft angle to a solid. | `(draft 2deg body)` |
 | `ellipse` | cadOp | `(ellipse rx ry)` | freecad, mesh/native | Creates an elliptical 2D profile with radii along X and Y. | `(ellipse 10 4)` |
+| `empty` | cadOp | `(empty)` | freecad, mesh/native | Empty geometry identity element for conditional features. Neutral in \`union\`, \`difference\` cutters, \`compound\`, and propagates empty through transforms and \`extrude\`. | `(union body (if (> bump 0) (box 4 4 bump) (empty)))` |
 | `empty?` | booleanHelper | `(empty? value)` | freecad, mesh/native | Boolean predicate or comparator for conditionals and filtering. | `(empty? '())` |
 | `end` | coreConstant | `end` | freecad, mesh/native | Symbolic endpoint accepted by path-frame \`:at\`. | `(path-frame rail :at end :up '(0 0 1))` |
 | `enumerate` | expressionForm | `(enumerate list)` | freecad, mesh/native | Pairs each index with its list item. | `(map (lambda ((index value)) (list index value)) (enumerate (range 4)))` |
@@ -1806,11 +1823,11 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `flat-map` | expressionForm | `(flat-map fn list)` | freecad, mesh/native | Maps each item to a list and concatenates the results. | `(flat-map (lambda (i) (list i (- i))) (range 3))` |
 | `floor` | numericHelper | `(floor value)` | freecad, mesh/native | Rounds down to an integer-valued number. | `(floor segments)` |
 | `fold` | expressionForm | `(fold fn initial list)` | freecad, mesh/native | Reduces a list into a single accumulated value. | `(fold + 0 (range 5))` |
-| `for-compound` | cadOp | `(for-compound list fn)` | freecad, mesh/native | Maps list values to geometry and compounds the result. | `(for-compound points (lambda (p) ...))` |
-| `for-union` | cadOp | `(for-union list fn)` | freecad, mesh/native | Maps list values to solids and unions the result. | `(for-union (range 6) (lambda (i) ...))` |
+| `for-compound` | cadOp | `(for-compound (index count) body)` | freecad, mesh/native | Loops \`index\` from \`0\` to \`count - 1\`, evaluates \`body\`, and compounds the results (macro alias for \`repeat-compound\`). | `(for-compound (i 6) (translate (* i 10) 0 0 (box 4 4 4)))` |
+| `for-union` | cadOp | `(for-union (index count) body)` | freecad, mesh/native | Loops \`index\` from \`0\` to \`count - 1\`, evaluates \`body\`, and unions the results (macro alias for \`repeat-union\`). | `(for-union (i 6) (translate (* i 10) 0 0 (box 4 4 4)))` |
 | `fourier` | wallPatternMode | `fourier` | mesh/native | Layered sine/cosine Fourier-style displacement field. | `(wall-pattern (:mode fourier :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `frame` | componentPlacementForm | `(frame :origin '(x y z) :x-axis '(x y z) :z-axis '(x y z))` | freecad, mesh/native | Defines origin/x/z; derives y as z cross x. | `(frame :origin '(50 0 15) :x-axis '(0 1 0) :z-axis '(1 0 0))` |
-| `fuse` | cadOp | `(fuse solid...)` | freecad, mesh/native | Boolean union/fuse of solids. | `(fuse a b c)` |
+| `fuse` | cadOp | `(fuse shape...)` | freecad, mesh/native | Boolean union/fuse of solids or coplanar 2D sketches. | `(fuse a b c)` |
 | `grid-array` | cadOp | `(grid-array rows cols dx dy geometry)` | freecad, mesh/native | Repeats geometry on a 2D grid. | `(grid-array 3 5 12 12 hole)` |
 | `groove` | cadOp | `(groove solid profile path)` | freecad, mesh/native | Removes material: sweeps \`profile\` along \`path\` and subtracts it from \`solid\`. | `(groove (box 20 20 20) (circle 3) (path (0 0 0) (0 0 30)))` |
 | `gyroid` | wallPatternMode | `gyroid` | mesh/native | triply periodic gyroid implicit field. | `(wall-pattern (:mode gyroid :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
@@ -1825,7 +1842,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `import-profile` | cadOp | `(import-profile path)` | mesh/native | Imports exact planar profile regions with their outer and inner wires from a content-addressed STEP asset. Positive offsets expand outer boundaries and shrink holes. | `(import-profile "/absolute/path/profile-assets/<digest>.step")` |
 | `import-step` | cadOp | `(import-step path)` | mesh/native | Imports an exact STEP payload through native Direct OCCT. | `(import-step "/absolute/path/component.step")` |
 | `import-stl` | cadOp | `(import-stl path [:target-triangles n :max-error d [:preserve-boundaries #t\|#f]])` | freecad, mesh/native | Imports an STL file as geometry. Optional preparation keywords keep the raw source and derive a bounded indexed mesh. | `(import-stl "/tmp/part.stl" :target-triangles 4000 :max-error 0.05 :preserve-boundaries #t)` |
-| `intersection` | cadOp | `(intersection solid...)` | freecad, mesh/native | Keeps shared volume of solids. | `(intersection a b)` |
+| `intersection` | cadOp | `(intersection shape...)` | freecad, mesh/native | Keeps shared volume of solids or shared area of coplanar 2D sketches. | `(intersection a b)` |
 | `invlerp` | numericHelper | `(invlerp start end value)` | freecad, mesh/native | Maps a value from an interval to its unbounded interpolation factor. | `(invlerp 0 100 height)` |
 | `jitter2` | pointListHelper | `(jitter2 x y amount seed)` | freecad, mesh/native | Returns a deterministic jittered 2D point from a base coordinate. | `(jitter2 10 20 2 seed)` |
 | `jittered-grid` | pointListHelper | `(jittered-grid rows cols dx dy amount seed)` | freecad, mesh/native | Builds a deterministic grid of jittered 2D points. | `(jittered-grid 4 6 12 12 2 seed)` |
@@ -1867,7 +1884,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `place-component` | componentPlacementForm | `(place-component (component :param value ...) :from port-id :to (port-ref part-id port-id) :normal aligned\|opposed [:roll degrees] [:offset '(x y z)] [:mirror none\|x\|y])` | freecad, mesh/native | Mates source and target ports without Euler math. | `(place-component (latch) :from mount :to (port-ref enclosure side-left-latch) :normal opposed)` |
 | `plane` | cadOp | `(plane :origin '(x y z) :x '(x y z) :normal '(x y z))` | freecad, mesh/native | Creates a local coordinate plane. | `(plane :origin '(80 0 6) :normal '(0 0 1))` |
 | `polar-points` | pointListHelper | `(polar-points count radius)` | freecad, mesh/native | Builds evenly spaced points around a circle. | `(polar-points 32 20)` |
-| `polygon` | cadOp | `(polygon ((x y)...))` | freecad, mesh/native | Creates a closed polygon sketch from 2D points. | `(polygon ((0 0) (40 0) (40 20) (0 20)))` |
+| `polygon` | cadOp | `(polygon ((x y)...) [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates a closed polygon sketch from 2D points. | `(polygon ((0 0) (40 0) (40 20) (0 20)))` |
 | `polyhedron` | cadOp | `(polyhedron :vertices ((x y z) ...) :triangles ((a b c) ...))` | mesh/native | Creates one closed orientable indexed triangle solid after deterministic topology validation. | `(polyhedron :vertices ((0 0 0) (10 0 0) (0 10 0) (0 0 10)) :triangles ((0 2 1) (0 1 3) (1 2 3) (2 0 3)))` |
 | `polyline` | cadOp | `(polyline points)` | freecad, mesh/native | Builds a connected line path from points. | `(polyline ((0 0) (10 0) (10 5)))` |
 | `port` | componentPlacementForm | `(port id :type type-id :frame frame [:compatible-with '(type-id ...)] [:params ((name value) ...)])` | freecad, mesh/native | Declares one stable typed local interface. | `(port mount :type "mount.v1" :frame local-frame)` |
@@ -1880,14 +1897,14 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `rad->deg` | numericHelper | `(rad->deg radians)` | freecad, mesh/native | Converts radians to degrees. | `(rad->deg pi-angle)` |
 | `radial-array` | cadOp | `(radial-array count radius geometry)` | freecad, mesh/native | Repeats geometry around a circle. | `(radial-array 12 30 spoke)` |
 | `range` | expressionForm | `(range count)` | freecad, mesh/native | Builds integer indices from 0 to count - 1. | `(range 8)` |
-| `rectangle` | cadOp | `(rectangle width height)` | freecad, mesh/native | Creates a rectangular sketch/profile. | `(rectangle 40 20)` |
+| `rectangle` | cadOp | `(rectangle width height [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates a rectangular sketch/profile on XY (default), YZ, or XZ. | `(rectangle 40 20)` |
 | `reduce` | expressionForm | `(reduce fn initial list)` | freecad, mesh/native | Reduces a list into a single accumulated value. | `(fold + 0 (range 5))` |
 | `regular-polygon` | cadOp | `(regular-polygon sides radius :rotation deg)` | freecad, mesh/native | Creates a regular n-gon 2D profile by side count and circumradius. | `(regular-polygon 6 10)` |
 | `remap` | numericHelper | `(remap value in-start in-end out-start out-end)` | freecad, mesh/native | Linearly maps a value between two intervals. | `(remap height 0 100 1 3)` |
-| `repeat` | cadOp | `(repeat count fn-or-geometry)` | freecad, mesh/native | Repeat helper for patterned geometry generation. | `(repeat 6 rib)` |
-| `repeat-compound` | cadOp | `(repeat-compound count fn-or-geometry)` | freecad, mesh/native | Repeat helper for patterned geometry generation. | `(repeat-compound 6 rib)` |
-| `repeat-pick` | cadOp | `(repeat-pick count fn-or-geometry)` | freecad, mesh/native | Repeat helper for patterned geometry generation. | `(repeat-pick 6 rib)` |
-| `repeat-union` | cadOp | `(repeat-union count fn-or-geometry)` | freecad, mesh/native | Repeat helper for patterned geometry generation. | `(repeat-union 6 rib)` |
+| `repeat` | cadOp | `(repeat index count body)` | freecad, mesh/native | Repeats \`body\` for \`index\` in \`0..count\` and combines the results. | `(repeat i 6 (translate (* i 10) 0 0 (box 4 4 4)))` |
+| `repeat-compound` | cadOp | `(repeat-compound index count body)` | freecad, mesh/native | Repeats \`body\` for \`index\` in \`0..count\` and combines the results. | `(repeat-compound i 6 (translate (* i 10) 0 0 (box 4 4 4)))` |
+| `repeat-pick` | cadOp | `(repeat-pick index count body)` | freecad, mesh/native | Repeats \`body\` for \`index\` in \`0..count\` for selector/collection expansion. | `(repeat-pick i 4 (translate (* i 10) 0 0 (box 4 4 4)))` |
+| `repeat-union` | cadOp | `(repeat-union index count body)` | freecad, mesh/native | Repeats \`body\` for \`index\` in \`0..count\` and combines the results. | `(repeat-union i 6 (translate (* i 10) 0 0 (box 4 4 4)))` |
 | `result` | cadOp | `(result geometry)` | freecad, mesh/native | Selects final geometry from a build context. | `(result body)` |
 | `reverse` | expressionForm | `(reverse list)` | freecad, mesh/native | Returns list items in reverse order. | `(reverse points)` |
 | `revolve` | cadOp | `(revolve sketch angle)` | freecad, mesh/native | Revolves a sketch profile around an axis. | `(revolve profile 360)` |
@@ -1897,8 +1914,8 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `rings` | wallPatternMode | `rings` | mesh/native | Ring bands around the shell parameter direction. | `(wall-pattern (:mode rings :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
 | `rossler-points` | pointListHelper | `(rossler-points count dt scale)` | freecad, mesh/native | Samples a deterministic Rossler attractor projection. | `(rossler-points 80 0.03 6)` |
 | `rotate` | cadOp | `(rotate x-deg y-deg z-deg geometry)` | freecad, mesh/native | Rotates geometry in degrees around local axes. | `(rotate 0 0 45 body)` |
-| `rounded-polygon` | cadOp | `(rounded-polygon points radius)` | freecad, mesh/native | Creates a polygon profile with rounded corners. | `(rounded-polygon points 2)` |
-| `rounded-rect` | cadOp | `(rounded-rect width height radius)` | freecad, mesh/native | Creates a rectangle profile with rounded corners. | `(rounded-rect 40 20 3)` |
+| `rounded-polygon` | cadOp | `(rounded-polygon points radius [segments] [:plane xy\|yz\|xz]) \| (rounded-polygon points :radii '(r0 r1 ...) [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates a polygon profile with uniform or per-vertex rounded corners (0 for sharp vertices). | `(rounded-polygon ((0 0) (40 0) (32 24) (0 24)) :radii '(4 4 1 1))` |
+| `rounded-rect` | cadOp | `(rounded-rect width height radius [:plane xy\|yz\|xz]) \| (rounded-rect width height :radii '(r-bl r-br r-tr r-tl) [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates a rectangle profile with uniform or per-corner radii \`[r-bl, r-br, r-tr, r-tl]\` (0 for sharp corners). | `(rounded-rect 40 20 :radii '(10 10 2 2))` |
 | `sampled-radial-loft` | cadOp | `(sampled-radial-loft (theta z fz) :height h :z-steps n :theta-steps n :radius expr :z-map expr?)` | freecad, mesh/native | Samples radial sections across height, then lofts the wires/faces into a solid. | `(sampled-radial-loft (theta z fz) :height 40 :z-steps 24 :theta-steps 72 :radius (+ 18 (* 2 (sin (+ (* theta 6) (* fz 3.141592653589793))))))` |
 | `scale` | cadOp | `(scale x y z geometry)` | freecad, mesh/native | Scales geometry by XYZ factors. | `(scale 1 1 0.5 body)` |
 | `schwarz-d` | wallPatternMode | `schwarz-d` | mesh/native | Triply periodic Schwarz D implicit field. | `(wall-pattern (:mode schwarz-d :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
@@ -1909,7 +1926,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `slot-arc` | cadOp | `(slot-arc radius start end width)` | freecad, mesh/native | Curved (annular) obround: a circular-arc centerline of given radius from \`start\` to \`end\` degrees, thickened by width. | `(slot-arc 20 0 90 10)` |
 | `slot-center-point` | cadOp | `(slot-center-point cx cy px py width)` | freecad, mesh/native | Obround 2D profile from a center point to an end point, with width. | `(slot-center-point 0 0 20 0 10)` |
 | `slot-center-to-center` | cadOp | `(slot-center-to-center separation width)` | freecad, mesh/native | Obround 2D profile specified by the distance between the two end-arc centers. | `(slot-center-to-center 30 10)` |
-| `slot-overall` | cadOp | `(slot-overall length width)` | freecad, mesh/native | Creates an obround (stadium) 2D profile of given overall length and width. | `(slot-overall 40 10)` |
+| `slot-overall` | cadOp | `(slot-overall length width [:plane xy\|yz\|xz])` | freecad, mesh/native | Creates an obround (stadium) 2D profile of given overall length and width on XY (default), YZ, or XZ. | `(slot-overall 40 10 :plane yz)` |
 | `smoothstep` | numericHelper | `(smoothstep edge0 edge1 x)` | freecad, mesh/native | Smooth Hermite interpolation useful for soft transitions. | `(smoothstep 0 1 t)` |
 | `sphere` | cadOp | `(sphere radius)` | freecad, mesh/native | Creates a sphere. | `(sphere 12)` |
 | `spiral` | wallPatternMode | `spiral` | mesh/native | Spiral rib pattern across shell parameters. | `(wall-pattern (:mode spiral :depth 0.6 :uFreq 5 :vFreq 5 :seed 7) target)` |
@@ -1934,7 +1951,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `trapezoid` | cadOp | `(trapezoid bottom top height :skew s)` | freecad, mesh/native | Creates a trapezoid 2D profile (parallel bottom/top widths, given height, optional skew). | `(trapezoid 20 10 8 :skew 3)` |
 | `true` | coreConstant | `true` | freecad, mesh/native | Boolean constant equivalent to \`#t\` or \`#f\`. | `(if true body fallback)` |
 | `twist` | cadOp | `(twist height angle sketch)` | freecad, mesh/native | Extrudes a sketch while rotating sections along height. | `(twist 40 90 profile)` |
-| `union` | cadOp | `(union solid...)` | freecad, mesh/native | Boolean union/fuse of solids. | `(union a b c)` |
+| `union` | cadOp | `(union shape...)` | freecad, mesh/native | Boolean union/fuse of solids or coplanar 2D sketches. | `(union a b c)` |
 | `vec2` | pointListHelper | `(vec2 x y)` | freecad, mesh/native | Constructs a two-coordinate point list. | `(vec2 10 20)` |
 | `vec3` | pointListHelper | `(vec3 x y z)` | freecad, mesh/native | Constructs a three-coordinate point list. | `(vec3 10 20 30)` |
 | `verify` | modelClause | `(verify (tag id) [(intent text)] [(severity error\|warning)] [(when bool-expr)] (metric id metric-expr) (expect id predicate))` | freecad, mesh/native | Declares one conditional runtime check with intent, severity, and typed evidence. | `(verify (tag mesh-clean) (metric bad-edges (stl non-manifold-edge-count)) (expect bad-edges (= 0)))` |
@@ -1945,7 +1962,7 @@ Source defaults and active parameter controls are distinct: changing a default i
 | `wall-pattern` | cadOp | `(wall-pattern (:mode mode :depth n :uFreq n :vFreq n :seed n) shell-target)` | mesh/native | Applies mesh/eckyRust procedural displacement/perforation-style wall patterns to supported shell surface targets. | `(wall-pattern (:mode gyroid :depth 0.6 :uFreq 4 :vFreq 5) (shell 2 (cylinder 20 80)))` |
 | `wave-loop` | pointListHelper | `(wave-loop count radius amplitude frequency phase)` | freecad, mesh/native | Builds a circular wave profile. | `(wave-loop 48 20 3 5 0)` |
 | `wedge` | cadOp | `(wedge dx dy dz xmin zmin xmax zmax :align '(x y z))` | freecad, mesh/native | Creates a wedge/ramp solid: a dx×dy×dz box whose top face is shrunk to the xmin..xmax / zmin..zmax window. | `(wedge 20 10 20 5 5 15 15)` |
-| `xor` | cadOp | `(xor solid...)` | freecad, mesh/native | Boolean exclusive-or for solids where supported. | `(xor a b)` |
+| `xor` | cadOp | `(xor shape...)` | freecad, mesh/native | Boolean exclusive-or for solids or coplanar 2D sketches where supported. | `(xor a b)` |
 | `xy` | coreConstant | `xy` | freecad, mesh/native | Symbolic principal plane value. | `(list xy)` |
 | `xz` | coreConstant | `xz` | freecad, mesh/native | Symbolic principal plane value. | `(list xz)` |
 | `yz` | coreConstant | `yz` | freecad, mesh/native | Symbolic principal plane value. | `(list yz)` |

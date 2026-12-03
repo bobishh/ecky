@@ -6,8 +6,8 @@ use super::{
     CompilerError, CompilerErrorKind, CoreArrayOp, CoreBinding, CoreBooleanOp, CoreFrameOp,
     CoreKeywordArg, CoreLiteral, CoreMetaOp, CoreNode, CoreNodeKind, CoreOperation, CorePathOp,
     CorePrimitive, CoreProgram, CoreReference, CoreResult, CoreSelectorPayload,
-    CoreStlPreparationPolicy, CoreSurfaceOp, CoreTransformOp, CoreValueKind, NodeId, ParamId,
-    SourceSpan,
+    CoreStlPreparationPolicy, CoreSurfaceOp, CoreSymbol, CoreTransformOp, CoreValueKind, NodeId,
+    ParamId, SourceSpan,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -1181,10 +1181,12 @@ fn verify_primitive(
         }
         CorePrimitive::Ellipse => {
             verify_exact(name, args, &[num("x_radius"), num("y_radius")], env)?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::Slot => {
             verify_exact(name, args, &[num("length"), num("width")], env)?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::SlotArc => {
@@ -1199,6 +1201,7 @@ fn verify_primitive(
                 ],
                 env,
             )?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::Wedge => {
@@ -1220,34 +1223,71 @@ fn verify_primitive(
         }
         CorePrimitive::Circle => {
             verify_exact(name, args, &[num("radius")], env)?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::Rectangle => {
             verify_exact(name, args, &[num("width"), num("height")], env)?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::RoundedRectangle => {
-            verify_exact(
-                name,
-                args,
-                &[num("width"), num("height"), num("radius")],
-                env,
-            )?;
+            let has_radii = keywords.iter().any(|kw| kw.name == "radii");
+            if has_radii {
+                verify_between(
+                    name,
+                    args,
+                    2,
+                    3,
+                    "width, height, and optional fallback radius",
+                )?;
+                verify_prefix(name, args, &[num("width"), num("height")], env)?;
+                verify_optional(name, args, 2, num("radius"), env)?;
+            } else {
+                verify_exact(
+                    name,
+                    args,
+                    &[num("width"), num("height"), num("radius")],
+                    env,
+                )?;
+            }
+            verify_rounded_sketch_keywords(name, keywords, Some(4), env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::RoundedPolygon => {
-            verify_between(name, args, 2, 3, "points, radius, and optional segments")?;
-            verify_prefix(name, args, &[point2_list("points"), num("radius")], env)?;
-            verify_optional(name, args, 2, num("segments"), env)?;
+            let has_radii = keywords.iter().any(|kw| kw.name == "radii");
+            if has_radii {
+                verify_between(
+                    name,
+                    args,
+                    1,
+                    3,
+                    "points, optional fallback radius, and optional segments",
+                )?;
+                verify_prefix(name, args, &[point2_list("points")], env)?;
+                verify_optional(name, args, 1, num("radius"), env)?;
+                verify_optional(name, args, 2, num("segments"), env)?;
+            } else {
+                verify_between(name, args, 2, 3, "points, radius, and optional segments")?;
+                verify_prefix(name, args, &[point2_list("points"), num("radius")], env)?;
+                verify_optional(name, args, 2, num("segments"), env)?;
+            }
+            verify_rounded_sketch_keywords(name, keywords, None, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::Polygon => {
             verify_exact(name, args, &[point2_list("points")], env)?;
+            verify_sketch_plane_keywords(name, keywords, env)?;
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
         CorePrimitive::Profile => {
             for (index, arg) in args.iter().enumerate() {
                 verify_expected_node(name, index, "loop", ExpectedKind::Sketch, arg, env)?;
+            }
+            for keyword in keywords {
+                if keyword.name == "plane" {
+                    verify_plane_keyword_value(name, keyword.source_node(), env)?;
+                }
             }
             verify_result(name, ExpectedKind::Sketch, node, env)
         }
@@ -1273,6 +1313,16 @@ fn verify_primitive(
         }
         CorePrimitive::Svg => Ok(()),
         CorePrimitive::Stl => verify_stl_preparation(name, keywords, node, env),
+        CorePrimitive::Empty => {
+            verify_exact(name, args, &[], env)?;
+            if let Some(keyword) = keywords.first() {
+                return Err(CompilerError::new(
+                    CompilerErrorKind::UnsupportedFeature,
+                    format!("`empty` does not accept keyword `:{}`.", keyword.name),
+                ));
+            }
+            verify_result(name, ExpectedKind::Any, node, env)
+        }
     }
 }
 
@@ -1397,6 +1447,163 @@ fn literal_number(node: &CoreNode) -> Option<f64> {
     }
 }
 
+fn verify_plane_keyword_value(name: &str, value: &CoreNode, env: &KindEnv) -> CoreResult<()> {
+    match &value.kind {
+        CoreNodeKind::Literal(CoreLiteral::Symbol(
+            CoreSymbol::Xy | CoreSymbol::Yz | CoreSymbol::Xz,
+        )) => Ok(()),
+        CoreNodeKind::Literal(CoreLiteral::Text(plane))
+            if matches!(
+                plane.trim().to_ascii_lowercase().as_str(),
+                "xy" | "yz" | "xz"
+            ) =>
+        {
+            Ok(())
+        }
+        _ => {
+            let actual = effective_kind(value, env);
+            if matches!(actual, CoreValueKind::Any | CoreValueKind::Frame) {
+                Ok(())
+            } else {
+                Err(type_error(
+                    name,
+                    "keyword `:plane` expected `xy`, `yz`, or `xz`",
+                    &format!("got {}", kind_label(actual)),
+                    value.span,
+                ))
+            }
+        }
+    }
+}
+
+fn verify_sketch_plane_keywords(
+    name: &str,
+    keywords: &[CoreKeywordArg],
+    env: &KindEnv,
+) -> CoreResult<()> {
+    for keyword in keywords {
+        if keyword.name == "plane" {
+            verify_plane_keyword_value(name, keyword.source_node(), env)?;
+        } else {
+            let mut err = CompilerError::new(
+                CompilerErrorKind::UnsupportedFeature,
+                format!("`{name}` does not support keyword `:{}`.", keyword.name),
+            );
+            if let Some(span) = keyword.source_node().span {
+                err = err.with_span(span);
+            }
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn verify_radii_keyword_value(
+    name: &str,
+    value: &CoreNode,
+    expected_len: Option<usize>,
+    env: &KindEnv,
+) -> CoreResult<()> {
+    match &value.kind {
+        CoreNodeKind::List(items) => {
+            if items.is_empty() {
+                return Err(type_error(
+                    name,
+                    "keyword `:radii` expected a non-empty list of numbers",
+                    "got empty list",
+                    value.span,
+                ));
+            }
+            if let Some(expected) = expected_len {
+                if items.len() != expected {
+                    return Err(type_error(
+                        name,
+                        &format!("keyword `:radii` expected {expected} corner radii"),
+                        &format!("got {} items", items.len()),
+                        value.span,
+                    ));
+                }
+            }
+            for (idx, item) in items.iter().enumerate() {
+                verify_expected_node(name, idx, "radii item", ExpectedKind::Number, item, env)?;
+            }
+            Ok(())
+        }
+        CoreNodeKind::Literal(CoreLiteral::Point2(_)) => {
+            if let Some(expected) = expected_len {
+                if expected != 2 {
+                    return Err(type_error(
+                        name,
+                        &format!("keyword `:radii` expected {expected} corner radii"),
+                        "got 2 items",
+                        value.span,
+                    ));
+                }
+            }
+            Ok(())
+        }
+        CoreNodeKind::Literal(CoreLiteral::Point3(_)) => {
+            if let Some(expected) = expected_len {
+                if expected != 3 {
+                    return Err(type_error(
+                        name,
+                        &format!("keyword `:radii` expected {expected} corner radii"),
+                        "got 3 items",
+                        value.span,
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => {
+            let actual = effective_kind(value, env);
+            if matches!(
+                actual,
+                CoreValueKind::Any
+                    | CoreValueKind::List
+                    | CoreValueKind::Point2
+                    | CoreValueKind::Point3
+            ) {
+                Ok(())
+            } else {
+                Err(type_error(
+                    name,
+                    "keyword `:radii` expected a list of numbers",
+                    &format!("got {}", kind_label(actual)),
+                    value.span,
+                ))
+            }
+        }
+    }
+}
+
+fn verify_rounded_sketch_keywords(
+    name: &str,
+    keywords: &[CoreKeywordArg],
+    expected_radii_len: Option<usize>,
+    env: &KindEnv,
+) -> CoreResult<()> {
+    for keyword in keywords {
+        match keyword.name.as_str() {
+            "radii" => {
+                verify_radii_keyword_value(name, keyword.source_node(), expected_radii_len, env)?
+            }
+            "plane" => verify_plane_keyword_value(name, keyword.source_node(), env)?,
+            other => {
+                let mut err = CompilerError::new(
+                    CompilerErrorKind::UnsupportedFeature,
+                    format!("`{name}` does not support keyword `:{other}`."),
+                );
+                if let Some(span) = keyword.source_node().span {
+                    err = err.with_span(span);
+                }
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_boolean(
     _boolean: CoreBooleanOp,
     name: &str,
@@ -1405,8 +1612,25 @@ fn verify_boolean(
     env: &KindEnv,
 ) -> CoreResult<()> {
     verify_min_arity(name, args, 1, "at least one shape")?;
+    let mut saw_sketch = false;
+    let mut saw_solid = false;
     for (index, arg) in args.iter().enumerate() {
         verify_expected_node(name, index, "shape", ExpectedKind::Shape, arg, env)?;
+        match effective_kind(arg, env) {
+            CoreValueKind::Sketch => saw_sketch = true,
+            CoreValueKind::Solid | CoreValueKind::Compound | CoreValueKind::Mesh => {
+                saw_solid = true;
+            }
+            _ => {}
+        }
+    }
+    if saw_sketch && saw_solid {
+        return Err(type_error(
+            name,
+            "cannot mix 2D sketch and 3D solid operands in one boolean",
+            "got both sketch and solid operands",
+            node.span,
+        ));
     }
     verify_result(name, ExpectedKind::Shape, node, env)
 }
@@ -1497,48 +1721,74 @@ fn verify_surface(
                     ],
                     env,
                 )?,
-                CoreValueKind::Sketch => verify_keyword_contract(
-                    name,
-                    keywords,
-                    &[KeywordSpec {
-                        name: "symmetric",
-                        expected: ExpectedKind::Boolean,
-                        required: false,
-                    }],
-                    env,
-                )?,
-                CoreValueKind::Any => verify_keyword_contract(
-                    name,
-                    keywords,
-                    &[
-                        KeywordSpec {
-                            name: "width",
-                            expected: ExpectedKind::Number,
-                            required: false,
-                        },
-                        KeywordSpec {
-                            name: "depth",
-                            expected: ExpectedKind::Number,
-                            required: false,
-                        },
-                        KeywordSpec {
-                            name: "threshold",
-                            expected: ExpectedKind::Number,
-                            required: false,
-                        },
-                        KeywordSpec {
-                            name: "foreground",
-                            expected: ExpectedKind::Text,
-                            required: false,
-                        },
-                        KeywordSpec {
-                            name: "symmetric",
-                            expected: ExpectedKind::Boolean,
-                            required: false,
-                        },
-                    ],
-                    env,
-                )?,
+                CoreValueKind::Sketch => {
+                    for keyword in keywords {
+                        if keyword.name == "plane" {
+                            verify_plane_keyword_value(name, keyword.source_node(), env)?;
+                        }
+                    }
+                    verify_keyword_contract(
+                        name,
+                        keywords,
+                        &[
+                            KeywordSpec {
+                                name: "symmetric",
+                                expected: ExpectedKind::Boolean,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "plane",
+                                expected: ExpectedKind::Any,
+                                required: false,
+                            },
+                        ],
+                        env,
+                    )?
+                }
+                CoreValueKind::Any => {
+                    for keyword in keywords {
+                        if keyword.name == "plane" {
+                            verify_plane_keyword_value(name, keyword.source_node(), env)?;
+                        }
+                    }
+                    verify_keyword_contract(
+                        name,
+                        keywords,
+                        &[
+                            KeywordSpec {
+                                name: "width",
+                                expected: ExpectedKind::Number,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "depth",
+                                expected: ExpectedKind::Number,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "threshold",
+                                expected: ExpectedKind::Number,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "foreground",
+                                expected: ExpectedKind::Text,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "symmetric",
+                                expected: ExpectedKind::Boolean,
+                                required: false,
+                            },
+                            KeywordSpec {
+                                name: "plane",
+                                expected: ExpectedKind::Any,
+                                required: false,
+                            },
+                        ],
+                        env,
+                    )?
+                }
                 actual => {
                     return Err(type_error(
                         name,
@@ -2326,7 +2576,20 @@ fn effective_kind(node: &CoreNode, env: &KindEnv) -> CoreValueKind {
         } if node.value_kind == CoreValueKind::Any => {
             let then_kind = effective_kind(then_branch, env);
             let else_kind = effective_kind(else_branch, env);
+            let is_empty = |branch: &CoreNode| {
+                matches!(
+                    &branch.kind,
+                    CoreNodeKind::Call {
+                        op: CoreOperation::Primitive(CorePrimitive::Empty),
+                        ..
+                    }
+                )
+            };
             if then_kind == else_kind {
+                then_kind
+            } else if is_empty(then_branch) {
+                else_kind
+            } else if is_empty(else_branch) {
                 then_kind
             } else {
                 CoreValueKind::Any
@@ -2341,6 +2604,30 @@ fn effective_kind(node: &CoreNode, env: &KindEnv) -> CoreValueKind {
             .map(|arg| effective_kind(arg, env))
             .filter(|kind| *kind != CoreValueKind::Any)
             .unwrap_or(node.value_kind),
+        CoreNodeKind::Call {
+            op: CoreOperation::Boolean(_),
+            args,
+            ..
+        } => {
+            let mut saw_sketch = false;
+            let mut saw_solid = false;
+            for arg in args {
+                match effective_kind(arg, env) {
+                    CoreValueKind::Sketch => saw_sketch = true,
+                    CoreValueKind::Solid | CoreValueKind::Compound | CoreValueKind::Mesh => {
+                        saw_solid = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_sketch && !saw_solid {
+                CoreValueKind::Sketch
+            } else if saw_solid {
+                CoreValueKind::Solid
+            } else {
+                node.value_kind
+            }
+        }
         _ => node.value_kind,
     }
 }
@@ -2470,6 +2757,7 @@ fn op_dimension_signature(op: &CoreOperation) -> Option<OpDimensionSignature> {
         | CoreOperation::Primitive(CorePrimitive::Text)
         | CoreOperation::Primitive(CorePrimitive::Svg)
         | CoreOperation::Primitive(CorePrimitive::Stl)
+        | CoreOperation::Primitive(CorePrimitive::Empty)
         | CoreOperation::Boolean(_)
         | CoreOperation::Frame(_)
         | CoreOperation::Meta(_) => DimensionSlots::Fixed(NO_DIMS),
@@ -2730,6 +3018,7 @@ fn operation_name(op: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text".to_string(),
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg".to_string(),
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl".to_string(),
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference".to_string(),
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection".to_string(),
@@ -3097,6 +3386,7 @@ mod tests {
             CoreOperation::Primitive(CorePrimitive::Text),
             CoreOperation::Primitive(CorePrimitive::Svg),
             CoreOperation::Primitive(CorePrimitive::Stl),
+            CoreOperation::Primitive(CorePrimitive::Empty),
             CoreOperation::Boolean(CoreBooleanOp::Union),
             CoreOperation::Boolean(CoreBooleanOp::Difference),
             CoreOperation::Boolean(CoreBooleanOp::Intersection),

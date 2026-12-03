@@ -330,17 +330,18 @@ a `[...]` note marks a backend restriction.
 (sphere 12)  ; Creates a sphere.
 (cylinder 8 30)  ; Creates a circular cylinder along local Z. For a polygonal prism, extrude a regular-polygon.
 (cone 12 6 30)  ; Creates a circular cone or tapered cylinder along local Z.
-(circle 20)  ; Creates a circular sketch/profile.
+(circle 20)  ; Creates a circular sketch/profile on XY (default), YZ, or XZ.
 (ring 20 10)  ; Creates an annular sketch aliasing to a profile with one outer and one hole circle.
-(rectangle 40 20)  ; Creates a rectangular sketch/profile.
-(rounded-rect 40 20 3)  ; Creates a rectangle profile with rounded corners.
-(rounded-polygon points 2)  ; Creates a polygon profile with rounded corners.
+(rectangle 40 20)  ; Creates a rectangular sketch/profile on XY (default), YZ, or XZ.
+(rounded-rect 40 20 :radii '(10 10 2 2))  ; Creates a rectangle profile with uniform or per-corner radii `[r-bl, r-br, r-tr, r-tl]` (0 for sharp corners).
+(rounded-polygon ((0 0) (40 0) (32 24) (0 24)) :radii '(4 4 1 1))  ; Creates a polygon profile with uniform or per-vertex rounded corners (0 for sharp vertices).
 (polygon ((0 0) (40 0) (40 20) (0 20)))  ; Creates a closed polygon sketch from 2D points.
 (profile :outer (circle 20) :holes (circle 6))  ; Builds a face profile from an outer loop and optional hole loops.
 (make-face (polygon points))  ; Turns a closed sketch into a face-like profile for downstream ops.
 (extrude (text "A" 12 :font "Arial") 2)  ; Creates a text profile. `:font` selects the face for this call before downstream extrusion.
 (svg iconData)  ; Imports SVG profile/path data where backend lowering supports it.
 (import-stl "/tmp/part.stl" :target-triangles 4000 :max-error 0.05 :preserve-boundaries #t)  ; Imports an STL file as geometry. Optional preparation keywords keep the raw source and derive a bounded indexed mesh.
+(union body (if (> bump 0) (box 4 4 bump) (empty)))  ; Empty geometry identity element for conditional features. Neutral in `union`, `difference` cutters, `compound`, and propagates empty through transforms and `extrude`.
 (path (polyline points))  ; Builds a path from path segments.
 (polyline ((0 0) (10 0) (10 5)))  ; Builds a connected line path from points.
 (bezier-path ((0 0 0) (8 0 0) (8 8 12) (16 8 12)))  ; Builds a cubic Bézier path from control points; native lowering uses a fixed 16 samples per cubic, so the path is an approximation.
@@ -359,7 +360,7 @@ a `[...]` note marks a backend restriction.
 (regular-polygon 6 10)  ; Creates a regular n-gon 2D profile by side count and circumradius.
 (trapezoid 20 10 8 :skew 3)  ; Creates a trapezoid 2D profile (parallel bottom/top widths, given height, optional skew).
 (wedge 20 10 20 5 5 15 15)  ; Creates a wedge/ramp solid: a dx×dy×dz box whose top face is shrunk to the xmin..xmax / zmin..zmax window.
-(slot-overall 40 10)  ; Creates an obround (stadium) 2D profile of given overall length and width.
+(slot-overall 40 10 :plane yz)  ; Creates an obround (stadium) 2D profile of given overall length and width on XY (default), YZ, or XZ.
 (slot-center-to-center 30 10)  ; Obround 2D profile specified by the distance between the two end-arc centers.
 (slot-center-point 0 0 20 0 10)  ; Obround 2D profile from a center point to an end point, with width.
 (slot-arc 20 0 90 10)  ; Curved (annular) obround: a circular-arc centerline of given radius from `start` to `end` degrees, thickened by width.
@@ -371,13 +372,13 @@ a `[...]` note marks a backend restriction.
 (taper 30 0.7 0.7 (circle 12))  ; Extrudes a sketch while scaling the top section.
 (draft 2deg body)  ; Applies a draft angle to a solid.
 (twist 40 90 profile)  ; Extrudes a sketch while rotating sections along height.
-(union a b c)  ; Boolean union/fuse of solids.
-(fuse a b c)  ; Boolean union/fuse of solids.
-(difference body hole)  ; Subtracts cutter solids from a base solid.
-(cut body hole)  ; Subtracts cutter solids from a base solid.
-(intersection a b)  ; Keeps shared volume of solids.
-(common a b)  ; Keeps shared volume of solids.
-(xor a b)  ; Boolean exclusive-or for solids where supported.
+(union a b c)  ; Boolean union/fuse of solids or coplanar 2D sketches.
+(fuse a b c)  ; Boolean union/fuse of solids or coplanar 2D sketches.
+(difference body hole)  ; Subtracts cutter solids or coplanar 2D sketches from a base.
+(cut body hole)  ; Subtracts cutter solids or coplanar 2D sketches from a base.
+(intersection a b)  ; Keeps shared volume of solids or shared area of coplanar 2D sketches.
+(common a b)  ; Keeps shared volume of solids or shared area of coplanar 2D sketches.
+(xor a b)  ; Boolean exclusive-or for solids or coplanar 2D sketches where supported.
 (compound body bolts)  ; Groups geometry without fusing into one solid.
 (translate 10 0 0 body)  ; Moves geometry by XYZ offset.
 (rotate 0 0 45 body)  ; Rotates geometry in degrees around local axes.
@@ -387,12 +388,12 @@ a `[...]` note marks a backend restriction.
 (radial-array 12 30 spoke)  ; Repeats geometry around a circle.
 (grid-array 3 5 12 12 hole)  ; Repeats geometry on a 2D grid.
 (arc-array 8 30 0 180 notch)  ; Repeats geometry along an arc.
-(repeat 6 rib)  ; Repeat helper for patterned geometry generation.
-(repeat-union 6 rib)  ; Repeat helper for patterned geometry generation.
-(repeat-compound 6 rib)  ; Repeat helper for patterned geometry generation.
-(repeat-pick 6 rib)  ; Repeat helper for patterned geometry generation.
-(for-union (range 6) (lambda (i) ...))  ; Maps list values to solids and unions the result.
-(for-compound points (lambda (p) ...))  ; Maps list values to geometry and compounds the result.
+(repeat i 6 (translate (* i 10) 0 0 (box 4 4 4)))  ; Repeats `body` for `index` in `0..count` and combines the results.
+(repeat-union i 6 (translate (* i 10) 0 0 (box 4 4 4)))  ; Repeats `body` for `index` in `0..count` and combines the results.
+(repeat-compound i 6 (translate (* i 10) 0 0 (box 4 4 4)))  ; Repeats `body` for `index` in `0..count` and combines the results.
+(repeat-pick i 4 (translate (* i 10) 0 0 (box 4 4 4)))  ; Repeats `body` for `index` in `0..count` for selector/collection expansion.
+(for-union (i 6) (translate (* i 10) 0 0 (box 4 4 4)))  ; Loops `index` from `0` to `count - 1`, evaluates `body`, and unions the results (macro alias for `repeat-union`).
+(for-compound (i 6) (translate (* i 10) 0 0 (box 4 4 4)))  ; Loops `index` from `0` to `count - 1`, evaluates `body`, and compounds the results (macro alias for `repeat-compound`).
 (plane :origin '(80 0 6) :normal '(0 0 1))  ; Creates a local coordinate plane.
 (location (plane :origin '(80 0 6)) :rotate '(0 90 0))  ; Creates a placement from a frame and optional local transform.
 (path-frame rail :at end :up '(0 0 1))  ; Computes a local frame along a path parameter.

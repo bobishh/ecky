@@ -269,7 +269,7 @@ struct ShapeRecord {
 };
 
 struct SlotValue {
-    enum class Kind { Shape, Frame, Manifold };
+    enum class Kind { Shape, Frame, Manifold, Empty };
 
     Kind kind = Kind::Shape;
     TopoDS_Shape shape;
@@ -300,6 +300,12 @@ struct SlotValue {
         SlotValue slot;
         slot.kind = Kind::Manifold;
         slot.manifold = value;
+        return slot;
+    }
+
+    static SlotValue empty_value() {
+        SlotValue slot;
+        slot.kind = Kind::Empty;
         return slot;
     }
 };
@@ -2435,6 +2441,9 @@ ProfileRefs profile_refs(const Command& command) {
             refs.outer.insert(refs.outer.end(), outer.begin(), outer.end());
             continue;
         }
+        if (keyword.name == "plane") {
+            continue;
+        }
         if (keyword.name == "holes") {
             std::vector<std::uint64_t> holes =
                 require_ref_collection_arg(keyword.value, "profile :holes");
@@ -3413,51 +3422,117 @@ TopoDS_Shape make_ellipse_face(double rx, double ry) {
     return BRepBuilderAPI_MakeFace(wire).Shape();
 }
 
-TopoDS_Shape make_rounded_rect_face(double width, double height, double radius) {
-    double r = std::min(std::abs(radius), std::min(std::abs(width) / 2.0, std::abs(height) / 2.0));
-    double x0 = -width / 2.0;
-    double y0 = -height / 2.0;
-    double x1 = width / 2.0;
-    double y1 = height / 2.0;
-    if (r <= 1.0e-12) {
-        return make_polygon_face({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}});
-    }
-    double arc_mid = r * std::sqrt(0.5);
-    BRepBuilderAPI_MakeWire wire_builder;
-    auto add_line_if_distinct = [&](const gp_Pnt& start, const gp_Pnt& end) {
-        if (start.SquareDistance(end) > 1.0e-24) {
-            wire_builder.Add(BRepBuilderAPI_MakeEdge(start, end).Edge());
+std::optional<std::vector<double>> parse_radii_keyword(
+    const Command& command,
+    const std::string& op
+) {
+    for (const auto& keyword : command.keywords) {
+        if (keyword.name != "radii") {
+            continue;
         }
-    };
-    add_line_if_distinct(gp_Pnt(x0 + r, y0, 0), gp_Pnt(x1 - r, y0, 0));
-    wire_builder.Add(BRepBuilderAPI_MakeEdge(
-                         GC_MakeArcOfCircle(gp_Pnt(x1 - r, y0, 0),
-                                            gp_Pnt(x1 - r + arc_mid, y0 + r - arc_mid, 0),
-                                            gp_Pnt(x1, y0 + r, 0))
-                             .Value())
-                         .Edge());
-    add_line_if_distinct(gp_Pnt(x1, y0 + r, 0), gp_Pnt(x1, y1 - r, 0));
-    wire_builder.Add(BRepBuilderAPI_MakeEdge(
-                         GC_MakeArcOfCircle(gp_Pnt(x1, y1 - r, 0),
-                                            gp_Pnt(x1 - r + arc_mid, y1 - r + arc_mid, 0),
-                                            gp_Pnt(x1 - r, y1, 0))
-                             .Value())
-                         .Edge());
-    add_line_if_distinct(gp_Pnt(x1 - r, y1, 0), gp_Pnt(x0 + r, y1, 0));
-    wire_builder.Add(BRepBuilderAPI_MakeEdge(
-                         GC_MakeArcOfCircle(gp_Pnt(x0 + r, y1, 0),
-                                            gp_Pnt(x0 + r - arc_mid, y1 - r + arc_mid, 0),
-                                            gp_Pnt(x0, y1 - r, 0))
-                             .Value())
-                         .Edge());
-    add_line_if_distinct(gp_Pnt(x0, y1 - r, 0), gp_Pnt(x0, y0 + r, 0));
-    wire_builder.Add(BRepBuilderAPI_MakeEdge(
-                         GC_MakeArcOfCircle(gp_Pnt(x0, y0 + r, 0),
-                                            gp_Pnt(x0 + r - arc_mid, y0 + r - arc_mid, 0),
-                                            gp_Pnt(x0 + r, y0, 0))
-                             .Value())
-                         .Edge());
-    return BRepBuilderAPI_MakeFace(wire_builder.Wire()).Shape();
+        if (keyword.kind != Keyword::Kind::Arg) {
+            throw EvalError(op + " :radii expects a list of numbers");
+        }
+        const Arg& val = keyword.value;
+        if (val.kind == Arg::Kind::Point2) {
+            return std::vector<double>{val.point2_value[0], val.point2_value[1]};
+        }
+        if (val.kind == Arg::Kind::Point3) {
+            return std::vector<double>{val.point3_value[0], val.point3_value[1], val.point3_value[2]};
+        }
+        if (val.kind == Arg::Kind::List) {
+            std::vector<double> radii;
+            radii.reserve(val.list_value.size());
+            for (const Arg& item : val.list_value) {
+                if (item.kind != Arg::Kind::Number || !std::isfinite(item.number_value)) {
+                    throw EvalError(op + " :radii items must be finite numbers");
+                }
+                radii.push_back(item.number_value);
+            }
+            if (radii.empty()) {
+                throw EvalError(op + " :radii cannot be empty");
+            }
+            return radii;
+        }
+        throw EvalError(op + " :radii expects a list of numbers");
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> parse_plane_keyword(const Command& command, const std::string& op) {
+    for (const auto& keyword : command.keywords) {
+        if (keyword.name != "plane") {
+            continue;
+        }
+        if (keyword.kind != Keyword::Kind::Arg ||
+            (keyword.value.kind != Arg::Kind::Symbol && keyword.value.kind != Arg::Kind::Text)) {
+            throw EvalError(op + " :plane expects xy, yz, or xz");
+        }
+        std::string plane = keyword.value.text_value;
+        for (char& ch : plane) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (plane != "xy" && plane != "yz" && plane != "xz") {
+            throw EvalError(op + " :plane expected xy, yz, or xz, got `" + plane + "`");
+        }
+        return plane;
+    }
+    return std::nullopt;
+}
+
+TopoDS_Shape apply_optional_plane(
+    const TopoDS_Shape& shape,
+    const Command& command,
+    const std::string& op
+) {
+    auto plane = parse_plane_keyword(command, op);
+    if (!plane.has_value() || *plane == "xy" || shape.IsNull()) {
+        return shape;
+    }
+    gp_Trsf rot_x;
+    rot_x.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), M_PI / 2.0);
+    if (*plane == "xz") {
+        return BRepBuilderAPI_Transform(shape, rot_x, true).Shape();
+    }
+    gp_Trsf rot_z;
+    rot_z.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), M_PI / 2.0);
+    gp_Trsf combined = rot_z * rot_x;
+    return BRepBuilderAPI_Transform(shape, combined, true).Shape();
+}
+
+TopoDS_Shape make_rounded_polygon_face_radii(
+    const std::vector<std::array<double, 2>>& points,
+    const std::vector<double>& radii,
+    const std::string& op
+);
+
+TopoDS_Shape make_rounded_rect_face(double width, double height, double radius) {
+    return make_rounded_polygon_face_radii(
+        {{-width / 2.0, -height / 2.0},
+         {width / 2.0, -height / 2.0},
+         {width / 2.0, height / 2.0},
+         {-width / 2.0, height / 2.0}},
+        {radius, radius, radius, radius},
+        "rounded-rect"
+    );
+}
+
+TopoDS_Shape make_rounded_rect_face_radii(
+    double width,
+    double height,
+    const std::vector<double>& radii
+) {
+    if (radii.size() != 4) {
+        throw EvalError("rounded-rect :radii expects 4 numbers (r-bl r-br r-tr r-tl)");
+    }
+    return make_rounded_polygon_face_radii(
+        {{-width / 2.0, -height / 2.0},
+         {width / 2.0, -height / 2.0},
+         {width / 2.0, height / 2.0},
+         {-width / 2.0, height / 2.0}},
+        radii,
+        "rounded-rect"
+    );
 }
 
 struct RoundedCorner {
@@ -3484,23 +3559,47 @@ std::vector<std::array<double, 2>> normalize_closed_points(
     return normalized;
 }
 
-std::vector<RoundedCorner> rounded_polygon_corners(
+std::vector<RoundedCorner> rounded_polygon_corners_radii(
     const std::vector<std::array<double, 2>>& raw_points,
-    double radius,
+    const std::vector<double>& raw_radii,
     const std::string& op
 ) {
     std::vector<std::array<double, 2>> points = normalize_closed_points(raw_points, op);
-    double requested_radius = std::abs(radius);
+    std::size_t count = points.size();
+    if (raw_radii.size() != count) {
+        throw EvalError(
+            op + " :radii expects " + std::to_string(count) + " values to match vertices, got " +
+            std::to_string(raw_radii.size())
+        );
+    }
+    bool any_positive = false;
+    for (double r : raw_radii) {
+        if (r > 1.0e-12) {
+            any_positive = true;
+            break;
+        }
+    }
     std::vector<RoundedCorner> corners;
-    corners.reserve(points.size());
-    if (requested_radius <= 1.0e-12) {
+    corners.reserve(count);
+    if (!any_positive) {
         for (const auto& point : points) {
             corners.push_back({point, point, point, false});
         }
         return corners;
     }
 
-    std::size_t count = points.size();
+    std::vector<double> edge_lens(count, 0.0);
+    for (std::size_t i = 0; i < count; ++i) {
+        edge_lens[i] = distance2(points[i], points[(i + 1) % count]);
+        if (edge_lens[i] <= 1.0e-12) {
+            throw EvalError(op + " got a zero-length edge");
+        }
+    }
+
+    std::vector<std::array<double, 2>> in_dirs(count);
+    std::vector<std::array<double, 2>> out_dirs(count);
+    std::vector<double> thetas(count, 0.0);
+    std::vector<double> desired_t(count, 0.0);
     for (std::size_t index = 0; index < count; ++index) {
         auto prev = points[(index + count - 1) % count];
         auto curr = points[index];
@@ -3509,30 +3608,46 @@ std::vector<RoundedCorner> rounded_polygon_corners(
         auto out_vec = sub2(next, curr);
         double len_in = length2(in_vec);
         double len_out = length2(out_vec);
-        if (len_in <= 1.0e-12 || len_out <= 1.0e-12) {
-            throw EvalError(op + " got a zero-length edge");
-        }
-        auto in_dir = mul2(in_vec, 1.0 / len_in);
-        auto out_dir = mul2(out_vec, 1.0 / len_out);
-        double dot = std::clamp(dot2(in_dir, out_dir), -1.0, 1.0);
+        in_dirs[index] = mul2(in_vec, 1.0 / len_in);
+        out_dirs[index] = mul2(out_vec, 1.0 / len_out);
+        double dot = std::clamp(dot2(in_dirs[index], out_dirs[index]), -1.0, 1.0);
         double theta = std::acos(dot);
+        thetas[index] = theta;
         double tan_half = theta > 1.0e-12 ? std::tan(theta / 2.0) : 0.0;
-        auto bisector = add2(in_dir, out_dir);
+        double req_r = std::max(0.0, raw_radii[index]);
+        if (req_r > 1.0e-12 && tan_half > 1.0e-12 && std::abs(M_PI - theta) > 1.0e-6) {
+            desired_t[index] = req_r / tan_half;
+        }
+    }
+
+    std::vector<double> edge_scales(count, 1.0);
+    for (std::size_t i = 0; i < count; ++i) {
+        double sum = desired_t[i] + desired_t[(i + 1) % count];
+        if (sum > edge_lens[i] && sum > 1.0e-12) {
+            edge_scales[i] = edge_lens[i] / sum;
+        }
+    }
+
+    for (std::size_t index = 0; index < count; ++index) {
+        auto curr = points[index];
+        double scale = std::min(edge_scales[(index + count - 1) % count], edge_scales[index]);
+        double tangent = desired_t[index] * scale;
+        if (tangent <= 1.0e-12) {
+            corners.push_back({curr, curr, curr, false});
+            continue;
+        }
+        double theta = thetas[index];
+        double corner_radius = tangent * std::tan(theta / 2.0);
+        auto bisector = add2(in_dirs[index], out_dirs[index]);
         double bisector_len = length2(bisector);
-        if (tan_half <= 1.0e-12 || bisector_len <= 1.0e-12) {
+        if (bisector_len <= 1.0e-12 || corner_radius <= 1.0e-12) {
             corners.push_back({curr, curr, curr, false});
             continue;
         }
-        double corner_radius = std::min(requested_radius, std::min(len_in, len_out) * tan_half);
-        if (corner_radius <= 1.0e-12) {
-            corners.push_back({curr, curr, curr, false});
-            continue;
-        }
-        double tangent = corner_radius / tan_half;
         bisector = mul2(bisector, 1.0 / bisector_len);
         double center_dist = corner_radius / std::sin(theta / 2.0);
-        auto p_in = add2(curr, mul2(in_dir, tangent));
-        auto p_out = add2(curr, mul2(out_dir, tangent));
+        auto p_in = add2(curr, mul2(in_dirs[index], tangent));
+        auto p_out = add2(curr, mul2(out_dirs[index], tangent));
         auto center = add2(curr, mul2(bisector, center_dist));
         auto mid_dir = sub2(curr, center);
         double mid_len = length2(mid_dir);
@@ -3546,14 +3661,18 @@ std::vector<RoundedCorner> rounded_polygon_corners(
     return corners;
 }
 
-TopoDS_Shape make_rounded_polygon_face(const std::vector<std::array<double, 2>>& points, double radius) {
-    std::vector<RoundedCorner> corners = rounded_polygon_corners(points, radius, "rounded-polygon");
+TopoDS_Shape make_rounded_polygon_face_radii(
+    const std::vector<std::array<double, 2>>& points,
+    const std::vector<double>& radii,
+    const std::string& op
+) {
+    std::vector<RoundedCorner> corners = rounded_polygon_corners_radii(points, radii, op);
     bool any_rounded = false;
     for (const auto& corner : corners) {
         any_rounded = any_rounded || corner.rounded;
     }
     if (!any_rounded) {
-        return make_polygon_face(normalize_closed_points(points, "rounded-polygon"));
+        return make_polygon_face(normalize_closed_points(points, op));
     }
     BRepBuilderAPI_MakeWire wire_builder;
     for (std::size_t index = 0; index < corners.size(); ++index) {
@@ -3574,6 +3693,12 @@ TopoDS_Shape make_rounded_polygon_face(const std::vector<std::array<double, 2>>&
         }
     }
     return BRepBuilderAPI_MakeFace(wire_builder.Wire()).Shape();
+}
+
+TopoDS_Shape make_rounded_polygon_face(const std::vector<std::array<double, 2>>& points, double radius) {
+    std::vector<std::array<double, 2>> normalized = normalize_closed_points(points, "rounded-polygon");
+    std::vector<double> radii(normalized.size(), std::abs(radius));
+    return make_rounded_polygon_face_radii(normalized, radii, "rounded-polygon");
 }
 
 TopoDS_Shape make_box(double width, double depth, double height, const std::array<AlignMode, 3>& align) {
@@ -3674,17 +3799,66 @@ TopoDS_Shape make_wedge(
 
 TopoDS_Shape compound_shapes(const std::vector<TopoDS_Shape>& shapes);
 
+TopoDS_Face ensure_face_normal_along(TopoDS_Face face, const gp_Dir& target_dir) {
+    double u_min = 0.0, u_max = 0.0, v_min = 0.0, v_max = 0.0;
+    BRepTools::UVBounds(face, u_min, u_max, v_min, v_max);
+    if (!std::isfinite(u_min) || !std::isfinite(u_max) ||
+        !std::isfinite(v_min) || !std::isfinite(v_max)) {
+        return face;
+    }
+    BRepAdaptor_Surface surface(face);
+    gp_Pnt point;
+    gp_Vec du, dv;
+    surface.D1((u_min + u_max) / 2.0, (v_min + v_max) / 2.0, point, du, dv);
+    gp_Vec normal = du.Crossed(dv);
+    if (normal.Magnitude() <= 1.0e-9) {
+        return face;
+    }
+    if (face.Orientation() == TopAbs_REVERSED) {
+        normal.Reverse();
+    }
+    if (normal.Dot(gp_Vec(target_dir)) < 0.0) {
+        face.Reverse();
+    }
+    return face;
+}
+
+gp_Dir detect_extrude_direction(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer fe(shape, TopAbs_FACE); fe.More(); fe.Next()) {
+        const TopoDS_Face face = TopoDS::Face(fe.Current());
+        BRepAdaptor_Surface surf(face, Standard_False);
+        if (surf.GetType() == GeomAbs_Plane) {
+            gp_Dir dir = surf.Plane().Axis().Direction();
+            if (face.Orientation() == TopAbs_REVERSED) {
+                dir.Reverse();
+            }
+            // Keep XY sketches extruding along +Z even if a 2D boolean reversed face orientation.
+            if (std::abs(dir.X()) < 1.0e-6 && std::abs(dir.Y()) < 1.0e-6 && dir.Z() < 0.0) {
+                return gp_Dir(0, 0, 1);
+            }
+            return dir;
+        }
+    }
+    return gp_Dir(0, 0, 1);
+}
+
 TopoDS_Shape extrude_shape(const TopoDS_Shape& input_shape, double height, bool symmetric) {
     TopoDS_Shape shape = input_shape;
+    const gp_Dir extrude_dir = detect_extrude_direction(shape);
+    const gp_Vec extrude_vec(
+        extrude_dir.X() * height,
+        extrude_dir.Y() * height,
+        extrude_dir.Z() * height
+    );
     if (symmetric) {
         gp_Trsf center_trsf;
-        center_trsf.SetTranslation(gp_Vec(0, 0, -height / 2.0));
+        center_trsf.SetTranslation(extrude_vec * (-0.5));
         shape = BRepBuilderAPI_Transform(shape, center_trsf, true).Shape();
     }
-    // Multi-region profiles (glyph text, SVG artwork soup) arrive as compounds
-    // whose faces may overlap. Prism of the raw compound keeps the overlapping
-    // solids side by side and poisons downstream booleans; extrude per face
-    // and fuse the prisms into one valid solid instead (build123d parity).
+    // Multi-region profiles (glyph text, SVG artwork soup, 2D booleans) arrive
+    // as compounds whose faces may overlap. Prism of the raw compound keeps the
+    // overlapping solids side by side and poisons downstream booleans; extrude
+    // per face and fuse the prisms into one valid solid instead (build123d parity).
     std::vector<TopoDS_Shape> profile_faces;
     if (shape.ShapeType() == TopAbs_COMPOUND) {
         for (TopExp_Explorer face_explorer(shape, TopAbs_FACE); face_explorer.More();
@@ -3693,11 +3867,6 @@ TopoDS_Shape extrude_shape(const TopoDS_Shape& input_shape, double height, bool 
         }
     }
     if (profile_faces.size() > 1) {
-        // Merge overlapping regions in 2D before extruding: fusing overlapping
-        // *prisms* leaves coincident-but-unshared seam edges in the coplanar
-        // cap faces (hairline non-manifold cracks in the STL). Fusing the
-        // planar faces first and unifying the seam (build123d `clean` parity)
-        // gives each merged region a single clean cap.
         TopoDS_Shape merged = profile_faces.front();
         for (std::size_t face_index = 1; face_index < profile_faces.size(); ++face_index) {
             BRepAlgoAPI_Fuse region_fuse(merged, profile_faces[face_index]);
@@ -3714,28 +3883,27 @@ TopoDS_Shape extrude_shape(const TopoDS_Shape& input_shape, double height, bool 
         for (TopExp_Explorer region_explorer(merged, TopAbs_FACE); region_explorer.More();
              region_explorer.Next()) {
             region_faces.push_back(
-                ensure_face_normal_up(TopoDS::Face(region_explorer.Current())));
+                ensure_face_normal_along(TopoDS::Face(region_explorer.Current()), extrude_dir));
         }
         if (region_faces.empty()) {
             throw EvalError("extrude found no faces in multi-region profile");
         }
-        // After the 2D merge the regions are disjoint (overlaps were fused in
-        // the plane). Keep the prisms as a compound: a boolean fuse of the
-        // disjoint prisms rebuilds every face and leaves cap/wall boundary
-        // edges duplicated instead of shared — later transforms drift the
-        // duplicates a few ULPs apart and the STL grows hairline non-manifold
-        // cracks along entire glyph outlines.
         std::vector<TopoDS_Shape> prisms;
         prisms.reserve(region_faces.size());
         for (const auto& region_face : region_faces) {
-            prisms.push_back(BRepPrimAPI_MakePrism(region_face, gp_Vec(0, 0, height)).Shape());
+            prisms.push_back(BRepPrimAPI_MakePrism(region_face, extrude_vec).Shape());
         }
         if (prisms.size() == 1) {
             return prisms.front();
         }
         return compound_shapes(prisms);
     }
-    return BRepPrimAPI_MakePrism(shape, gp_Vec(0, 0, height)).Shape();
+    if (shape.ShapeType() == TopAbs_FACE) {
+        shape = ensure_face_normal_along(TopoDS::Face(shape), extrude_dir);
+    } else if (profile_faces.size() == 1) {
+        shape = ensure_face_normal_along(TopoDS::Face(profile_faces.front()), extrude_dir);
+    }
+    return BRepPrimAPI_MakePrism(shape, extrude_vec).Shape();
 }
 
 TopoDS_Shape revolve_shape(const TopoDS_Shape& shape, double angle_degrees) {
@@ -6461,10 +6629,16 @@ SlotValue evaluate_command(
 
     if (!command.keywords.empty() && op != "box" && op != "sphere" && op != "cylinder" &&
         op != "cone" && op != "torus" && op != "wedge" && op != "profile" &&
+        op != "circle" && op != "ellipse" && op != "rectangle" && op != "rounded-rect" &&
+        op != "rounded-polygon" && op != "polygon" && op != "slot-overall" && op != "slot-arc" &&
         op != "extrude" && op != "plane" && op != "clip-box" && op != "clip-plane" && op != "fillet" &&
         op != "chamfer" && op != "shell" && op != "bspline" && op != "sweep" &&
         op != "draft" && op != "path-frame" && op != "location") {
         throw EvalError(op + " keywords unsupported yet");
+    }
+
+    if (op == "empty") {
+        return SlotValue::empty_value();
     }
 
     if (op == "box") {
@@ -6496,44 +6670,72 @@ SlotValue evaluate_command(
     if (op == "rectangle") {
         const double width = require_number_arg(command.args, 0, op);
         const double height = require_number_arg(command.args, 1, op);
-        return make_polygon_face({
-            {-width / 2.0, -height / 2.0},
-            {width / 2.0, -height / 2.0},
-            {width / 2.0, height / 2.0},
-            {-width / 2.0, height / 2.0},
-        });
+        return apply_optional_plane(
+            make_polygon_face({
+                {-width / 2.0, -height / 2.0},
+                {width / 2.0, -height / 2.0},
+                {width / 2.0, height / 2.0},
+                {-width / 2.0, height / 2.0},
+            }),
+            command,
+            op
+        );
     }
     if (op == "ellipse") {
-        return SlotValue::shape_value(make_ellipse_face(
-            require_number_arg(command.args, 0, op),
-            require_number_arg(command.args, 1, op)
+        return SlotValue::shape_value(apply_optional_plane(
+            make_ellipse_face(
+                require_number_arg(command.args, 0, op),
+                require_number_arg(command.args, 1, op)
+            ),
+            command,
+            op
         ));
     }
     if (op == "slot-overall") {
-        return SlotValue::shape_value(make_slot_face(
-            require_number_arg(command.args, 0, op),
-            require_number_arg(command.args, 1, op)
+        return SlotValue::shape_value(apply_optional_plane(
+            make_slot_face(
+                require_number_arg(command.args, 0, op),
+                require_number_arg(command.args, 1, op)
+            ),
+            command,
+            op
         ));
     }
     if (op == "slot-arc") {
-        return SlotValue::shape_value(make_slot_arc_face(
-            require_number_arg(command.args, 0, op),
-            require_number_arg(command.args, 1, op),
-            require_number_arg(command.args, 2, op),
-            require_number_arg(command.args, 3, op)
+        return SlotValue::shape_value(apply_optional_plane(
+            make_slot_arc_face(
+                require_number_arg(command.args, 0, op),
+                require_number_arg(command.args, 1, op),
+                require_number_arg(command.args, 2, op),
+                require_number_arg(command.args, 3, op)
+            ),
+            command,
+            op
         ));
     }
     if (op == "circle") {
-        return make_circle_face(require_number_arg(command.args, 0, op));
+        return apply_optional_plane(
+            make_circle_face(require_number_arg(command.args, 0, op)),
+            command,
+            op
+        );
     }
     if (op == "rounded-rect") {
-        return make_rounded_rect_face(require_number_arg(command.args, 0, op),
-                                      require_number_arg(command.args, 1, op),
-                                      require_number_arg(command.args, 2, op));
+        const double width = require_number_arg(command.args, 0, op);
+        const double height = require_number_arg(command.args, 1, op);
+        auto radii = parse_radii_keyword(command, op);
+        TopoDS_Shape face = radii.has_value()
+            ? make_rounded_rect_face_radii(width, height, *radii)
+            : make_rounded_rect_face(width, height, require_number_arg(command.args, 2, op));
+        return apply_optional_plane(face, command, op);
     }
     if (op == "rounded-polygon") {
-        return make_rounded_polygon_face(require_point2_list(command.args, 0, op),
-                                         require_number_arg(command.args, 1, op));
+        auto points = require_point2_list(command.args, 0, op);
+        auto radii = parse_radii_keyword(command, op);
+        TopoDS_Shape face = radii.has_value()
+            ? make_rounded_polygon_face_radii(points, *radii, op)
+            : make_rounded_polygon_face(points, require_number_arg(command.args, 1, op));
+        return apply_optional_plane(face, command, op);
     }
     if (op == "polygon") {
         if (command.args.empty() || command.args[0].kind != Arg::Kind::List) {
@@ -6543,7 +6745,7 @@ SlotValue evaluate_command(
         for (const Arg& arg : command.args[0].list_value) {
             points.push_back(require_point2_arg(arg, op));
         }
-        return make_polygon_face(points);
+        return apply_optional_plane(make_polygon_face(points), command, op);
     }
     if (op == "profile") {
         ProfileRefs refs = profile_refs(command);
@@ -6553,14 +6755,14 @@ SlotValue evaluate_command(
             outer_shapes.push_back(lookup_shape(slots, ref, op));
         }
         if (refs.soup) {
-            return make_faces_from_wire_soup(outer_shapes);
+            return apply_optional_plane(make_faces_from_wire_soup(outer_shapes), command, op);
         }
         std::vector<TopoDS_Shape> hole_shapes;
         hole_shapes.reserve(refs.holes.size());
         for (std::uint64_t ref : refs.holes) {
             hole_shapes.push_back(lookup_shape(slots, ref, op));
         }
-        return make_profile_face(outer_shapes, hole_shapes);
+        return apply_optional_plane(make_profile_face(outer_shapes, hole_shapes), command, op);
     }
     if (op == "make-face") {
         if (command.args.size() != 1) {
@@ -6700,13 +6902,24 @@ SlotValue evaluate_command(
     if (op == "extrude") {
         bool symmetric = false;
         for (const auto& keyword : command.keywords) {
-            if (keyword.name != "symmetric" || keyword.value.kind != Arg::Kind::Boolean) {
-                throw EvalError(op + " only supports boolean :symmetric");
+            if (keyword.name == "symmetric") {
+                if (keyword.value.kind != Arg::Kind::Boolean) {
+                    throw EvalError(op + " :symmetric expects a boolean");
+                }
+                symmetric = keyword.value.bool_value;
+            } else if (keyword.name == "plane") {
+                (void)parse_plane_keyword(command, op);
+            } else {
+                throw EvalError(op + " only supports :symmetric and :plane");
             }
-            symmetric = keyword.value.bool_value;
         }
+        const SlotValue& input = get_ref_slot(0);
+        if (input.kind == SlotValue::Kind::Empty) {
+            return SlotValue::empty_value();
+        }
+        TopoDS_Shape sketch = apply_optional_plane(get_ref_shape(0), command, op);
         return extrude_shape(
-            get_ref_shape(0), require_number_arg(command.args, 1, op), symmetric
+            sketch, require_number_arg(command.args, 1, op), symmetric
         );
     }
     if (op == "revolve") {
@@ -8687,6 +8900,9 @@ std::vector<ShapeRecord> evaluate_plan(
         }
         auto root = slots[part_index].find(part.root);
         if (root == slots[part_index].end()) throw EvalError("missing root shape for part `" + part.part_id + "`");
+        if (root->second.kind == SlotValue::Kind::Empty) {
+            continue;
+        }
         if (root->second.kind == SlotValue::Kind::Frame) {
             throw EvalError("root slot for part `" + part.part_id + "` is not geometry");
         }
@@ -8708,6 +8924,9 @@ std::vector<ShapeRecord> evaluate_plan(
                     "missing authored binding slot " + std::to_string(binding.slot) +
                     " (`" + binding.name + "`) in part `" + part.part_id + "`");
             }
+            if (authored->second.kind == SlotValue::Kind::Empty) {
+                continue;
+            }
             if (authored->second.kind != SlotValue::Kind::Shape) {
                 throw EvalError(
                     "authored binding `" + binding.name + "` in part `" + part.part_id +
@@ -8721,7 +8940,10 @@ std::vector<ShapeRecord> evaluate_plan(
             builder.MakeCompound(authored_payload);
             builder.Add(authored_payload, root->second.shape);
             for (const Part::AuthoredBinding& binding : part.authored_bindings) {
-                builder.Add(authored_payload, slots[part_index].at(binding.slot).shape);
+                const SlotValue& bound_slot = slots[part_index].at(binding.slot);
+                if (bound_slot.kind == SlotValue::Kind::Shape) {
+                    builder.Add(authored_payload, bound_slot.shape);
+                }
             }
             write_cached_shape(
                 cache_transaction->staging_root(), "authored-parts",
@@ -8734,6 +8956,9 @@ std::vector<ShapeRecord> evaluate_plan(
                 root->second, context);
         }
         parts.push_back(std::move(record));
+    }
+    if (parts.empty()) {
+        throw EvalError("Model produced no non-empty geometry parts");
     }
     return parts;
 }

@@ -950,6 +950,18 @@ fn scan_params_clause(entries: &[ExprKind], scan: &mut ModelScan) {
     }
 }
 
+fn collect_relation_operand_keys(operand: &ExprKind, keys: &mut BTreeSet<String>) {
+    if let Some(name) = expr_identifier(operand) {
+        keys.insert(name);
+        return;
+    }
+    if let Ok(items) = expr_list_items(operand, "relation operand") {
+        for arg in items.iter().skip(1) {
+            collect_relation_operand_keys(arg, keys);
+        }
+    }
+}
+
 fn collect_relation_keys(relations: &ExprKind, keys: &mut BTreeSet<String>) {
     let Ok(items) = expr_list_items(relations, "relations") else {
         return;
@@ -959,9 +971,7 @@ fn collect_relation_keys(relations: &ExprKind, keys: &mut BTreeSet<String>) {
             continue;
         };
         for operand in operands.iter().skip(1) {
-            if let Some(name) = expr_identifier(operand) {
-                keys.insert(name);
-            }
+            collect_relation_operand_keys(operand, keys);
         }
     }
 }

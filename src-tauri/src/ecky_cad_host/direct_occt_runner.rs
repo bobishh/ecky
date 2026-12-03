@@ -1885,6 +1885,15 @@ fn runner_command_supported(command: &OcctCommand) -> bool {
         OcctOp::Cone => runner_primitive_align_keywords_supported(command, 3),
         OcctOp::Torus => runner_primitive_align_keywords_supported(command, 2),
         OcctOp::Wedge => runner_primitive_align_keywords_supported(command, 7),
+        OcctOp::Circle
+        | OcctOp::Ellipse
+        | OcctOp::Slot
+        | OcctOp::SlotArc
+        | OcctOp::Rectangle
+        | OcctOp::Polygon => runner_sketch_plane_keywords_supported(command),
+        OcctOp::RoundedRectangle | OcctOp::RoundedPolygon => {
+            runner_rounded_sketch_keywords_supported(command)
+        }
         OcctOp::Profile => runner_profile_keywords_supported(command),
         OcctOp::Extrude => runner_extrude_keywords_supported(command),
         OcctOp::Plane => runner_plane_keywords_supported(command),
@@ -1901,18 +1910,67 @@ fn runner_command_supported(command: &OcctCommand) -> bool {
     }
 }
 
+fn runner_plane_arg_supported(arg: &OcctArg) -> bool {
+    match arg {
+        OcctArg::Symbol(plane) | OcctArg::Text(plane) => {
+            matches!(
+                plane.trim().to_ascii_lowercase().as_str(),
+                "xy" | "yz" | "xz"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn runner_radii_arg_supported(arg: &OcctArg) -> bool {
+    match arg {
+        OcctArg::Point2(_) | OcctArg::Point3(_) => true,
+        OcctArg::List(items) => {
+            !items.is_empty() && items.iter().all(|item| matches!(item, OcctArg::Number(_)))
+        }
+        _ => false,
+    }
+}
+
+fn runner_sketch_plane_keywords_supported(command: &OcctCommand) -> bool {
+    command.keywords.iter().all(|keyword| {
+        keyword.name == "plane"
+            && keyword.selector_payload().is_none()
+            && runner_plane_arg_supported(keyword.source_arg())
+    })
+}
+
+fn runner_rounded_sketch_keywords_supported(command: &OcctCommand) -> bool {
+    command.keywords.iter().all(|keyword| {
+        if keyword.selector_payload().is_some() {
+            return false;
+        }
+        match keyword.name.as_str() {
+            "radii" => runner_radii_arg_supported(keyword.source_arg()),
+            "plane" => runner_plane_arg_supported(keyword.source_arg()),
+            _ => false,
+        }
+    })
+}
+
 fn runner_extrude_keywords_supported(command: &OcctCommand) -> bool {
     if command.args.len() != 2
         || !matches!(command.args[0], OcctArg::Ref(_))
         || !matches!(command.args[1], OcctArg::Number(_))
-        || command.keywords.len() != 1
+        || command.keywords.is_empty()
     {
         return false;
     }
-    let keyword = &command.keywords[0];
-    keyword.name == "symmetric"
-        && keyword.selector_payload().is_none()
-        && matches!(keyword.source_arg(), OcctArg::Boolean(_))
+    command.keywords.iter().all(|keyword| {
+        if keyword.selector_payload().is_some() {
+            return false;
+        }
+        match keyword.name.as_str() {
+            "symmetric" => matches!(keyword.source_arg(), OcctArg::Boolean(_)),
+            "plane" => runner_plane_arg_supported(keyword.source_arg()),
+            _ => false,
+        }
+    })
 }
 
 /// The runner's `draft_shape` honours a single `:neutral-z` (or `:neutral_z`)
@@ -1993,6 +2051,11 @@ fn runner_profile_keywords_supported(command: &OcctCommand) -> bool {
             }
             "fill-rule" => {
                 if !matches!(keyword.source_arg(), OcctArg::Text(_)) {
+                    return false;
+                }
+            }
+            "plane" => {
+                if !runner_plane_arg_supported(keyword.source_arg()) {
                     return false;
                 }
             }
@@ -2332,6 +2395,7 @@ fn runner_op_supported(op: OcctOp) -> bool {
             | OcctOp::Profile
             | OcctOp::MakeFace
             | OcctOp::ImportStl
+            | OcctOp::Empty
             | OcctOp::ImportStep
             | OcctOp::ImportProfile
             | OcctOp::Solidify
@@ -2633,6 +2697,7 @@ fn runner_op_token(op: OcctOp) -> &'static str {
         OcctOp::Profile => "profile",
         OcctOp::MakeFace => "make-face",
         OcctOp::ImportStl => "import-stl",
+        OcctOp::Empty => "empty",
         OcctOp::ImportStep => "import-step",
         OcctOp::ImportProfile => "import-profile",
         OcctOp::Extrude => "extrude",

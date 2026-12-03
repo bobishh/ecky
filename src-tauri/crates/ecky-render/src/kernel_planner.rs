@@ -418,6 +418,7 @@ fn operation_token(operation: &CoreOperation) -> String {
         CoreOperation::Primitive(CorePrimitive::Text) => "text",
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg",
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl",
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty",
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union",
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference",
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection",

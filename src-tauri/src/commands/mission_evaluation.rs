@@ -132,6 +132,14 @@ fn canonical_relation_operand(
             .cloned()
             .unwrap_or_else(|| "param?".into()),
         CoreRelationOperand::Number(value) => format!("{value:?}"),
+        CoreRelationOperand::Expr { op, args } => {
+            let rendered = args
+                .iter()
+                .map(|arg| canonical_relation_operand(arg, params))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("({} {})", op.as_str(), rendered)
+        }
     }
 }
 

@@ -91,6 +91,7 @@ fn known_op_names() -> Vec<&'static str> {
         CorePrimitive::Text,
         CorePrimitive::Svg,
         CorePrimitive::Stl,
+        CorePrimitive::Empty,
     ];
     names.extend(primitives.map(|p| core_operation_name(&CoreOperation::Primitive(p))));
 
@@ -190,6 +191,7 @@ fn core_operation_name(op: &CoreOperation) -> &'static str {
         CoreOperation::Primitive(CorePrimitive::Text) => "text",
         CoreOperation::Primitive(CorePrimitive::Svg) => "svg",
         CoreOperation::Primitive(CorePrimitive::Stl) => "import-stl",
+        CoreOperation::Primitive(CorePrimitive::Empty) => "empty",
         CoreOperation::Boolean(CoreBooleanOp::Union) => "union",
         CoreOperation::Boolean(CoreBooleanOp::Difference) => "difference",
         CoreOperation::Boolean(CoreBooleanOp::Intersection) => "intersection",

@@ -513,27 +513,73 @@ pub(super) fn rounded_rectangle_points(
     radius: f64,
     segments: usize,
 ) -> Vec<[f64; 2]> {
-    let r = radius.min(width / 2.0).min(height / 2.0);
-    let mut points = Vec::new();
+    rounded_rectangle_points_radii(width, height, [radius, radius, radius, radius], segments)
+}
 
-    let centers = [
-        [width / 2.0 - r, height / 2.0 - r],
-        [-width / 2.0 + r, height / 2.0 - r],
-        [-width / 2.0 + r, -height / 2.0 + r],
-        [width / 2.0 - r, -height / 2.0 + r],
-    ];
-
-    let angles = [(0.0, 90.0), (90.0, 180.0), (180.0, 270.0), (270.0, 360.0)];
-
+pub(super) fn rounded_rectangle_points_radii(
+    width: f64,
+    height: f64,
+    radii: [f64; 4],
+    segments: usize,
+) -> Vec<[f64; 2]> {
+    let w = width.abs();
+    let h = height.abs();
+    let hw = w / 2.0;
+    let hh = h / 2.0;
+    let mut r = radii.map(|v| v.max(0.0));
+    let edge_lengths = [w, h, w, h];
+    let mut edge_scales = [1.0f64; 4];
     for i in 0..4 {
-        let center = centers[i];
-        let (start, end) = angles[i];
-        for j in 0..=segments {
-            let a = (start + (end - start) * j as f64 / segments as f64).to_radians();
-            points.push([center[0] + r * a.cos(), center[1] + r * a.sin()]);
+        let sum = r[i] + r[(i + 1) % 4];
+        if sum > edge_lengths[i] && sum > 1e-12 {
+            edge_scales[i] = edge_lengths[i] / sum;
         }
     }
+    for i in 0..4 {
+        let scale = edge_scales[(i + 3) % 4].min(edge_scales[i]);
+        r[i] *= scale;
+    }
 
+    // Order: BL (0), BR (1), TR (2), TL (3)
+    let corners = [
+        ([-hw, -hh], [hw, hh], 180.0, 270.0, [1.0, 1.0]),
+        ([hw, -hh], [-hw, hh], 270.0, 360.0, [-1.0, 1.0]),
+        ([hw, hh], [-hw, -hh], 0.0, 90.0, [-1.0, -1.0]),
+        ([-hw, hh], [hw, -hh], 90.0, 180.0, [1.0, -1.0]),
+    ];
+    let seg = segments.max(2);
+    let mut points = Vec::new();
+    for (i, (corner, _, start, end, sign)) in corners.iter().enumerate() {
+        let cr = r[i];
+        if cr <= 1e-9 {
+            points.push(*corner);
+        } else {
+            let cx = corner[0] + sign[0] * cr;
+            let cy = corner[1] + sign[1] * cr;
+            for j in 0..=seg {
+                let a = (start + (end - start) * j as f64 / seg as f64).to_radians();
+                points.push([cx + cr * a.cos(), cy + cr * a.sin()]);
+            }
+        }
+    }
+    points
+}
+
+pub(super) fn slot_overall_points(length: f64, width: f64, segments: usize) -> Vec<[f64; 2]> {
+    let w = width.abs();
+    let l = length.abs().max(w);
+    let r = w / 2.0;
+    let half = (l - w) / 2.0;
+    let seg = segments.max(8);
+    let mut points = Vec::with_capacity(2 * (seg + 1));
+    for i in 0..=seg {
+        let a = (-90.0 + 180.0 * i as f64 / seg as f64).to_radians();
+        points.push([half + r * a.cos(), r * a.sin()]);
+    }
+    for i in 0..=seg {
+        let a = (90.0 + 180.0 * i as f64 / seg as f64).to_radians();
+        points.push([-half + r * a.cos(), r * a.sin()]);
+    }
     points
 }
 
@@ -543,42 +589,88 @@ pub(super) fn rounded_polygon_points(
     segments: usize,
 ) -> AppResult<LoopPoints> {
     let base = normalize_loop_points(points, "`rounded-polygon`")?;
-    if radius <= 0.0 {
+    let radii = vec![radius; base.len()];
+    rounded_polygon_points_radii(&base, &radii, segments)
+}
+
+pub(super) fn rounded_polygon_points_radii(
+    points: &[[f64; 2]],
+    radii: &[f64],
+    segments: usize,
+) -> AppResult<LoopPoints> {
+    let base = normalize_loop_points(points, "`rounded-polygon`")?;
+    if radii.len() != base.len() {
+        return Err(validation(format!(
+            "`rounded-polygon` `:radii` expected {} values to match {} vertices, got {}.",
+            base.len(),
+            base.len(),
+            radii.len()
+        )));
+    }
+    if radii.iter().all(|&r| r <= 0.0) {
         return Ok(base);
     }
 
+    let n = base.len();
     let segment_count = segments.max(2);
-    let mut rounded = Vec::new();
     let polygon_area = signed_area(&base);
     let ccw = polygon_area >= 0.0;
 
-    for index in 0..base.len() {
-        let prev = base[(index + base.len() - 1) % base.len()];
+    let mut edge_lens = vec![0.0f64; n];
+    for i in 0..n {
+        edge_lens[i] = distance2(base[i], base[(i + 1) % n]);
+    }
+    let mut desired_offsets = vec![0.0f64; n];
+    let mut interior_angles = vec![0.0f64; n];
+    let mut incomings = vec![[0.0f64; 2]; n];
+    let mut outgoings = vec![[0.0f64; 2]; n];
+
+    for i in 0..n {
+        let prev = base[(i + n - 1) % n];
+        let curr = base[i];
+        let next = base[(i + 1) % n];
+        let incoming = normalize2([prev[0] - curr[0], prev[1] - curr[1]]);
+        let outgoing = normalize2([next[0] - curr[0], next[1] - curr[1]]);
+        incomings[i] = incoming;
+        outgoings[i] = outgoing;
+        let req_r = radii[i].max(0.0);
+        if req_r <= 1e-9
+            || edge_lens[(i + n - 1) % n] <= f64::EPSILON
+            || edge_lens[i] <= f64::EPSILON
+        {
+            continue;
+        }
+        let dot = (incoming[0] * outgoing[0] + incoming[1] * outgoing[1]).clamp(-1.0, 1.0);
+        let theta = dot.acos();
+        interior_angles[i] = theta;
+        let tan_half = (theta * 0.5).tan();
+        if theta <= 1e-4 || (std::f64::consts::PI - theta).abs() <= 1e-4 || tan_half <= 1e-9 {
+            continue;
+        }
+        desired_offsets[i] = req_r / tan_half;
+    }
+
+    let mut edge_scales = vec![1.0f64; n];
+    for i in 0..n {
+        let sum = desired_offsets[i] + desired_offsets[(i + 1) % n];
+        if sum > edge_lens[i] && sum > 1e-12 {
+            edge_scales[i] = edge_lens[i] / sum;
+        }
+    }
+
+    let mut rounded = Vec::new();
+    for index in 0..n {
         let current = base[index];
-        let next = base[(index + 1) % base.len()];
-
-        let incoming = normalize2([prev[0] - current[0], prev[1] - current[1]]);
-        let outgoing = normalize2([next[0] - current[0], next[1] - current[1]]);
-        let incoming_len = distance2(prev, current);
-        let outgoing_len = distance2(current, next);
-        if incoming_len <= f64::EPSILON || outgoing_len <= f64::EPSILON {
-            continue;
-        }
-
-        let dot = ((-incoming[0] * outgoing[0]) + (-incoming[1] * outgoing[1])).clamp(-1.0, 1.0);
-        let interior_angle = dot.acos();
-        if interior_angle <= 1e-4 || (std::f64::consts::PI - interior_angle).abs() <= 1e-4 {
+        let scale = edge_scales[(index + n - 1) % n].min(edge_scales[index]);
+        let offset = desired_offsets[index] * scale;
+        if offset <= 1e-9 {
             rounded.push(current);
             continue;
         }
-
-        let offset = (radius / (interior_angle * 0.5).tan())
-            .min(incoming_len * 0.5)
-            .min(outgoing_len * 0.5);
-        if offset <= f64::EPSILON {
-            rounded.push(current);
-            continue;
-        }
+        let theta = interior_angles[index];
+        let corner_r = offset * (theta * 0.5).tan();
+        let incoming = incomings[index];
+        let outgoing = outgoings[index];
 
         let start = [
             current[0] + incoming[0] * offset,
@@ -588,36 +680,44 @@ pub(super) fn rounded_polygon_points(
             current[0] + outgoing[0] * offset,
             current[1] + outgoing[1] * offset,
         ];
-        let bisector = normalize2([(-incoming[0]) + outgoing[0], (-incoming[1]) + outgoing[1]]);
-        let center_distance = radius / (interior_angle * 0.5).sin();
-        let turn = (outgoing[0] - (-incoming[0])) * (outgoing[1] + incoming[1]);
-        let center_sign = if ccw { 1.0 } else { -1.0 };
-        let adjusted_bisector = if bisector == [0.0, 0.0] || !turn.is_finite() {
-            [-incoming[1] * center_sign, incoming[0] * center_sign]
-        } else {
-            bisector
-        };
+        let bisector = normalize2([incoming[0] + outgoing[0], incoming[1] + outgoing[1]]);
+        let center_distance = corner_r / (theta * 0.5).sin();
+        if bisector == [0.0, 0.0] || !center_distance.is_finite() {
+            rounded.push(current);
+            continue;
+        }
         let center = [
-            current[0] + adjusted_bisector[0] * center_distance,
-            current[1] + adjusted_bisector[1] * center_distance,
+            current[0] + bisector[0] * center_distance,
+            current[1] + bisector[1] * center_distance,
         ];
 
         let start_angle = (start[1] - center[1]).atan2(start[0] - center[0]);
         let end_angle = (end[1] - center[1]).atan2(end[0] - center[0]);
         let mut delta = end_angle - start_angle;
-        if ccw && delta <= 0.0 {
+        let cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
+        let right_turn = cross > 0.0;
+        if (ccw && !right_turn) || (!ccw && right_turn) {
+            if delta > 0.0 {
+                delta -= std::f64::consts::TAU;
+            }
+        } else if delta < 0.0 {
             delta += std::f64::consts::TAU;
-        } else if !ccw && delta >= 0.0 {
-            delta -= std::f64::consts::TAU;
+        }
+        if delta.abs() > std::f64::consts::PI {
+            if delta > 0.0 {
+                delta -= std::f64::consts::TAU;
+            } else {
+                delta += std::f64::consts::TAU;
+            }
         }
 
         rounded.push(start);
         for segment in 1..segment_count {
             let t = segment as f64 / segment_count as f64;
-            let theta = start_angle + delta * t;
+            let phi = start_angle + delta * t;
             rounded.push([
-                center[0] + radius * theta.cos(),
-                center[1] + radius * theta.sin(),
+                center[0] + corner_r * phi.cos(),
+                center[1] + corner_r * phi.sin(),
             ]);
         }
         rounded.push(end);
