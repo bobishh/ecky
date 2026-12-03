@@ -17,8 +17,15 @@ use std::time::{Duration, Instant};
 pub const PROJECT_FOLDER_DEBOUNCE: Duration = Duration::from_millis(800);
 pub const PROJECT_FOLDER_FALLBACK_POLL: Duration = Duration::from_secs(1);
 
-fn active_project_folder_render() -> &'static Mutex<Option<Arc<AtomicBool>>> {
-    static ACTIVE: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+#[derive(Clone)]
+struct ActiveProjectFolderRender {
+    folder: Option<PathBuf>,
+    expected_digest: Option<String>,
+    cancellation: Arc<AtomicBool>,
+}
+
+fn active_project_folder_render() -> &'static Mutex<Option<ActiveProjectFolderRender>> {
+    static ACTIVE: OnceLock<Mutex<Option<ActiveProjectFolderRender>>> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
 
@@ -32,11 +39,32 @@ struct ActiveProjectFolderRenderGuard {
 }
 
 impl ActiveProjectFolderRenderGuard {
+    #[cfg(test)]
     fn activate(cancellation: Arc<AtomicBool>) -> Self {
         active_project_folder_render()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(cancellation.clone());
+            .replace(ActiveProjectFolderRender {
+                folder: None,
+                expected_digest: None,
+                cancellation: cancellation.clone(),
+            });
+        Self { cancellation }
+    }
+
+    fn activate_for_folder(
+        folder: PathBuf,
+        expected_digest: String,
+        cancellation: Arc<AtomicBool>,
+    ) -> Self {
+        active_project_folder_render()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(ActiveProjectFolderRender {
+                folder: Some(folder),
+                expected_digest: Some(expected_digest),
+                cancellation: cancellation.clone(),
+            });
         Self { cancellation }
     }
 }
@@ -48,7 +76,7 @@ impl Drop for ActiveProjectFolderRenderGuard {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active
             .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &self.cancellation))
+            .is_some_and(|entry| Arc::ptr_eq(&entry.cancellation, &self.cancellation))
         {
             active.take();
         }
@@ -60,10 +88,54 @@ pub(crate) fn cancel_active_project_folder_render() -> bool {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    active.is_some_and(|cancellation| {
-        cancellation.store(true, Ordering::Release);
+    active.is_some_and(|entry| {
+        entry.cancellation.store(true, Ordering::Release);
         true
     })
+}
+
+fn cancel_active_project_folder_render_for_paths(paths: &[PathBuf]) -> bool {
+    let active = active_project_folder_render()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let Some(entry) = active else {
+        return false;
+    };
+    let (Some(folder), Some(expected_digest)) =
+        (entry.folder.as_ref(), entry.expected_digest.as_ref())
+    else {
+        entry.cancellation.store(true, Ordering::Release);
+        return true;
+    };
+    let canonical_folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+    let hits_active_folder = paths.iter().any(|path| {
+        if !is_project_source_path(path) {
+            return false;
+        }
+        let Some(parent) = path.parent() else {
+            return true;
+        };
+        let canonical_parent =
+            std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        canonical_parent == canonical_folder
+    });
+    if !hits_active_folder {
+        return false;
+    }
+    // Only cancel when the file bytes on disk actually changed; delayed macOS
+    // FSEvents / editor metadata touches for the same digest must not abort
+    // the active render.
+    let digest_changed = crate::project_mirror::read_project_source(folder)
+        .ok()
+        .flatten()
+        .map(|source| crate::project_mirror::source_digest(&source) != *expected_digest)
+        .unwrap_or(false);
+    if !digest_changed {
+        return false;
+    }
+    entry.cancellation.store(true, Ordering::Release);
+    true
 }
 
 fn is_project_source_path(path: &std::path::Path) -> bool {
@@ -375,13 +447,33 @@ pub async fn handle_project_folder_apply(
     let state_before = status.state;
     let expected_source_digest = crate::project_mirror::source_digest(&source);
 
+    let base_message_id = {
+        let conn = state.db.lock().await;
+        let head_is_error = status
+            .thread_head_message_id
+            .as_deref()
+            .and_then(|head_id| {
+                db::get_thread_message_version(&conn, &manifest.thread_id, head_id)
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|message| message.status == crate::contracts::MessageStatus::Error);
+        if head_is_error {
+            db::get_latest_successful_message_id_in_thread(&conn, &manifest.thread_id)
+                .map_err(|error| AppError::persistence(error.to_string()))?
+                .or_else(|| status.thread_head_message_id.clone())
+        } else {
+            status.thread_head_message_id.clone()
+        }
+    };
+
     let preview = Box::pin(handle_macro_preview_render(
         state,
         app,
         MacroReplaceRequest {
             identity: AgentIdentityOverride::default(),
             thread_id: Some(manifest.thread_id.clone()),
-            message_id: status.thread_head_message_id.clone(),
+            message_id: base_message_id,
             macro_code: source.clone(),
             macro_dialect: None,
             ui_spec: None,
@@ -598,7 +690,8 @@ pub enum ProjectFolderWatchEvent {
 /// fallback poll covers watcher setup failures, newly bound external folders,
 /// and backends that miss an event.
 pub struct ProjectFolderWatchTransport {
-    _watcher: Option<RecommendedWatcher>,
+    watcher: Option<RecommendedWatcher>,
+    watched_roots: HashSet<PathBuf>,
     wake_rx: tokio::sync::mpsc::Receiver<()>,
 }
 
@@ -618,43 +711,51 @@ fn project_folder_watch_wait_duration(
 impl ProjectFolderWatchTransport {
     pub async fn new(state: &AppState, app: &dyn PathResolver) -> Self {
         let (wake_tx, wake_rx) = tokio::sync::mpsc::channel(1);
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let Ok(event) = event else {
-                    return;
-                };
-                if event.paths.iter().any(|path| is_project_source_path(path)) {
-                    cancel_active_project_folder_render();
-                }
-                let _ = wake_tx.try_send(());
-            })
-            .ok();
-
-        if let Some(watcher) = watcher.as_mut() {
-            let mut roots = HashSet::<PathBuf>::new();
-            roots.insert(crate::project_mirror::projects_root(
-                app,
-                configured_projects_root(state).as_deref(),
-            ));
-            let bindings = {
-                let conn = state.db.lock().await;
-                crate::thread_source_binding::list_bindings(&conn).unwrap_or_default()
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else {
+                return;
             };
-            roots.extend(
-                bindings
-                    .into_iter()
-                    .map(|binding| PathBuf::from(binding.folder_path)),
-            );
-            for root in roots {
-                if root.exists() {
-                    let _ = watcher.watch(&root, RecursiveMode::Recursive);
-                }
+            if event.paths.iter().any(|path| is_project_source_path(path)) {
+                cancel_active_project_folder_render_for_paths(&event.paths);
             }
-        }
+            let _ = wake_tx.try_send(());
+        })
+        .ok();
 
-        Self {
-            _watcher: watcher,
+        let mut transport = Self {
+            watcher,
+            watched_roots: HashSet::new(),
             wake_rx,
+        };
+        transport.sync_roots(state, app).await;
+        transport
+    }
+
+    pub async fn sync_roots(&mut self, state: &AppState, app: &dyn PathResolver) {
+        let Some(watcher) = self.watcher.as_mut() else {
+            return;
+        };
+        let mut roots = HashSet::<PathBuf>::new();
+        roots.insert(crate::project_mirror::projects_root(
+            app,
+            configured_projects_root(state).as_deref(),
+        ));
+        let bindings = {
+            let conn = state.db.lock().await;
+            crate::thread_source_binding::list_bindings(&conn).unwrap_or_default()
+        };
+        roots.extend(
+            bindings
+                .into_iter()
+                .map(|binding| PathBuf::from(binding.folder_path)),
+        );
+        for root in roots {
+            if root.exists()
+                && !self.watched_roots.contains(&root)
+                && watcher.watch(&root, RecursiveMode::Recursive).is_ok()
+            {
+                self.watched_roots.insert(root);
+            }
         }
     }
 
@@ -1015,7 +1116,17 @@ impl ProjectFolderWatcher {
                 continue;
             };
             let digest = crate::project_mirror::source_digest(&source);
-            if digest == manifest.source_digest {
+            let head_is_error = {
+                let conn = state.db.lock().await;
+                db::get_thread_latest_version(&conn, &manifest.thread_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|latest| {
+                        latest.id != manifest.message_id
+                            && latest.status == crate::contracts::MessageStatus::Error
+                    })
+            };
+            if digest == manifest.source_digest && !head_is_error {
                 if let Err(error) =
                     clear_project_folder_watch_failure(state, &manifest.thread_id).await
                 {
@@ -1245,7 +1356,11 @@ impl ProjectFolderWatcher {
             }
 
             let cancellation = Arc::new(AtomicBool::new(false));
-            let _active_render = ActiveProjectFolderRenderGuard::activate(cancellation.clone());
+            let _active_render = ActiveProjectFolderRenderGuard::activate_for_folder(
+                dir.clone(),
+                digest.clone(),
+                cancellation.clone(),
+            );
             let _source_cancellation = crate::services::render::register_source_render_cancellation(
                 &source,
                 cancellation.clone(),
@@ -1265,8 +1380,11 @@ impl ProjectFolderWatcher {
             .await;
             self.pending.remove(&slug);
             if cancellation.load(Ordering::Acquire) {
-                if let Ok(Some(latest_source)) = crate::project_mirror::read_project_source(&dir) {
-                    let latest_digest = crate::project_mirror::source_digest(&latest_source);
+                let latest_digest = crate::project_mirror::read_project_source(&dir)
+                    .ok()
+                    .flatten()
+                    .map(|latest| crate::project_mirror::source_digest(&latest));
+                if let Some(latest_digest) = latest_digest {
                     if latest_digest != digest {
                         self.pending.insert(
                             slug.clone(),
@@ -1275,9 +1393,11 @@ impl ProjectFolderWatcher {
                                 observed_at: Instant::now(),
                             },
                         );
+                        continue;
                     }
                 }
-                continue;
+                // File on disk still matches `digest` (e.g. spurious cancel);
+                // fall through so render activity clears and the outcome is not dropped.
             }
             state
                 .project_folder_render_activity

@@ -745,18 +745,67 @@ pub fn coerce_param_for_field(
     }
 }
 
+fn param_values_equal(left: &ParamValue, right: &ParamValue) -> bool {
+    match (left, right) {
+        (ParamValue::Number(a), ParamValue::Number(b)) => (a - b).abs() <= 1e-12,
+        _ => left == right,
+    }
+}
+
+fn param_within_field_bounds(field: &UiField, value: &ParamValue) -> bool {
+    let ParamValue::Number(number) = value else {
+        return true;
+    };
+    let (min, max) = match field {
+        UiField::Range { min, max, .. } | UiField::Number { min, max, .. } => (*min, *max),
+        _ => return true,
+    };
+    if let Some(min) = min {
+        if *number < min - 1e-12 {
+            return false;
+        }
+    }
+    if let Some(max) = max {
+        if *number > max + 1e-12 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn reconcile_framework_params_with_previous_defaults(
+    fields: &[UiField],
+    current: &DesignParams,
+    defaults: &DesignParams,
+    previous_defaults: Option<&DesignParams>,
+) -> DesignParams {
+    let mut params = DesignParams::new();
+    for field in fields {
+        let key = field.key().to_string();
+        let new_default = defaults.get(&key);
+        let default_changed = previous_defaults
+            .and_then(|prev| prev.get(&key))
+            .zip(new_default)
+            .is_some_and(|(prev, next)| !param_values_equal(prev, next));
+        let candidate = if default_changed {
+            None
+        } else {
+            current
+                .get(&key)
+                .filter(|value| param_within_field_bounds(field, value))
+        };
+        let value = coerce_param_for_field(field, candidate, new_default);
+        params.insert(key, value);
+    }
+    params
+}
+
 pub fn reconcile_framework_params(
     fields: &[UiField],
     current: &DesignParams,
     defaults: &DesignParams,
 ) -> DesignParams {
-    let mut params = DesignParams::new();
-    for field in fields {
-        let key = field.key().to_string();
-        let value = coerce_param_for_field(field, current.get(&key), defaults.get(&key));
-        params.insert(key, value);
-    }
-    params
+    reconcile_framework_params_with_previous_defaults(fields, current, defaults, None)
 }
 
 fn process_params_value(value: &Expr, fields: &mut Vec<UiField>, params: &mut DesignParams) {

@@ -470,6 +470,7 @@ pub struct AppState {
     pub config: Arc<Mutex<Config>>,
     pub config_persistence_status: Arc<Mutex<ConfigPersistenceStatus>>,
     pub last_snapshot: Arc<Mutex<Option<LastDesignSnapshot>>>,
+    pub active_ui_thread_id: Arc<Mutex<Option<String>>>,
     pub db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
     pub db_read: Option<Arc<tokio::sync::Mutex<rusqlite::Connection>>>,
     pub component_index_worker: Arc<crate::component_library_index::ComponentIndexWorker>,
@@ -698,7 +699,8 @@ impl AppState {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|snapshot| snapshot.thread_id.clone());
+            .and_then(|snapshot| snapshot.thread_id.clone())
+            .or_else(|| self.active_ui_thread_id.lock().unwrap().clone());
         let sessions = self.mcp_session_registry.with_sessions().lock().await;
         ui_thread_id
             .into_iter()
@@ -732,10 +734,14 @@ impl AppState {
         let mcp_session_read_resources = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let mcp_session_enabled_groups = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let mcp_session_pending_notifications = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let initial_ui_thread_id = last_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.thread_id.clone());
         Self {
             config: Arc::new(Mutex::new(config)),
             config_persistence_status: Arc::new(Mutex::new(ConfigPersistenceStatus::default())),
             last_snapshot: Arc::new(Mutex::new(last_snapshot)),
+            active_ui_thread_id: Arc::new(Mutex::new(initial_ui_thread_id)),
             db: Arc::new(tokio::sync::Mutex::new(conn)),
             db_read: read_conn.map(|conn| Arc::new(tokio::sync::Mutex::new(conn))),
             component_index_worker: Arc::new(

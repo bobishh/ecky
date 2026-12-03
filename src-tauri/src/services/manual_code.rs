@@ -1,4 +1,4 @@
-use crate::commands::design::{coerce_param_for_field, parse_macro_params};
+use crate::commands::design::parse_macro_params;
 use crate::contracts::{
     infer_macro_dialect_from_code, validate_design_output, validate_model_runtime_bundle, AppError,
     AppResult, ArtifactBundle, DesignOutput, DesignParams, GeometryBackend, InteractionMode,
@@ -126,16 +126,16 @@ fn merge_field(parsed: UiField, existing: Option<&UiField>) -> UiField {
             }),
         ) => UiField::Range {
             key,
-            label: if old_label.is_empty() {
-                label
-            } else {
+            label: if label.is_empty() {
                 old_label.clone()
+            } else {
+                label
             },
-            min: old_min.or(min),
-            max: old_max.or(max),
-            step: old_step.or(step),
-            min_from: old_min_from.clone().or(min_from),
-            max_from: old_max_from.clone().or(max_from),
+            min: min.or(*old_min),
+            max: max.or(*old_max),
+            step: step.or(*old_step),
+            min_from: min_from.or_else(|| old_min_from.clone()),
+            max_from: max_from.or_else(|| old_max_from.clone()),
             frozen: *old_frozen,
         },
         (
@@ -161,16 +161,16 @@ fn merge_field(parsed: UiField, existing: Option<&UiField>) -> UiField {
             }),
         ) => UiField::Number {
             key,
-            label: if old_label.is_empty() {
-                label
-            } else {
+            label: if label.is_empty() {
                 old_label.clone()
+            } else {
+                label
             },
-            min: old_min.or(min),
-            max: old_max.or(max),
-            step: old_step.or(step),
-            min_from: old_min_from.clone().or(min_from),
-            max_from: old_max_from.clone().or(max_from),
+            min: min.or(*old_min),
+            max: max.or(*old_max),
+            step: step.or(*old_step),
+            min_from: min_from.or_else(|| old_min_from.clone()),
+            max_from: max_from.or_else(|| old_max_from.clone()),
             frozen: *old_frozen,
         },
         (
@@ -188,15 +188,15 @@ fn merge_field(parsed: UiField, existing: Option<&UiField>) -> UiField {
             }),
         ) => UiField::Select {
             key,
-            label: if old_label.is_empty() {
-                label
-            } else {
+            label: if label.is_empty() {
                 old_label.clone()
-            },
-            options: if old_options.is_empty() {
-                options
             } else {
+                label
+            },
+            options: if options.is_empty() {
                 old_options.clone()
+            } else {
+                options
             },
             frozen: *old_frozen,
         },
@@ -213,10 +213,10 @@ fn merge_field(parsed: UiField, existing: Option<&UiField>) -> UiField {
             }),
         ) => UiField::Checkbox {
             key,
-            label: if old_label.is_empty() {
-                label
-            } else {
+            label: if label.is_empty() {
                 old_label.clone()
+            } else {
+                label
             },
             frozen: *old_frozen,
         },
@@ -233,10 +233,10 @@ fn merge_field(parsed: UiField, existing: Option<&UiField>) -> UiField {
             }),
         ) => UiField::Image {
             key,
-            label: if old_label.is_empty() {
-                label
-            } else {
+            label: if label.is_empty() {
                 old_label.clone()
+            } else {
+                label
             },
             frozen: *old_frozen,
         },
@@ -249,10 +249,23 @@ pub(crate) fn reconcile_controls(
     current_ui_spec: &UiSpec,
     current_parameters: &DesignParams,
 ) -> (UiSpec, DesignParams, bool) {
+    reconcile_controls_with_previous(source, None, current_ui_spec, current_parameters)
+}
+
+pub(crate) fn reconcile_controls_with_previous(
+    source: &str,
+    previous_source: Option<&str>,
+    current_ui_spec: &UiSpec,
+    current_parameters: &DesignParams,
+) -> (UiSpec, DesignParams, bool) {
     let parsed = parse_macro_params(source.to_string());
     if parsed.fields.is_empty() {
         return (current_ui_spec.clone(), current_parameters.clone(), false);
     }
+    let previous_defaults = previous_source
+        .filter(|src| !src.trim().is_empty())
+        .map(|src| parse_macro_params(src.to_string()).params)
+        .filter(|params| !params.is_empty());
 
     let fields = parsed
         .fields
@@ -265,14 +278,12 @@ pub(crate) fn reconcile_controls(
             merge_field(field, existing)
         })
         .collect::<Vec<_>>();
-    let mut parameters = DesignParams::new();
-    for field in &fields {
-        let key = field.key().to_string();
-        parameters.insert(
-            key.clone(),
-            coerce_param_for_field(field, current_parameters.get(&key), parsed.params.get(&key)),
-        );
-    }
+    let parameters = crate::commands::design::reconcile_framework_params_with_previous_defaults(
+        &fields,
+        current_parameters,
+        &parsed.params,
+        previous_defaults.as_ref(),
+    );
     (UiSpec { fields }, parameters, true)
 }
 
@@ -612,13 +623,29 @@ async fn apply_manual_code_inner(
     app: &dyn PathResolver,
     head_guard: Option<(Option<String>, String)>,
 ) -> AppResult<ManualCodeApplyResponse> {
-    let (ui_spec, parameters, parser_matched) =
-        reconcile_controls(&request.source, &request.ui_spec, &request.parameters);
-    let thread_title = {
+    let (thread_title, previous_source) = {
         let conn = state.db.lock().await;
-        crate::db::get_thread_title(&conn, &request.thread_id)
-            .map_err(|error| AppError::persistence(error.to_string()))?
+        let title = crate::db::get_thread_title(&conn, &request.thread_id)
+            .map_err(|error| AppError::persistence(error.to_string()))?;
+        let prev_msg_id = request.base_message_id.clone().or_else(|| {
+            crate::db::get_latest_successful_message_id_in_thread(&conn, &request.thread_id)
+                .ok()
+                .flatten()
+        });
+        let prev_src = prev_msg_id.and_then(|msg_id| {
+            crate::db::get_thread_message_version(&conn, &request.thread_id, &msg_id)
+                .ok()
+                .flatten()
+                .and_then(|message| message.output.map(|output| output.macro_code))
+        });
+        (title, prev_src)
     };
+    let (ui_spec, parameters, parser_matched) = reconcile_controls_with_previous(
+        &request.source,
+        previous_source.as_deref(),
+        &request.ui_spec,
+        &request.parameters,
+    );
     let mut design = requested_design(&request, ui_spec, parameters, thread_title.as_deref());
 
     if request.persist {
@@ -755,6 +782,21 @@ async fn apply_manual_code_inner(
 
     if let Err(error) = write_bound_source(&request, state, app).await {
         return fail_version(&request, design, parser_matched, error);
+    }
+    if let Some(version_id) = message_id.as_deref() {
+        let projects_root = state.config.lock().unwrap().projects_root.clone();
+        let conn = state.db.lock().await;
+        let _ = crate::thread_source_binding::refresh_on_version_append(
+            app,
+            &conn,
+            projects_root.as_deref(),
+            &request.thread_id,
+            &design.title,
+            &design.macro_code,
+            version_id,
+            Some(&artifact_bundle.model_id),
+            Some(version_id),
+        );
     }
 
     write_snapshot(

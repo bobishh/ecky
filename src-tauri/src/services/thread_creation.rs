@@ -308,6 +308,7 @@ pub async fn create_design_thread(
         .and_then(|response| response.snapshot_id.clone());
     let parser_matched = initial.as_ref().map(|response| response.parser_matched);
     let initial_version_error = initial.and_then(|response| response.error);
+    *state.active_ui_thread_id.lock().unwrap() = Some(thread_id.clone());
     if initial_version_id.is_none() {
         *state.last_snapshot.lock().unwrap() = None;
         crate::services::session::write_last_snapshot(app, None);

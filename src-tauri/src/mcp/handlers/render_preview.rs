@@ -815,6 +815,17 @@ pub async fn handle_macro_preview_render(
         } else {
             None
         };
+        let previous_ir_defaults = if is_ir && !base_design.macro_code.trim().is_empty() {
+            let parsed_prev =
+                crate::commands::design::parse_macro_params(base_design.macro_code.clone());
+            if !parsed_prev.params.is_empty() {
+                Some(parsed_prev.params)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let macro_edit_parameter_source = if base_design.macro_code.trim().is_empty() {
             req.parameters
                 .clone()
@@ -839,11 +850,13 @@ pub async fn handle_macro_preview_render(
                 let parsed = parsed_legacy
                     .clone()
                     .expect("parse_macro_params should exist for IR path");
-                let params = crate::commands::design::reconcile_framework_params(
-                    &parsed.fields,
-                    &macro_edit_parameter_source,
-                    &parsed.params,
-                );
+                let params =
+                    crate::commands::design::reconcile_framework_params_with_previous_defaults(
+                        &parsed.fields,
+                        &macro_edit_parameter_source,
+                        &parsed.params,
+                        previous_ir_defaults.as_ref(),
+                    );
                 (
                     req.ui_spec.clone().unwrap_or(UiSpec {
                         fields: parsed.fields,

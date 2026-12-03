@@ -418,6 +418,7 @@ pub async fn get_workspace_projection(
     );
     let finished = Instant::now();
     if let Ok(value) = &result {
+        *state.active_ui_thread_id.lock().unwrap() = Some(thread_id.clone());
         crate::transport_budget::observe_projection(
             "get_workspace_projection",
             "workspace_projection",

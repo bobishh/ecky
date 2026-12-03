@@ -383,10 +383,220 @@ const MCP_RESPONSE_BUDGET_CHARS: usize = 32_000;
 /// every realistic tool result passes while runaway payloads are caught.
 const MCP_TRANSPORT_LIMIT_CHARS: usize = 16_000_000;
 
-/// Build a short, content-free text summary of a generic tool result: identity
-/// keys (threadId/messageId/modelId when present), the top-level key list, and
-/// array lengths. Never includes scalar values beyond identity or any array
-/// item bodies, so it cannot leak large payloads (e.g. screenshot/source bytes).
+fn format_verify_value_brief(value: &Value) -> String {
+    if let Some(inner) = value.get("value") {
+        match inner {
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    } else {
+        match value {
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
+fn append_verification_summary_details(value: &Value, lines: &mut Vec<String>) {
+    // 1. Top-level verification / constraint validation counters
+    let mut stats = Vec::new();
+    if let Some(passed) = value.get("passed").and_then(Value::as_bool) {
+        stats.push(format!("passed={passed}"));
+    }
+    if let Some(pass_count) = value.get("passCount").and_then(Value::as_u64) {
+        stats.push(format!("passCount={pass_count}"));
+    }
+    if let Some(fail_count) = value.get("failCount").and_then(Value::as_u64) {
+        stats.push(format!("failCount={fail_count}"));
+    }
+    if let Some(issue_count) = value.get("issueCount").and_then(Value::as_u64) {
+        stats.push(format!("issueCount={issue_count}"));
+    }
+    if !stats.is_empty() {
+        lines.push(stats.join(", "));
+    }
+    if let Some(summary) = value
+        .get("summary")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("summary: {summary}"));
+    }
+
+    // 2. Constraint rows (only when passCount/failCount indicates a constraint check response)
+    if value.get("passCount").is_some() || value.get("failCount").is_some() {
+        if let Some(rows) = value.get("rows").and_then(Value::as_array) {
+            let mut ordered: Vec<&Value> = rows
+                .iter()
+                .filter(|row| row.get("status").and_then(Value::as_str) != Some("pass"))
+                .collect();
+            for row in rows {
+                if row.get("status").and_then(Value::as_str) == Some("pass") {
+                    ordered.push(row);
+                }
+            }
+            for row in ordered.into_iter().take(16) {
+                let status = row.get("status").and_then(Value::as_str).unwrap_or("?");
+                let path = row
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("label").and_then(Value::as_str))
+                    .unwrap_or("row");
+                let msg = row.get("message").and_then(Value::as_str).unwrap_or("");
+                let raw = row
+                    .get("rawValue")
+                    .filter(|v| !v.is_null())
+                    .map(|v| format!(" raw={v}"))
+                    .unwrap_or_default();
+                lines.push(format!("- [{status}] {path}{raw}: {msg}"));
+            }
+        }
+    }
+
+    // 3. Nested StructuralVerificationResult (verify_generated_model)
+    if let Some(result) = value.get("result").and_then(Value::as_object) {
+        if let Some(passed) = result.get("passed").and_then(Value::as_bool) {
+            let issue_count = result
+                .get("issues")
+                .and_then(Value::as_array)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let checks = result.get("authoredVerifyChecks").and_then(Value::as_array);
+            let (pass_count, fail_count) = checks
+                .map(|items| {
+                    let passed_n = items
+                        .iter()
+                        .filter(|c| c.get("status").and_then(Value::as_str) == Some("passed"))
+                        .count();
+                    let failed_n = items
+                        .iter()
+                        .filter(|c| {
+                            matches!(
+                                c.get("status").and_then(Value::as_str),
+                                Some("failed" | "error")
+                            )
+                        })
+                        .count();
+                    (passed_n, failed_n)
+                })
+                .unwrap_or((0, 0));
+            lines.push(format!(
+                "result: passed={passed}, failCount={fail_count}, passCount={pass_count}, issues={issue_count}"
+            ));
+            if let Some(summary) = result
+                .get("summary")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                lines.push(format!("summary: {summary}"));
+            }
+            if let Some(metrics) = result.get("metrics").and_then(Value::as_object) {
+                let mut m = Vec::new();
+                if let Some(pc) = metrics.get("partCount").and_then(Value::as_u64) {
+                    m.push(format!("parts={pc}"));
+                }
+                if let Some(cc) = metrics
+                    .get("modelStlComponentCount")
+                    .and_then(Value::as_u64)
+                {
+                    m.push(format!("components={cc}"));
+                }
+                if let Some(nm) = metrics
+                    .get("modelStlNonManifoldEdgeCount")
+                    .and_then(Value::as_u64)
+                {
+                    m.push(format!("nonManifold={nm}"));
+                }
+                if let Some(vol) = metrics.get("totalVolume").and_then(Value::as_f64) {
+                    m.push(format!("volume={vol:.2}"));
+                }
+                if let Some(bbox) = metrics.get("bbox").and_then(Value::as_object) {
+                    if let (Some(min), Some(max)) = (
+                        bbox.get("min").and_then(Value::as_array),
+                        bbox.get("max").and_then(Value::as_array),
+                    ) {
+                        if min.len() == 3 && max.len() == 3 {
+                            if let (Some(x0), Some(y0), Some(z0), Some(x1), Some(y1), Some(z1)) = (
+                                min[0].as_f64(),
+                                min[1].as_f64(),
+                                min[2].as_f64(),
+                                max[0].as_f64(),
+                                max[1].as_f64(),
+                                max[2].as_f64(),
+                            ) {
+                                m.push(format!(
+                                    "bbox=[{:.2}..{:.2}, {:.2}..{:.2}, {:.2}..{:.2}] ({:.2}x{:.2}x{:.2})",
+                                    x0,
+                                    x1,
+                                    y0,
+                                    y1,
+                                    z0,
+                                    z1,
+                                    x1 - x0,
+                                    y1 - y0,
+                                    z1 - z0
+                                ));
+                            }
+                        }
+                    }
+                }
+                if !m.is_empty() {
+                    lines.push(format!("metrics: {}", m.join(", ")));
+                }
+            }
+            if let Some(items) = checks {
+                for check in items.iter().take(16) {
+                    let tag = check.get("tag").and_then(Value::as_str).unwrap_or("check");
+                    let status = check.get("status").and_then(Value::as_str).unwrap_or("?");
+                    let actual = check
+                        .get("actual")
+                        .map(format_verify_value_brief)
+                        .map(|v| format!(" actual={v}"))
+                        .unwrap_or_default();
+                    let expected = check
+                        .get("expected")
+                        .map(format_verify_value_brief)
+                        .map(|v| {
+                            let cmp = check
+                                .get("comparator")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if cmp.is_empty() {
+                                format!(" expected={v}")
+                            } else {
+                                format!(" expected={cmp} {v}")
+                            }
+                        })
+                        .unwrap_or_default();
+                    let msg = check.get("message").and_then(Value::as_str).unwrap_or("");
+                    lines.push(format!("- verify[{status}] {tag}{actual}{expected}: {msg}"));
+                }
+            }
+            if let Some(issues) = result.get("issues").and_then(Value::as_array) {
+                for issue in issues.iter().take(12) {
+                    let code = issue.get("code").and_then(Value::as_str).unwrap_or("ISSUE");
+                    let msg = issue.get("message").and_then(Value::as_str).unwrap_or("");
+                    let payload = issue
+                        .get("numericPayload")
+                        .and_then(Value::as_f64)
+                        .map(|n| format!(" ({n:.4})"))
+                        .unwrap_or_default();
+                    lines.push(format!("- issue[{code}]{payload}: {msg}"));
+                }
+            }
+        }
+    }
+}
+
+/// Build a concise text summary of a generic tool result: identity keys
+/// (threadId/messageId/modelId when present), the top-level key list with
+/// array lengths, plus compact verification/constraint metrics when present
+/// (`passed`, `passCount`/`failCount`, `rows`, `result.authoredVerifyChecks`,
+/// `result.issues`, `result.metrics`). Never leaks unbounded payloads.
 fn concise_tool_summary(value: &Value) -> String {
     let identity = ["threadId", "messageId", "modelId"]
         .into_iter()
@@ -409,15 +619,23 @@ fn concise_tool_summary(value: &Value) -> String {
             });
         }
     }
-    let mut summary = if identity.is_empty() {
+    let header = if identity.is_empty() {
         format!("Tool result. Keys: {}.", keys.join(", "))
     } else {
         format!("Tool result for {}. Keys: {}.", identity, keys.join(", "))
     };
+    let mut details = Vec::new();
+    append_verification_summary_details(value, &mut details);
+    let mut summary = if details.is_empty() {
+        header
+    } else {
+        format!("{header}\n{}", details.join("\n"))
+    };
     // Hard ceiling (char-safe, never splits a multi-byte UTF-8 sequence) so
-    // the summary can never itself become a large payload.
-    if summary.chars().count() > 500 {
-        summary = format!("{}…", summary.chars().take(499).collect::<String>());
+    // the summary stays well under the 2,000-char conciseness contract.
+    let limit = if details.is_empty() { 500 } else { 1800 };
+    if summary.chars().count() > limit {
+        summary = format!("{}…", summary.chars().take(limit - 1).collect::<String>());
     }
     summary
 }
@@ -13164,5 +13382,93 @@ mod tests {
             details.contains(&format!("allowedCount={MCP_TRANSPORT_LIMIT_CHARS}")),
             "transport-limit failure must report the allowed size: {details}"
         );
+    }
+
+    #[test]
+    fn verify_generated_model_text_summary_exposes_passed_fail_count_metrics_and_checks() {
+        let payload = json!({
+            "threadId": "thread-1",
+            "messageId": "msg-2",
+            "modelId": "model-2",
+            "artifactDigest": "sha256:abc",
+            "result": {
+                "passed": false,
+                "summary": "1 authored verify check failed.",
+                "metrics": {
+                    "partCount": 1,
+                    "modelStlComponentCount": 1,
+                    "modelStlNonManifoldEdgeCount": 0,
+                    "totalVolume": 12345.67,
+                    "bbox": { "min": [-20.0, -10.0, 0.0], "max": [20.0, 10.0, 15.0] }
+                },
+                "authoredVerifyChecks": [
+                    {
+                        "tag": "lip-clearance",
+                        "status": "failed",
+                        "severity": "error",
+                        "comparator": "<",
+                        "actual": { "kind": "number", "value": 7.25 },
+                        "expected": { "kind": "number", "value": 6.5 },
+                        "message": "Measured 7.25 !< 6.5"
+                    }
+                ],
+                "issues": [
+                    {
+                        "code": "AUTHORED_VERIFY_FAILED",
+                        "message": "Check lip-clearance failed",
+                        "numericPayload": 7.25
+                    }
+                ]
+            }
+        });
+        let response = mcp_tool_success(Some(json!(1)), &payload);
+        let result = response.result.expect("json-rpc result");
+        let text = result["content"][0]["text"].as_str().expect("summary text");
+
+        assert!(
+            text.chars().count() <= 2_000,
+            "summary too long: {}",
+            text.len()
+        );
+        assert!(text.contains("passed=false"), "{text}");
+        assert!(text.contains("failCount=1"), "{text}");
+        assert!(text.contains("lip-clearance"), "{text}");
+        assert!(text.contains("actual=7.25"), "{text}");
+        assert!(text.contains("expected=< 6.5"), "{text}");
+        assert!(text.contains("volume=12345.67"), "{text}");
+        assert!(text.contains("AUTHORED_VERIFY_FAILED"), "{text}");
+    }
+
+    #[test]
+    fn constraints_validate_text_summary_exposes_pass_fail_counts_and_rows() {
+        let payload = json!({
+            "threadId": "thread-1",
+            "messageId": "msg-2",
+            "passed": false,
+            "passCount": 2,
+            "failCount": 1,
+            "rows": [
+                {
+                    "path": "/params/wall",
+                    "status": "pass",
+                    "message": "OK."
+                },
+                {
+                    "path": "/params/:relations/0",
+                    "status": "fail",
+                    "rawValue": { "operator": "<", "left": 7.1, "right": 6.5 },
+                    "message": "Relation < failed: 7.1 !< 6.5."
+                }
+            ]
+        });
+        let response = mcp_tool_success(Some(json!(1)), &payload);
+        let result = response.result.expect("json-rpc result");
+        let text = result["content"][0]["text"].as_str().expect("summary text");
+
+        assert!(text.contains("passed=false"), "{text}");
+        assert!(text.contains("passCount=2"), "{text}");
+        assert!(text.contains("failCount=1"), "{text}");
+        assert!(text.contains("/params/:relations/0"), "{text}");
+        assert!(text.contains("7.1 !< 6.5"), "{text}");
     }
 }

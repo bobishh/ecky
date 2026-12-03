@@ -10136,6 +10136,205 @@ async fn project_folder_watcher_reports_broken_edit_once_and_retries_after_chang
     );
 }
 
+#[tokio::test]
+async fn project_folder_watcher_recovers_when_reverting_to_last_good_source_after_compile_error() {
+    let base_source = "(model (part body (box 8 8 4)))";
+    let (state, resolver) = seed_target_with_macro("Watch Revert", "V-base", base_source).await;
+    set_active_project_thread(&state, "thread-1");
+    let export = handle_project_folder_export(
+        &state,
+        &resolver,
+        ProjectFolderExportRequest {
+            identity: AgentIdentityOverride::default(),
+            thread_id: Some("thread-1".to_string()),
+            message_id: Some("msg-1".to_string()),
+            slug: Some("watch-revert".to_string()),
+        },
+        &test_ctx(),
+    )
+    .await
+    .expect("export");
+    let source_path =
+        std::path::Path::new(&export.folder).join(crate::project_mirror::PROJECT_SOURCE_FILE_NAME);
+
+    let mut watcher = ProjectFolderWatcher::with_debounce(std::time::Duration::ZERO);
+    let ctx = test_ctx();
+
+    // 1. Broken edit produces Error head while ecky-project.edn stays on msg-1.
+    std::fs::write(&source_path, "(model (part body (box 1 1 1))$)").expect("broken edit");
+    assert!(matches!(
+        &watcher.tick(&state, &resolver, &ctx).await[..],
+        [ProjectFolderWatchEvent::Detected { .. }]
+    ));
+    let failed_events = watcher.tick(&state, &resolver, &ctx).await;
+    assert!(
+        matches!(
+            &failed_events[..],
+            [ProjectFolderWatchEvent::ApplyFailed { .. }]
+        ),
+        "{failed_events:?}"
+    );
+
+    // 2. Reverting model.ecky back to base_source must NOT be skipped as clean:
+    // thread head is an Error message, so the watcher must re-apply and rebase ecky-project.edn.
+    std::fs::write(&source_path, base_source).expect("revert to base");
+    let detected = watcher.tick(&state, &resolver, &ctx).await;
+    assert!(
+        matches!(&detected[..], [ProjectFolderWatchEvent::Detected { .. }]),
+        "reverting after compile error must trigger watcher detect: {detected:?}"
+    );
+    let applied = watcher.tick(&state, &resolver, &ctx).await;
+    let new_message_id = match &applied[..] {
+        [ProjectFolderWatchEvent::Applied { message_id, .. }] => message_id.clone(),
+        other => panic!("expected Applied after revert, got {other:?}"),
+    };
+    let manifest = crate::project_mirror::read_manifest(std::path::Path::new(&export.folder))
+        .expect("read manifest")
+        .expect("manifest exists");
+    assert_eq!(manifest.message_id, new_message_id);
+    assert_ne!(manifest.message_id, "msg-1");
+}
+
+#[tokio::test]
+async fn changing_param_defaults_in_source_updates_active_thread_params_while_preserving_other_overrides(
+) {
+    let initial_source = r#"
+        (model
+          (params
+            (number wall 4mm :min 1 :max 10)
+            (number width 20mm :min 10 :max 60))
+          (part body (box width 10 wall)))
+    "#;
+    let (state, resolver) = seed_target_with_macro("Default Sync", "V-base", initial_source).await;
+    {
+        // Simulate user having active saved params where wall=4 (old default) and width=32 (user override).
+        let conn = state.db.lock().await;
+        let mut msg = db::get_thread_message_version(&conn, "thread-1", "msg-1")
+            .expect("query")
+            .expect("msg-1");
+        let output = msg.output.as_mut().expect("output");
+        output
+            .initial_params
+            .insert("wall".to_string(), ParamValue::Number(4.0));
+        output
+            .initial_params
+            .insert("width".to_string(), ParamValue::Number(32.0));
+        db::update_message_status_and_output(
+            &conn,
+            "msg-1",
+            db::MessageStatusUpdate {
+                status: &msg.status,
+                output: Some(output),
+                usage: msg.usage.as_ref(),
+                artifact_bundle: msg.artifact_bundle.as_ref(),
+                model_manifest: msg.model_manifest.as_ref(),
+                structural_verification: msg.structural_verification.as_ref(),
+                visual_kind: msg.visual_kind.as_ref(),
+                content: Some(&msg.content),
+            },
+        )
+        .expect("update params");
+    }
+
+    // Now edit source: change `wall` default from 4mm -> 1.8mm, leave `width` default at 20mm.
+    let updated_source = r#"
+        (model
+          (params
+            (number wall 1.8mm :min 1 :max 10)
+            (number width 20mm :min 10 :max 60))
+          (part body (box width 10 wall)))
+    "#;
+    let response = handle_macro_preview_render(
+        &state,
+        &resolver,
+        MacroReplaceRequest {
+            identity: AgentIdentityOverride::default(),
+            thread_id: Some("thread-1".to_string()),
+            message_id: Some("msg-1".to_string()),
+            macro_code: updated_source.to_string(),
+            macro_dialect: None,
+            ui_spec: None,
+            parameters: None,
+            post_processing: None,
+            geometry_backend: None,
+            source_window: None,
+        },
+        &test_ctx(),
+    )
+    .await
+    .expect("preview render");
+
+    assert_eq!(
+        response.initial_params.get("wall"),
+        Some(&ParamValue::Number(1.8)),
+        "changed default in (params ...) must update active value"
+    );
+    assert_eq!(
+        response.initial_params.get("width"),
+        Some(&ParamValue::Number(32.0)),
+        "unchanged default must preserve active override"
+    );
+}
+
+#[tokio::test]
+async fn ecky_constraints_validate_evaluates_arithmetic_relation_expressions() {
+    let source = r#"
+        (model
+          (params
+            (number lip-overlap 4.0mm :min 0.5 :max 8)
+            (number slot-clearance-xy 3.0mm :min 0.1 :max 5)
+            :relations ((< (+ lip-overlap slot-clearance-xy) 6.5)))
+          (part body (box 20 10 5)))
+    "#;
+    let (state, resolver) = seed_target_with_macro("Expr Relations", "V-base", source).await;
+
+    let fail_res = handle_ecky_constraints_validate(
+        &state,
+        &resolver,
+        EckyConstraintsValidateRequest {
+            identity: AgentIdentityOverride::default(),
+            thread_id: Some("thread-1".to_string()),
+            message_id: Some("msg-1".to_string()),
+            parameters: None,
+        },
+        &test_ctx(),
+    )
+    .await
+    .expect("validate failing relation");
+    assert_eq!(fail_res.fail_count, 1);
+    let rel_row = fail_res
+        .rows
+        .iter()
+        .find(|row| row.path == "/params/:relations/0")
+        .expect("relation row");
+    assert_eq!(rel_row.status, "fail");
+    assert!(rel_row.message.contains("7 !< 6.5"), "{}", rel_row.message);
+    assert!(rel_row
+        .depends_on_param_keys
+        .contains(&"lip-overlap".to_string()));
+    assert!(rel_row
+        .depends_on_param_keys
+        .contains(&"slot-clearance-xy".to_string()));
+
+    let mut passing_params = DesignParams::new();
+    passing_params.insert("lip-overlap".to_string(), ParamValue::Number(2.5));
+    passing_params.insert("slot-clearance-xy".to_string(), ParamValue::Number(0.35));
+    let pass_res = handle_ecky_constraints_validate(
+        &state,
+        &resolver,
+        EckyConstraintsValidateRequest {
+            identity: AgentIdentityOverride::default(),
+            thread_id: Some("thread-1".to_string()),
+            message_id: Some("msg-1".to_string()),
+            parameters: Some(passing_params),
+        },
+        &test_ctx(),
+    )
+    .await
+    .expect("validate passing relation");
+    assert_eq!(pass_res.fail_count, 0, "{pass_res:?}");
+}
+
 // --- thread-source-binding §1/§2 production wiring (integration) ---------
 //
 // These exercise the production lifecycle seams (not the foundation unit
