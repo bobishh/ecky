@@ -15,11 +15,13 @@
   let copied=$state(false);
   let searchSerial=0;
   let sourceSerial=0;
-  const registry=window.location.origin;
-  const installScript=`curl -fsSL ${registry}/install.sh | sh`;
+  const registry=new URL('./',window.location.href);
+  const mountedPreview=registry.pathname!=='/';
+  const installOrigin=mountedPreview?'https://hub.ecky-cad.com':registry.origin;
+  const installScript=`curl -fsSL ${installOrigin}/install.sh | sh`;
   const command=$derived(selected ? `cairn add ${selected.release.packageId}@${selected.release.version}` : 'cairn search fasteners');
   async function readJson<T>(url:string):Promise<T> {
-    const response=await fetch(url,{credentials:'omit'});
+    const response=await fetch(new URL(url,registry),{credentials:mountedPreview?'same-origin':'omit'});
     const value=await response.json().catch(()=>({error:`Registry HTTP ${response.status}`}));
     if (!response.ok) throw new Error(typeof value.error==='string' ? value.error : `Registry HTTP ${response.status}`);
     return value as T;
@@ -28,7 +30,7 @@
     const serial=++searchSerial;
     pending=true;error=null;
     try {
-      const result=await readJson<{releases:Release[]}>(`/v1/search?${new URLSearchParams({q:query,limit:'100'})}`);
+      const result=await readJson<{releases:Release[]}>(`v1/search?${new URLSearchParams({q:query,limit:'100'})}`);
       if(serial===searchSerial) releases=result.releases;
     } catch(failure) {
       if(serial===searchSerial) error=failure instanceof Error?failure.message:String(failure);
@@ -38,7 +40,7 @@
     const serial=++sourceSerial;
     selected={release,component};source=null;sourceError=null;sourcePending=true;copied=false;
     try {
-      const result=await readJson<Source>(`/v1/packages/${encodeURIComponent(release.packageId)}/${encodeURIComponent(release.version)}/components/${encodeURIComponent(component.componentId)}`);
+      const result=await readJson<Source>(`v1/packages/${encodeURIComponent(release.packageId)}/${encodeURIComponent(release.version)}/components/${encodeURIComponent(component.componentId)}`);
       if(serial===sourceSerial) source=result;
     } catch(failure) {if(serial===sourceSerial) sourceError=failure instanceof Error?failure.message:String(failure);}
     finally {if(serial===sourceSerial)sourcePending=false;}
@@ -105,7 +107,7 @@
           {:else if source?.source}<pre><code>{source.source}</code></pre>
           {:else}<p>{source?.notice || 'Binary geometry export. Install the package to use it in Ecky.'}</p>{/if}
         </div>
-        <div class="hub-use"><span class="kicker">USE THIS PACKAGE</span><div class="hub-command"><code>{command}</code><button class="btn" onclick={()=>void copyCommand()}>{copied?'COPIED':'COPY'}</button></div><a class="btn btn-primary" href={`/v1/blobs/${encodeURIComponent(selected.release.archiveDigest)}`} download={`${selected.release.packageId}-${selected.release.version}.ecky-package`}>DOWNLOAD PACKAGE</a><p class="hub-attribution">{source?.license || selected.release.distribution?.license || 'No license declared'} · preserve source attribution when adapting.</p></div>
+        <div class="hub-use"><span class="kicker">USE THIS PACKAGE</span><div class="hub-command"><code>{command}</code><button class="btn" onclick={()=>void copyCommand()}>{copied?'COPIED':'COPY'}</button></div><a class="btn btn-primary" href={`${registry.pathname}v1/blobs/${encodeURIComponent(selected.release.archiveDigest)}`} download={`${selected.release.packageId}-${selected.release.version}.ecky-package`}>DOWNLOAD PACKAGE</a><p class="hub-attribution">{source?.license || selected.release.distribution?.license || 'No license declared'} · preserve source attribution when adapting.</p></div>
       {:else}
         <div class="hub-inspector-title"><span class="kicker">LOOK INSIDE</span><h3>Source stays inspectable.</h3><p>Select a component to inspect its contract, read the source and get an exact installation command.</p></div>
         <div class="hub-source-window hub-placeholder"><pre><code>(import-component "package.id"
