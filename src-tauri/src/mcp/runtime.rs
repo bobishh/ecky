@@ -2301,6 +2301,8 @@ async fn spawn_agent_once(state: &AppState, agent: &AutoAgent) -> AppResult<()> 
     let mut cmd = CommandBuilder::new(&agent.cmd);
     cmd.args(&cmd_args);
     cmd.cwd(&work_dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
     if let Some(spawn_path) = build_spawn_path() {
         ensure_agent_command_resolvable(agent, spawn_path.as_os_str())?;
         cmd.env("PATH", &spawn_path);

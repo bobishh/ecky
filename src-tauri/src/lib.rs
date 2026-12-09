@@ -75,6 +75,7 @@ pub mod model_runtime;
 pub mod models;
 pub mod netgen_mesher;
 pub mod project_mirror;
+mod project_shell;
 pub mod provider_turn;
 pub mod puppet;
 pub mod raster_trace;
@@ -640,6 +641,7 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .manage(project_shell::ProjectShell::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())

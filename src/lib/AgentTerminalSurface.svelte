@@ -31,6 +31,7 @@
   let fitAddon: FitAddon | null = null;
   let unicode11Addon: Unicode11Addon | null = null;
   let resizeObserver: ResizeObserver | null = null;
+  let resizeFrame = 0;
   let lastSessionKey = '';
   let lastRenderedStream = '';
   let lastReportedSizeKey = '';
@@ -159,12 +160,14 @@
     });
 
     resizeObserver = new ResizeObserver(() => {
-      fitTerminalAndNotify(snapshot);
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(() => fitTerminalAndNotify(snapshot));
     });
     resizeObserver.observe(hostEl);
 
     return () => {
       resizeObserver?.disconnect();
+      cancelAnimationFrame(resizeFrame);
       unicode11Addon?.dispose();
       fitAddon?.dispose();
       term?.dispose();
@@ -201,9 +204,6 @@
       lastRenderedStream = activeStream(snapshot);
     }
     lastVisible = visible;
-    if (visible && snapshot.active) {
-      term.focus();
-    }
   });
 </script>
 

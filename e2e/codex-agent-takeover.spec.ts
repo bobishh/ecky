@@ -46,8 +46,8 @@ const initialAgySnapshot = {
   capabilities: { steer: false, stop: true },
 };
 
-async function installProviderMocks(page: Page, mode: ProviderMockMode, initiallyBound = false, persistedImage = false) {
-  await page.addInitScript(({ mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage }) => {
+async function installProviderMocks(page: Page, mode: ProviderMockMode, initiallyBound = false, persistedImage = false, mockShell = false) {
+  await page.addInitScript(({ mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage, mockShell }) => {
     const w = window as any;
     localStorage.clear();
     w.__CODEX_CALLS__ = [];
@@ -67,13 +67,13 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
     w.__AGY_SNAPSHOT__ = structuredClone(initialAgySnapshot);
     w.__EVENT_HANDLERS__ = {};
     w.__AGY_VOICE_SNAPSHOT__ = null;
-    w.__PUBLISH_AGY_VOICE__ = (threadId: string, phase: string, detail: string | null, terminal = true) => {
+    w.__PUBLISH_AGY_VOICE__ = (threadId: string, phase: string, detail: string | null, terminal = true, output = 'Agy terminal ready') => {
       const terminalId = terminal ? `agy-voice:${threadId}` : null;
       w.__AGY_VOICE_SNAPSHOT__ = { eckyThreadId: threadId, phase, detail, terminalId };
       if (terminalId) {
         w.__EVENT_HANDLERS__['agent-terminal-updated']?.({ payload: {
           agentId: terminalId, agentLabel: 'Agy Voice', sessionId: threadId, providerKind: 'agy',
-          sessionNonce: 1, screenText: '', vtStream: 'Agy terminal ready', attentionRequired: phase === 'error',
+          sessionNonce: 1, screenText: '', vtStream: output, attentionRequired: phase === 'error',
           summary: null, active: phase !== 'closed', updatedAt: Date.now() / 1000,
         } });
       }
@@ -161,7 +161,19 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
     window.__TAURI_INTERNALS__.transformCallback = (callback: unknown) => {
       const id = Math.floor(Math.random() * 1_000_000_000); w[`_${id}`] = callback; return id;
     };
+    let shellBytes: number[] = [];
+    w.__SHELL_CALLS__ = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: Record<string, unknown>) => {
+      if (mockShell && cmd.startsWith('project_shell_')) {
+        w.__SHELL_CALLS__.push({ command: cmd, args });
+        if (cmd === 'project_shell_open') {
+          shellBytes = Array.from(new TextEncoder().encode('shell ready'));
+          return 1;
+        }
+        if (cmd === 'project_shell_read') return { bytes: shellBytes.splice(0), exitCode: null };
+        if (cmd === 'project_shell_write') shellBytes.push(...(args?.bytes as number[]));
+        return null;
+      }
       w.__CODEX_CALLS__.push({ cmd, args });
       if (cmd === 'start_codex_voice') {
         if (w.__VOICE_ERROR__) throw { code: 'provider', message: w.__VOICE_ERROR__ };
@@ -374,7 +386,7 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
       if (cmd === 'get_mess_stl_path') return '/mock/mess.stl';
       return null;
     };
-  }, { mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage });
+  }, { mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage, mockShell });
 }
 
 async function selectCodexProvider(page: Page) {
@@ -435,7 +447,13 @@ test('Given Agy voice is requested When its PTY appears Then the terminal handle
   await expect(terminal).toBeVisible();
   await expect(terminal).toContainText('CONNECTED');
   await expect.poll(() => page.evaluate(() => (window as any).__ECKY_SPEECH_CANCELLATIONS__)).toBe(1);
-  await terminal.locator('.agent-terminal-window__input').fill('terminal input');
+  const composer = terminal.locator('.agent-terminal-window__input');
+  await composer.fill('terminal input');
+  await page.evaluate((id) => (window as any).__PUBLISH_AGY_VOICE__(
+    id, 'connected', 'Listening.', true, 'Agy terminal ready with more output',
+  ), eckyThread.id);
+  await expect(terminal).toContainText('more output');
+  await expect(composer).toBeFocused();
   await terminal.getByRole('button', { name: 'SEND', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__CODEX_CALLS__.findLast(
     (call: { cmd: string }) => call.cmd === 'send_agent_terminal_input',
@@ -1945,4 +1963,17 @@ test('Given native Codex voice error arrives before SDP acknowledgement When neg
   await expect.poll(() => page.evaluate(() => (window as any).__VOICE_MEDIA__)).toContain('microphone-stop');
   await page.evaluate(() => (window as any).__VOICE_RESOLVE__());
   expect(await page.evaluate(() => (window as any).__VOICE_MEDIA__)).not.toContain('play-reply');
+});
+
+test('Given an Ecky project without a running agent, When opening Terminal, Then a project shell accepts input', async ({ page }) => {
+  await installProviderMocks(page, 'happy', false, false, true);
+  await page.goto('/');
+  await openDialogue(page);
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  const shell = page.getByRole('region', { name: 'Project shell' });
+  await expect(shell).toContainText('shell ready');
+  await page.keyboard.type('pwd');
+  await expect(shell).toContainText('shell readypwd');
+  const opens = await page.evaluate(() => (window as any).__SHELL_CALLS__.filter((call: any) => call.command === 'project_shell_open'));
+  expect(opens).toEqual([{ command: 'project_shell_open', args: expect.objectContaining({ threadId: eckyThread.id }) }]);
 });
