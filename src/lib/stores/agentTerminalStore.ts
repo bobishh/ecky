@@ -4,6 +4,7 @@ import {
   agentTerminalSessionKey,
   hasRenderableTerminal,
   mergeAgentTerminalSnapshot,
+  mergePendingAgentTerminalSnapshot,
   pickAgentTerminalAttention,
   pickVisibleAgentTerminal,
 } from '../agents/terminal';
@@ -68,7 +69,7 @@ export function enqueueAgentTerminalSnapshot(snapshot: AgentTerminalSnapshot) {
   const previous = pendingSnapshots[snapshotKey] ?? null;
   pendingSnapshots = {
     ...pendingSnapshots,
-    [snapshotKey]: mergeAgentTerminalSnapshot(previous, snapshot),
+    [snapshotKey]: mergePendingAgentTerminalSnapshot(previous, snapshot),
   };
   if (flushTimer) return;
   flushTimer = setTimeout(flushPendingSnapshots, 75);

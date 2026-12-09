@@ -2727,7 +2727,6 @@ mod tests {
                 pty: pty.clone(),
                 pending_utf8: Vec::new(),
                 pending_escape: String::new(),
-                last_emitted_at: None,
             },
         );
 

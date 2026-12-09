@@ -34,7 +34,6 @@ const POST_AUTO_TRUST_PROMPT_DELAY_MS: u64 = 300;
 const TERMINAL_DETECTOR_TAIL_LIMIT: usize = 4096;
 const TERMINAL_SCREEN_TEXT_LIMIT: usize = 32_768;
 const TERMINAL_VT_STREAM_LIMIT: usize = 65_536;
-const TERMINAL_EMIT_INTERVAL_MS: u64 = 50;
 const TERMINAL_ROWS: u16 = 32;
 const TERMINAL_COLS: u16 = 120;
 const AGENT_TEMP_WORK_DIR_PREFIX: &str = "ecky-agent-";
@@ -1589,7 +1588,6 @@ pub(crate) fn register_pty_terminal(
                 pty,
                 pending_utf8: Vec::new(),
                 pending_escape: String::new(),
-                last_emitted_at: None,
             },
         );
     }
@@ -1893,7 +1891,6 @@ where
         };
         updater(&mut runtime.snapshot);
         runtime.snapshot.updated_at = now_secs();
-        runtime.last_emitted_at = Some(Instant::now());
         runtime.snapshot.clone()
     };
 
@@ -1910,6 +1907,23 @@ fn sync_terminal_snapshot_from_runtime(state: &AppState, runtime: &AutoAgentRunt
         snapshot.attention_kind = runtime.attention_kind.clone();
     });
     let _ = record_runtime_agent_activity(state, runtime);
+}
+
+fn agent_terminal_output_event(
+    current: &AgentTerminalSnapshot,
+    raw: String,
+    metadata_changed: bool,
+) -> Option<AgentTerminalSnapshot> {
+    if raw.is_empty() && !metadata_changed {
+        return None;
+    }
+    let mut snapshot = current.clone();
+    if snapshot.active {
+        snapshot.screen_text.clear();
+    }
+    snapshot.vt_delta = Some(raw);
+    snapshot.vt_stream.clear();
+    Some(snapshot)
 }
 
 fn append_agent_terminal_output(
@@ -1958,7 +1972,7 @@ fn append_agent_terminal_output(
     let provider_kind = runtime_snapshot.provider_kind.clone();
     let attention_required = observation.attention.is_some();
     let summary = observation.summary();
-    let (snapshot, should_emit, activity_changed, attention_changed) = {
+    let (snapshot, activity_changed, attention_changed) = {
         let mut terminals = state.agent_terminals.lock().unwrap();
         let Some(runtime) = terminals.get_mut(agent_id) else {
             return;
@@ -1974,10 +1988,6 @@ fn append_agent_terminal_output(
             runtime.snapshot.attention_kind.as_deref() != attention_kind.as_deref();
         let attention_changed = runtime.snapshot.attention_required != next_attention_required
             || attention_kind_changed;
-        let now = Instant::now();
-        let emit_due_to_time = runtime.last_emitted_at.is_none_or(|last_emit| {
-            now.duration_since(last_emit) >= Duration::from_millis(TERMINAL_EMIT_INTERVAL_MS)
-        });
         runtime.snapshot.provider_kind = Some(provider_kind);
         runtime.snapshot.attention_required = next_attention_required;
         runtime.snapshot.busy = busy;
@@ -1986,28 +1996,15 @@ fn append_agent_terminal_output(
         runtime.snapshot.attention_kind = attention_kind;
         runtime.snapshot.summary = summary;
         runtime.snapshot.updated_at = now_secs_value;
-        let should_emit =
-            summary_changed || attention_changed || activity_changed || emit_due_to_time;
-        if should_emit {
-            runtime.last_emitted_at = Some(now);
-        }
-        let mut emitted_snapshot = runtime.snapshot.clone();
-        if should_emit {
-            if emitted_snapshot.active {
-                emitted_snapshot.screen_text.clear();
-            }
-            emitted_snapshot.vt_delta = Some(raw);
-            emitted_snapshot.vt_stream.clear();
-        }
-        (
-            emitted_snapshot,
-            should_emit,
-            activity_changed,
-            attention_changed,
-        )
+        let snapshot = agent_terminal_output_event(
+            &runtime.snapshot,
+            raw,
+            summary_changed || attention_changed || activity_changed,
+        );
+        (snapshot, activity_changed, attention_changed)
     };
 
-    if should_emit {
+    if let Some(snapshot) = snapshot {
         state.emit_agent_terminal_update(&snapshot);
     }
     if activity_changed || attention_changed {
@@ -3872,6 +3869,28 @@ mod tests {
         assert!(!looks_like_managed_startup_command(
             "gemini --approval-mode default"
         ));
+    }
+
+    #[test]
+    fn active_mcp_terminal_delivers_consecutive_pty_chunks() {
+        let state = test_state(test_config(Some("primary")));
+        let agent = build_agent("primary", "Primary", vec![]);
+        let (pty, writer) = open_test_terminal_handles();
+        replace_agent_terminal_session(&state, &agent, pty, writer);
+        let mut terminals = state.agent_terminals.lock().unwrap();
+        let runtime = terminals.get_mut("primary").unwrap();
+
+        // A terminal control sequence may straddle consecutive PTY reads.
+        let first = capture_pty_bytes(runtime, b"\x1b[");
+        let first =
+            agent_terminal_output_event(&runtime.snapshot, first, false).expect("first chunk");
+        let last = capture_pty_bytes(runtime, b"2Kprompt");
+        let last =
+            agent_terminal_output_event(&runtime.snapshot, last, false).expect("second chunk");
+        assert_eq!(
+            [first.vt_delta.as_deref(), last.vt_delta.as_deref()],
+            [Some("\x1b["), Some("2Kprompt")],
+        );
     }
 
     #[test]

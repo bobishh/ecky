@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
 
@@ -400,7 +400,6 @@ pub struct AgentTerminalRuntime {
     pub pty: AgentTerminalPty,
     pub pending_utf8: Vec<u8>,
     pub pending_escape: String,
-    pub last_emitted_at: Option<Instant>,
 }
 
 pub type PendingAgentTerminalSessions = Arc<Mutex<HashMap<String, AgentTerminalRuntime>>>;

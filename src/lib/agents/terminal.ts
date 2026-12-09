@@ -162,6 +162,24 @@ export function mergeAgentTerminalSnapshot(
   };
 }
 
+export function mergePendingAgentTerminalSnapshot(
+  previous: AgentTerminalSnapshot | null | undefined,
+  incoming: AgentTerminalSnapshot,
+): AgentTerminalSnapshot {
+  if (!previous) return incoming;
+  if (previous.vtStream || incoming.vtStream) {
+    return mergeAgentTerminalSnapshot(previous, incoming);
+  }
+
+  return {
+    ...incoming,
+    vtDelta: trimReplayTail(
+      `${previous.vtDelta ?? ''}${incoming.vtDelta ?? ''}`,
+      TERMINAL_REPLAY_LIMIT,
+    ),
+  };
+}
+
 function largestSuffixPrefixOverlap(previous: string, next: string): number {
   const maxOverlap = Math.min(previous.length, next.length);
   for (let size = maxOverlap; size > 0; size -= 1) {

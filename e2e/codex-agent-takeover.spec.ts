@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-type ProviderMockMode = 'happy' | 'startFailure' | 'turnFailure' | 'controls' | 'delayed';
+type ProviderMockMode = 'activeMcp' | 'happy' | 'startFailure' | 'turnFailure' | 'controls' | 'delayed';
 
 const eckyThread = {
   id: 'ecky-thread-1', title: 'Gearbox housing', summary: 'Current target: gearbox housing', updatedAt: 1787263200,
@@ -46,8 +46,8 @@ const initialAgySnapshot = {
   capabilities: { steer: false, stop: true },
 };
 
-async function installProviderMocks(page: Page, mode: ProviderMockMode, initiallyBound = false, persistedImage = false, mockShell = false) {
-  await page.addInitScript(({ mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage, mockShell }) => {
+async function installProviderMocks(page: Page, mode: ProviderMockMode, initiallyBound = false, persistedImage = false) {
+  await page.addInitScript(({ mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage }) => {
     const w = window as any;
     localStorage.clear();
     w.__CODEX_CALLS__ = [];
@@ -67,13 +67,13 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
     w.__AGY_SNAPSHOT__ = structuredClone(initialAgySnapshot);
     w.__EVENT_HANDLERS__ = {};
     w.__AGY_VOICE_SNAPSHOT__ = null;
-    w.__PUBLISH_AGY_VOICE__ = (threadId: string, phase: string, detail: string | null, terminal = true, output = 'Agy terminal ready') => {
+    w.__PUBLISH_AGY_VOICE__ = (threadId: string, phase: string, detail: string | null, terminal = true) => {
       const terminalId = terminal ? `agy-voice:${threadId}` : null;
       w.__AGY_VOICE_SNAPSHOT__ = { eckyThreadId: threadId, phase, detail, terminalId };
       if (terminalId) {
         w.__EVENT_HANDLERS__['agent-terminal-updated']?.({ payload: {
           agentId: terminalId, agentLabel: 'Agy Voice', sessionId: threadId, providerKind: 'agy',
-          sessionNonce: 1, screenText: '', vtStream: output, attentionRequired: phase === 'error',
+          sessionNonce: 1, screenText: '', vtStream: 'Agy terminal ready', attentionRequired: phase === 'error',
           summary: null, active: phase !== 'closed', updatedAt: Date.now() / 1000,
         } });
       }
@@ -150,8 +150,13 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
       engines: [{ id: 'api-main', name: 'API Main', provider: 'openai', apiKey: 'sk-live', model: 'gpt-5', lightModel: 'gpt-5-mini', baseUrl: '', enabled: true }],
       selectedEngineId: 'api-main', freecadCmd: '', cadTextFontPath: '', projectsRoot: '', freecadLibraryRoots: [], assets: [],
       microwave: { humId: null, dingId: null, muted: true }, voice: { sttLanguageCode: 'en-US' },
-      mcp: { port: null, maxSessions: null, mode: 'passive', primaryAgentId: null, promptTimeoutSecs: 1800, eckyAstAuthoring: false, autoAgents: [] },
-      hasSeenOnboarding: true, connectionType: 'api_key', defaultEngineKind: 'eckyRust',
+      mcp: {
+        port: null, maxSessions: null, mode: mode === 'activeMcp' ? 'active' : 'passive',
+        primaryAgentId: mode === 'activeMcp' ? 'gemini' : null,
+        promptTimeoutSecs: 1800, eckyAstAuthoring: false,
+        autoAgents: mode === 'activeMcp' ? [{ id: 'gemini', label: 'Gemini', cmd: 'gemini', args: [], enabled: true }] : [],
+      },
+      hasSeenOnboarding: true, connectionType: mode === 'activeMcp' ? 'mcp' : 'api_key', defaultEngineKind: 'eckyRust',
       providerModels: { codex: '', agy: '', grok: '' },
       defaultSourceLanguage: 'eckyScheme', defaultGeometryBackend: 'eckyRust', maxGenerationAttempts: 1, maxVerifyAttempts: 0,
     };
@@ -161,19 +166,7 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
     window.__TAURI_INTERNALS__.transformCallback = (callback: unknown) => {
       const id = Math.floor(Math.random() * 1_000_000_000); w[`_${id}`] = callback; return id;
     };
-    let shellBytes: number[] = [];
-    w.__SHELL_CALLS__ = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: Record<string, unknown>) => {
-      if (mockShell && cmd.startsWith('project_shell_')) {
-        w.__SHELL_CALLS__.push({ command: cmd, args });
-        if (cmd === 'project_shell_open') {
-          shellBytes = Array.from(new TextEncoder().encode('shell ready'));
-          return 1;
-        }
-        if (cmd === 'project_shell_read') return { bytes: shellBytes.splice(0), exitCode: null };
-        if (cmd === 'project_shell_write') shellBytes.push(...(args?.bytes as number[]));
-        return null;
-      }
       w.__CODEX_CALLS__.push({ cmd, args });
       if (cmd === 'start_codex_voice') {
         if (w.__VOICE_ERROR__) throw { code: 'provider', message: w.__VOICE_ERROR__ };
@@ -386,7 +379,7 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
       if (cmd === 'get_mess_stl_path') return '/mock/mess.stl';
       return null;
     };
-  }, { mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage, mockShell });
+  }, { mode, eckyThread, binding, initialSnapshot, agyBinding, initialAgySnapshot, initiallyBound, persistedImage });
 }
 
 async function selectCodexProvider(page: Page) {
@@ -447,13 +440,7 @@ test('Given Agy voice is requested When its PTY appears Then the terminal handle
   await expect(terminal).toBeVisible();
   await expect(terminal).toContainText('CONNECTED');
   await expect.poll(() => page.evaluate(() => (window as any).__ECKY_SPEECH_CANCELLATIONS__)).toBe(1);
-  const composer = terminal.locator('.agent-terminal-window__input');
-  await composer.fill('terminal input');
-  await page.evaluate((id) => (window as any).__PUBLISH_AGY_VOICE__(
-    id, 'connected', 'Listening.', true, 'Agy terminal ready with more output',
-  ), eckyThread.id);
-  await expect(terminal).toContainText('more output');
-  await expect(composer).toBeFocused();
+  await terminal.locator('.agent-terminal-window__input').fill('terminal input');
   await terminal.getByRole('button', { name: 'SEND', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__CODEX_CALLS__.findLast(
     (call: { cmd: string }) => call.cmd === 'send_agent_terminal_input',
@@ -1965,15 +1952,37 @@ test('Given native Codex voice error arrives before SDP acknowledgement When neg
   expect(await page.evaluate(() => (window as any).__VOICE_MEDIA__)).not.toContain('play-reply');
 });
 
-test('Given an Ecky project without a running agent, When opening Terminal, Then a project shell accepts input', async ({ page }) => {
-  await installProviderMocks(page, 'happy', false, false, true);
+test('Given Active MCP, When an agent starts, Then its terminal streams output and accepts input', async ({ page }) => {
+  await installProviderMocks(page, 'activeMcp');
   await page.goto('/');
-  await openDialogue(page);
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  const shell = page.getByRole('region', { name: 'Project shell' });
-  await expect(shell).toContainText('shell ready');
-  await page.keyboard.type('pwd');
-  await expect(shell).toContainText('shell readypwd');
-  const opens = await page.evaluate(() => (window as any).__SHELL_CALLS__.filter((call: any) => call.command === 'project_shell_open'));
-  expect(opens).toEqual([{ command: 'project_shell_open', args: expect.objectContaining({ threadId: eckyThread.id }) }]);
+  await expect(page.locator('.boot-overlay')).toHaveCount(0);
+  const dock = page.getByRole('toolbar', { name: 'Workbench tools' });
+  const button = dock.getByRole('button', { name: 'Agent terminal', exact: true });
+  await expect(button).toHaveCount(0);
+  await expect(dock.getByRole('button', { name: 'Terminal', exact: true })).toHaveCount(0);
+
+  const emit = async (delta: string) => {
+    await page.evaluate((vtDelta) => {
+      (window as any).__EVENT_HANDLERS__['agent-terminal-updated']?.({ payload: {
+        agentId: 'gemini', agentLabel: 'Gemini', sessionId: 'mcp-session', providerKind: 'gemini',
+        sessionNonce: 1, screenText: '', vtStream: '', vtDelta, attentionRequired: false,
+        summary: null, active: true, updatedAt: Date.now() / 1000,
+      } });
+    }, delta);
+  };
+
+  await emit('Agent ready');
+  await button.click();
+  const panel = page.locator('[data-window-id="terminal"]');
+  await expect(panel).toContainText('Agent ready');
+  await page.keyboard.press('y');
+  await expect.poll(() => page.evaluate(() => (window as any).__CODEX_CALLS__.find(
+    (call: { cmd: string }) => call.cmd === 'send_agent_terminal_input',
+  )?.args.input)).toMatchObject({ agentId: 'gemini', text: 'y', submit: false });
+
+  const composer = panel.locator('.agent-terminal-window__input');
+  await composer.fill('Draft input');
+  await emit(' for input');
+  await expect(panel).toContainText('Agent ready for input');
+  await expect(composer).toBeFocused();
 });

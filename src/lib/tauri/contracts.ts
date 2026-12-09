@@ -1759,46 +1759,6 @@ async getAgentTerminalSnapshots() : Promise<Result<AgentTerminalSnapshot[], AppE
     else return { status: "error", error: e  as any };
 }
 },
-async projectShellOpen(threadId: string | null, cols: number, rows: number) : Promise<Result<number, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("project_shell_open", { threadId, cols, rows }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async projectShellRead(id: number) : Promise<Result<ShellOutput, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("project_shell_read", { id }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async projectShellWrite(id: number, bytes: number[]) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("project_shell_write", { id, bytes }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async projectShellResize(id: number, cols: number, rows: number) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("project_shell_resize", { id, cols, rows }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async projectShellClose(id: number) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("project_shell_close", { id }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async sendAgentTerminalInput(input: AgentTerminalInput) : Promise<Result<null, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("send_agent_terminal_input", { input }) };
@@ -2658,7 +2618,6 @@ export type SelectionTarget = { targetId?: string | null; durableTargetId?: stri
 export type SelectionTargetKind = "part" | "object" | "group" | "vertex" | "edge" | "face"
 export type SemanticManifestEditIntent = { action: "saveView"; viewId?: string | null; label: string; scope: ControlViewScope; partIds?: string[]; primitiveIds?: string[]; sections?: ControlViewSection[]; default?: boolean } | { action: "deleteView"; viewId: string } | { action: "savePrimitive"; primitiveId?: string | null; label: string; primitiveKind: ControlPrimitiveKind; scope: ControlViewScope; partId?: string | null; bindings: PrimitiveBinding[]; attachToView?: boolean; baseViewId?: string | null } | { action: "deletePrimitive"; primitiveId: string } | { action: "saveAdvisory"; label: string; severity: AdvisorySeverity; primitiveIds: string[]; viewId?: string | null; message: string; condition: AdvisoryCondition; threshold?: number | null } | { action: "deleteAdvisory"; advisoryId: string } | { action: "saveRelation"; sourcePrimitiveId: string; targetPrimitiveId: string; mode: ControlRelationMode; scale?: number; offset?: number } | { action: "deleteRelation"; relationId: string } | { action: "setProposalStatus"; proposalId: string; status: EnrichmentStatus } | { action: "setProposalStatuses"; entries: ProposalStatusEdit[] }
 export type SemanticManifestEditResult = { manifest: ModelManifest; editedId: string; selectedViewId?: string | null }
-export type ShellOutput = { bytes: number[]; exitCode: number | null }
 export type SketchAcceptedBrepComponentPackageRequest = { packageId: string; version: string; displayName: string; tags?: string[]; componentId: string; componentVersion: string; componentDisplayName: string; sourceRef: string; artifactBundle?: ArtifactBundle | null; document: SketchDocument; solutionId: string; portTypes?: PortTypeDefinition[]; params?: ComponentParam[]; uiSpec?: UiSpec; initialParams?: Partial<{ [key in string]: ParamValue }>; ports?: ComponentPort[] }
 export type SketchBrepAutoRepairEvidence = { primitiveId: string; view: SketchView; detail: string }
 export type SketchBrepCandidateAcceptRequest = { partId: string; document: SketchDocument; solutionId: string; tolerance?: number | null }

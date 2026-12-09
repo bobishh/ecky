@@ -15,7 +15,7 @@
   } from './dock';
 
   type ShellId = 'code' | 'projects' | 'library' | 'capture' | 'analysis' | 'params' | 'settings' | 'activity' | 'dialogue' | 'docs' | 'terminal' | 'sketch';
-  type TerminalDock = { agentLabel: string; attentionRequired: boolean; projectShell?: boolean };
+  type TerminalDock = { agentLabel: string; attentionRequired: boolean };
 
   let {
     currentView,
@@ -147,14 +147,12 @@
       return descriptionFor('draw') ?? (drawMode ? 'Exit Draw Mode' : 'Draw Annotations');
     }
     if (control.id === 'terminal' && terminalDock) {
-      if (terminalDock.projectShell) return 'Open project terminal';
       return descriptionFor('terminal') ?? `Open ${terminalDock.agentLabel} terminal`;
     }
     return control.accessibleName;
   }
 
   function tooltipText(control: DockControl): string {
-    if (control.id === 'terminal' && terminalDock?.projectShell) return 'Terminal';
     return descriptionFor(control.id) ?? control.accessibleName;
   }
 
@@ -267,7 +265,7 @@
           type="button"
           data-dock-id={control.id}
           data-state={controlState(control.id)}
-          aria-label={control.id === 'terminal' && terminalDock?.projectShell ? 'Terminal' : control.accessibleName}
+          aria-label={control.accessibleName}
           aria-describedby={descriptionFor(control.id) ? `dock-description-${control.id}` : undefined}
           aria-pressed={isPressed(control.id)}
           aria-disabled={isDisabled(control.id) ? 'true' : undefined}

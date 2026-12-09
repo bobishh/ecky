@@ -50,54 +50,29 @@ test('agentTerminalStore keeps separate sessions for the same agent and prefers 
   resetAgentTerminalStore();
 });
 
-test('agentTerminalStore merges pending vt deltas before the flush so active PTY output is not lost', async () => {
+test('agentTerminalStore appends VT deltas across flushes', async () => {
   resetAgentTerminalStore();
-
-  enqueueAgentTerminalSnapshot({
+  const snapshot = {
     agentId: 'gemini',
     agentLabel: 'Gemini',
     sessionId: 'session-a',
     sessionNonce: 1,
     screenText: '',
     vtStream: '',
-    vtDelta: 'abc',
     attentionRequired: false,
     summary: null,
     active: true,
     updatedAt: 10,
-  });
-  enqueueAgentTerminalSnapshot({
-    agentId: 'gemini',
-    agentLabel: 'Gemini',
-    sessionId: 'session-a',
-    sessionNonce: 1,
-    screenText: '',
-    vtStream: '',
-    vtDelta: 'def',
-    attentionRequired: false,
-    summary: null,
-    active: true,
-    updatedAt: 11,
-  });
-  enqueueAgentTerminalSnapshot({
-    agentId: 'gemini',
-    agentLabel: 'Gemini',
-    sessionId: 'session-a',
-    sessionNonce: 1,
-    screenText: '',
-    vtStream: '',
-    vtDelta: 'ghi',
-    attentionRequired: false,
-    summary: null,
-    active: true,
-    updatedAt: 12,
-  });
+  };
 
+  enqueueAgentTerminalSnapshot({ ...snapshot, vtDelta: 'abc' });
+  enqueueAgentTerminalSnapshot({ ...snapshot, vtDelta: 'def' });
   await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(get(visibleAgentTerminalStore)?.vtStream, 'abcdef');
 
-  const snapshot = get(visibleAgentTerminalStore);
-  assert.equal(snapshot?.sessionId, 'session-a');
-  assert.equal(snapshot?.vtStream, 'abcdefghi');
+  enqueueAgentTerminalSnapshot({ ...snapshot, vtDelta: 'ghi' });
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(get(visibleAgentTerminalStore)?.vtStream, 'abcdefghi');
 
   resetAgentTerminalStore();
 });

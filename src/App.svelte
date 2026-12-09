@@ -8,7 +8,6 @@
   import ConfigPanel from './lib/ConfigPanel.svelte';
   import ViewportWorkspace from './lib/workbench/ViewportWorkspace.svelte';
   import WorkbenchWindows from './lib/workbench/WorkbenchWindows.svelte';
-  import ProjectShell from './lib/ProjectShell.svelte';
   import ProfileWorkspace from './lib/ProfileWorkspace.svelte';
   import type { ProfileApplyInput, ProfileApplyOutcome, ProfileDeriveInput, ProfileDrawingInput } from './lib/profileWorkspace';
   import type { PreparedDrawingImage, RecognizeDrawingProfileRequest, DrawingRecognitionResponse, ReviewDrawingProfileRequest, DrawingProfileReviewResponse } from './lib/tauri/contracts';
@@ -1172,18 +1171,7 @@ import {
     agyVoiceSnapshot = next;
   }
 
-  const projectShellAvailable = hasTauriIpc();
-  let terminalMode = $state<'agent' | 'shell'>('agent');
-  let shellThread = $state<string | null | undefined>(undefined);
-
-  function showProjectShell() {
-    shellThread = $activeThreadId ?? null;
-    terminalMode = 'shell';
-  }
-
   function openCurrentTerminal() {
-    if (visibleAgentTerminal) terminalMode = 'agent';
-    else if (projectShellAvailable) showProjectShell();
     agyVoiceWindowThreadId = visibleAgyVoice?.eckyThreadId ?? null;
     showWindow('terminal');
   }
@@ -5839,17 +5827,9 @@ import {
   $effect(() => {
     if (!terminalWindowState.visible) {
       agyVoiceWindowThreadId = null;
-    } else if (terminalMode === 'agent' &&
-      (!visibleAgentTerminal || agyVoiceWindowThreadId !== (visibleAgyVoice?.eckyThreadId ?? null))) {
-      if (projectShellAvailable && shellThread === ($activeThreadId ?? null)) terminalMode = 'shell';
-      else closeWindowStore('terminal');
+    } else if (!visibleAgentTerminal || agyVoiceWindowThreadId !== (visibleAgyVoice?.eckyThreadId ?? null)) {
+      closeWindowStore('terminal');
     }
-  });
-
-  $effect(() => {
-    if (shellThread === undefined || shellThread === ($activeThreadId ?? null)) return;
-    shellThread = undefined;
-    if (terminalMode === 'shell' && terminalWindowState.visible) closeWindowStore('terminal');
   });
 
   $effect(() => {
@@ -5889,7 +5869,7 @@ import {
 
   $effect(() => {
     const snapshot = visibleAgentTerminal;
-    const focusKey = terminalWindowState.visible && terminalMode === 'agent' && snapshot?.active
+    const focusKey = terminalWindowState.visible && snapshot?.active
       ? `${agentTerminalSessionKey(snapshot)}:${snapshot.active}`
       : '';
     if (!focusKey) {
@@ -6680,7 +6660,7 @@ ${detail}`,
     drawUnavailableReason={componentPlacement ? 'Finish placing the component before drawing annotations.' : selectedModelCapabilities.reason}
     terminalDock={visibleAgentTerminal
       ? { agentLabel: visibleAgentTerminal.agentLabel, attentionRequired: visibleAgentTerminal.attentionRequired }
-      : projectShellAvailable ? { agentLabel: 'Project', attentionRequired: false, projectShell: true } : null}
+      : null}
     showSketch={effectiveModules.sketch}
     showCapture={effectiveModules.capture}
     showAnalysis={effectiveModules.fem}
@@ -7009,18 +6989,7 @@ ${detail}`,
     {/snippet}
 
     {#snippet terminalContent()}
-      {#if projectShellAvailable && visibleAgentTerminal}
-        <div class="terminal-modes" role="group" aria-label="Terminal mode">
-          <button type="button" class="btn btn-xs" aria-pressed={terminalMode === 'agent'} onclick={openCurrentTerminal}>Agent</button>
-          <button type="button" class="btn btn-xs" aria-pressed={terminalMode === 'shell'} onclick={showProjectShell}>Shell</button>
-        </div>
-      {/if}
-      {#if shellThread !== undefined && shellThread === ($activeThreadId ?? null)}
-        {#key shellThread}
-          <ProjectShell visible={terminalWindowState.visible && terminalMode === 'shell'} scope={{ threadId: shellThread }} />
-        {/key}
-      {/if}
-      {#if visibleAgentTerminal && terminalMode === 'agent'}
+      {#if visibleAgentTerminal}
         <div class="agent-terminal-window">
           <div class="agent-terminal-window__meta">
             <div class="agent-terminal-window__status">{visibleAgentTerminal.active ? 'LIVE PTY' : 'LAST SESSION'}</div>
@@ -7370,7 +7339,6 @@ ${detail}`,
   .boot-overlay__title { color: var(--secondary); font-weight: bold; letter-spacing: 0.2em; }
   .boot-overlay__status { color: var(--text-dim); font-size: 0.7rem; }
   .agent-terminal-window { display: flex; flex-direction: column; height: 100%; background: linear-gradient(180deg, color-mix(in srgb, var(--bg-100) 92%, #071019 8%), var(--bg)); overflow: hidden; }
-  .terminal-modes { display: flex; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--bg-300); }
   .agent-terminal-window__meta { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--bg-300); background: color-mix(in srgb, var(--bg-200) 88%, transparent); }
   .agent-terminal-window__voice { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .agent-terminal-window__voice-detail { block-size: 2.6em; overflow: auto; overflow-wrap: anywhere; }
