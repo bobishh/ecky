@@ -18,9 +18,10 @@ installer in GitHub does not require redeploying the website.
 
 Merge the Release Please pull request to tag a new version and run the Release
 workflow. To rebuild an existing tag, run `gh workflow run release.yml -f
-tag=vX.Y.Z`. The Mac job ad-hoc signs the app, checks the arm64 executable and
-disk image, and uploads the DMG and app archive to GitHub Releases. Current Mac
-bundles do not use Apple notarization.
+tag=vX.Y.Z`. Add `-f macos_only=true` to rebuild only the Mac installer. The
+Mac job ad-hoc signs the app, checks the arm64 executable and disk image, and
+uploads the DMG and app archive to GitHub Releases. Current Mac bundles do not
+use Apple notarization.
 
 Run `npm run test:unit` for build configuration tests and `npm run build` to
 verify the landing bundle.

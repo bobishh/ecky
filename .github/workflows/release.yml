@@ -10,6 +10,10 @@ on:
       tag:
         description: 'Existing Git tag to build and attach artifacts to'
         required: true
+      macos_only:
+        description: 'Rebuild only the macOS desktop bundles'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -74,14 +78,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: darwin-arm64
-            runner: macos-15
-            bundles: dmg,app
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
-            bundles: deb,appimage
-    runs-on: ${{ matrix.runner }}
+        platform: ${{ fromJSON(inputs.macos_only && '["darwin-arm64"]' || '["darwin-arm64", "linux-x86_64"]') }}
+    runs-on: ${{ matrix.platform == 'darwin-arm64' && 'macos-15' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -137,9 +135,10 @@ jobs:
       - name: Build Tauri desktop bundles
         env:
           APPLE_SIGNING_IDENTITY: '-'
+          BUNDLES: ${{ matrix.platform == 'darwin-arm64' && 'dmg,app' || 'deb,appimage' }}
         run: |
           # Native resources are already prepared or restored from cache above.
-          npm run tauri build -- --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":"npm run build"}}'
+          npm run tauri build -- --bundles "$BUNDLES" --config '{"build":{"beforeBuildCommand":"npm run build"}}'
 
       - name: Stage release artifacts
         env:
@@ -153,7 +152,7 @@ jobs:
             set -- "$bundle"/dmg/*.dmg
             test "$#" -eq 1 && test -s "$1" || { echo 'Expected exactly one macOS DMG'; exit 1; }
             executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
-            lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
+            lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
             codesign --verify --deep --strict "$app"
             hdiutil verify "$1"
             cp "$1" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.dmg"
@@ -177,6 +176,7 @@ jobs:
   cli-release:
     name: CLI (${{ matrix.platform }})
     needs: [resolve-release]
+    if: ${{ !inputs.macos_only }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
