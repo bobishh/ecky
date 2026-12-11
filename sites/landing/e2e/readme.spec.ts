@@ -5,7 +5,7 @@ test('Given a visitor When reading below the models Then code, setup and project
   const source = page.locator('#source');
   await expect(source.getByRole('heading', { name: 'A model is a text file.' })).toBeVisible();
   await expect(source.locator('pre')).toContainText('(model');
-  await expect(page.getByRole('link', { name: /Build instructions/ })).toHaveAttribute('href', /#running-from-source/);
+  await expect(page.getByRole('link', { name: /Build from source/ })).toHaveAttribute('href', /#running-from-source/);
   await expect(page.locator('#learn')).toContainText('Read Parametric Craft');
   await expect(page.locator('.feature-grid')).toHaveCount(0);
   await source.scrollIntoViewIfNeeded();

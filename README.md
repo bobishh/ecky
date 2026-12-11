@@ -5,9 +5,9 @@ with an optional AI connection or write its `.ecky` source yourself. Inspect
 the model alongside its source, change a dimension, and export STEP for CAD or
 STL for slicing.
 
-**Version 0.1.0 ships packaged desktop and CLI releases** built around Core CAD (`.ecky`, Direct OCCT native BRep/STL/STEP/3MF, parametric controls, assembly tree, 3D viewport drag handles, and optional AI/MCP workflows). Experimental modules (FEM, Sketch/Live Paper, External Shapes/Capture, FreeCAD import/backend) are hidden by default and can be toggled on in **Settings → APP → Experimental Modules**, or stripped at compile time with `--no-default-features`. Additional CAD engines can be plugged in via the [`CoreProgram` lowering backend protocol](docs/backend-protocol.md).
+Ecky includes Core CAD (`.ecky`, Direct OCCT native BRep/STL/STEP/3MF, parametric controls, assembly tree, 3D viewport drag handles, and optional AI/MCP workflows). Experimental modules (FEM, Sketch/Live Paper, External Shapes/Capture, FreeCAD import/backend) are hidden by default and can be toggled on in **Settings → APP → Experimental Modules**, or stripped at compile time with `--no-default-features`. Additional CAD engines can be plugged in via the [`CoreProgram` lowering backend protocol](docs/backend-protocol.md).
 
-[Build the desktop app](#running-from-source) · [Try a small model](#the-model-source) · [See worked examples](https://ecky-cad.com/)
+[Download for macOS](https://ecky-cad.com/download/) · [Build the desktop app](#running-from-source) · [Try a small model](#the-model-source) · [See worked examples](https://ecky-cad.com/)
 
 ![Ecky workbench showing a filament-dryer model beside its editable source](docs/screenshots/ecky-workbench.png)
 

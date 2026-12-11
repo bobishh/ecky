@@ -25,6 +25,9 @@ export default defineConfig({
     fs: { allow: [repoRoot] },
   },
   build: {
+    rolldownOptions: {
+      input: [resolve(__dirname, 'index.html'), resolve(__dirname, 'download/index.html')],
+    },
     outDir: 'dist',
     emptyOutDir: true,
     target: 'safari13',

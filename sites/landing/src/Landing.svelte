@@ -3,7 +3,6 @@
   import ModelWorkbench from './showcase/ModelWorkbench.svelte';
 
   const repoUrl = 'https://github.com/bobishh/ecky';
-  const chaptersUrl = '/docs/chapters/';
   const firstChapterUrl = '/docs/chapters/01-first-part/';
   const referenceUrl = '/docs/';
   const sourceExample = `(model
@@ -34,12 +33,13 @@
 <header class="hero" id="case-study">
   <div class="hero-intro">
     <div class="hero-copy">
-      <span class="kicker">EXPERIMENTAL DESKTOP CAD · V0.0.1</span>
+      <span class="kicker">EXPERIMENTAL DESKTOP CAD</span>
       <h1 class="hero-title">Parametric parts from code.</h1>
       <p class="hero-lede">Ecky is a desktop CAD app for parts you want to 3D print. Write a model in a small Lisp-style language, adjust its dimensions, and export the geometry. There is optional AI assistance for writing and changing the source.</p>
-      <p class="hero-summary">Keep model source, dimensions, previews, and revisions together. Ecky is experimental software: build from source; expect bugs and breaking changes.</p>
+      <p class="hero-summary">Keep model source, dimensions, previews, and revisions together. Ecky is experimental software. Expect bugs and breaking changes.</p>
       <div class="hero-cta">
-        <a class="btn btn-primary" href={chaptersUrl}>Read the chapters</a>
+        <a class="btn btn-primary" href="/download/">Download for Mac</a>
+        <a class="btn" href="/docs/chapters/">Read the chapters</a>
         <a class="btn" href="#models">Inspect working models</a>
       </div>
     </div>
@@ -84,8 +84,9 @@
   <div class="readme-row">
     <h2>Try it</h2>
     <div class="readme-prose">
-      <p>Ecky currently runs from source. Setup needs Node.js, Rust, Tauri prerequisites, and the native geometry runtime. The repository has the installation steps.</p>
-      <a class="text-link" href={repoUrl + '#running-from-source'} target="_blank" rel="noreferrer">Build instructions ↗</a>
+      <p>Get the installer for Apple silicon or build Ecky from source.</p>
+      <a class="text-link" href="/download/">Mac installer</a>
+      <a class="text-link" href={repoUrl + '#running-from-source'} target="_blank" rel="noreferrer">Build from source ↗</a>
       <div class="reading-links">
         <a href={firstChapterUrl}><strong>Read Parametric Craft</strong><span>Build eight functional parts: cable comb, lipped valet tray, fluted dripper, port-mated caddy, threaded case, articulated chain, Voronoi lantern, and FEM-verified shelf bracket.</span></a>
         <a href={referenceUrl}><strong>Function reference</strong><span>Look up arguments, return types, selectors, and examples while writing a model.</span></a>
@@ -98,7 +99,7 @@
 <footer class="footer">
   <div class="footer-inner">
     <span>Ecky CAD</span>
-    <span class="footer-dim">v0.0.1 pre-release · local desktop CAD</span>
+    <span class="footer-dim">Experimental desktop CAD</span>
     <a href={repoUrl} target="_blank" rel="noreferrer">github.com/bobishh/ecky</a>
   </div>
 </footer>

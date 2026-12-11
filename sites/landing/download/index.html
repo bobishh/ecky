@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Download Ecky CAD for macOS</title>
+    <meta name="description" content="Download the Ecky CAD disk image for Macs with Apple silicon." />
+    <meta name="theme-color" content="#1a1a2e" />
+    <link rel="canonical" href="https://ecky-cad.com/download/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/landing.css" />
+    <link rel="stylesheet" href="/src/download.css" />
+    <script type="module" src="/src/download.ts"></script>
+  </head>
+  <body>
+    <nav class="nav" aria-label="Main">
+      <div class="nav-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">E</span>
+          <span class="brand-name">Ecky&nbsp;CAD</span>
+        </a>
+        <div class="nav-links">
+          <a href="/#models">Models</a>
+          <a href="/docs/">Docs</a>
+          <a href="https://github.com/bobishh/ecky">GitHub ↗</a>
+        </div>
+      </div>
+    </nav>
+
+    <main class="hero download-page">
+      <h1 class="hero-title">Ecky CAD for macOS</h1>
+      <div class="download-content">
+        <section class="download-card" aria-labelledby="platform">
+          <h2 id="platform">Apple silicon</h2>
+          <p>For Macs with an Apple M-series chip.</p>
+          <p id="release-status" role="status">Find the latest Mac installer on GitHub.</p>
+          <div class="download-actions">
+            <a id="dmg" class="btn btn-primary" hidden>Download DMG</a>
+            <a id="release-notes" class="text-link" hidden>Release notes</a>
+          </div>
+          <a class="text-link" href="https://github.com/bobishh/ecky/releases">All releases</a>
+        </section>
+        <section class="install-guide" aria-labelledby="install-heading">
+          <h2 id="install-heading">Install Ecky</h2>
+          <ol>
+            <li>Open the downloaded <code>.dmg</code> file.</li>
+            <li>Drag <strong>Ecky CAD</strong> into <strong>Applications</strong>.</li>
+            <li>Open Ecky CAD from Applications.</li>
+          </ol>
+          <p>Current builds lack Apple notarization. macOS may show a security alert on first launch.</p>
+          <a class="text-link" href="https://support.apple.com/en-us/102445">Apple’s guide to macOS security alerts ↗</a>
+        </section>
+      </div>
+      <p class="download-source">Intel Mac? <a class="text-link" href="https://github.com/bobishh/ecky#running-from-source">Build from source</a>.</p>
+    </main>
+  </body>
+</html>

@@ -33,7 +33,7 @@ test.describe('Ecky landing', () => {
     await expect(page.locator('[data-ecky-feature="smile"], [data-ecky-feature="node"]')).toHaveCount(0);
   });
 
-  test('Given no packaged app release When page opens Then local AI-assisted CAD and inspectable outputs lead', async ({ page }) => {
+  test('Given the landing page When it opens Then CAD examples and the Mac download page are accessible', async ({ page }) => {
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -48,10 +48,7 @@ test.describe('Ecky landing', () => {
     await expect(hero.getByText(/optional AI assistance/i)).toBeVisible();
     await expect(hero.getByTestId('model-workbench')).toBeVisible();
 
-    await expect(page.getByRole('link', { name: 'Download', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Download ↗', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Releases ↗', exact: true })).toHaveCount(0);
-    await expect(page.locator('a[href*="/releases"]')).toHaveCount(0);
+    await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', '/download/');
     await expect(hero.getByRole('link', { name: 'Read the chapters' })).toHaveAttribute('href', '/docs/chapters/');
     await expect(hero.getByRole('link', { name: 'Inspect working models' })).toHaveAttribute('href', '#models');
     await expect(hero.getByRole('link', { name: 'DOWNLOAD ZIP' })).toBeVisible();
@@ -123,11 +120,11 @@ test.describe('Ecky landing', () => {
 
   test('Given project notes When read Then setup, history and provider boundaries are explicit', async ({ page }) => {
     await page.goto('/');
-    await expect(page.locator('.hero-summary')).toContainText(/build from source; expect bugs/i);
+    await expect(page.locator('.hero-summary')).toContainText('experimental software');
     await expect(page.locator('#source pre')).toContainText('(model');
     await expect(page.locator('#workflow')).toContainText('No AI account is needed');
     await expect(page.locator('#workflow')).toContainText('remote provider receives');
-    await expect(page.locator('#learn')).toContainText('Node.js, Rust');
+    await expect(page.locator('#learn').getByRole('link', { name: /Build from source/ })).toHaveAttribute('href', 'https://github.com/bobishh/ecky#running-from-source');
     await expect(page.getByRole('link', { name: /Function reference/ })).toHaveAttribute('href', '/docs/');
   });
 

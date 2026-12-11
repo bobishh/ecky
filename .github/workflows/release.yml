@@ -8,9 +8,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to build and attach artifacts to (leave blank to run Release Please on main)'
-        required: false
-        default: ''
+        description: 'Existing Git tag to build and attach artifacts to'
+        required: true
 
 permissions:
   contents: write
@@ -29,7 +28,6 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
-      upload_url: ${{ steps.release.outputs.upload_url }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -52,6 +50,8 @@ jobs:
       - name: Resolve release tag
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RP_TAG: ${{ needs.release-please.outputs.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
@@ -61,6 +61,9 @@ jobs:
             tag="$INPUT_TAG"
           else
             tag="${GITHUB_REF_NAME}"
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes
           fi
           echo "tag_name=${tag}" >> "$GITHUB_OUTPUT"
 
@@ -125,15 +128,18 @@ jobs:
           bash scripts/prepare_manifold_runtime.sh
           ECKY_OCCT_SOURCE_ROOT="$PWD/.dist/build/cli-occt/sdk" bash scripts/prepare_occt_runtime.sh
 
-      - name: Install Node dependencies and prepare speech runtime
+      - name: Install Node dependencies and prepare optional speech runtime
         run: |
           npm ci
           mkdir -p .dist/speech-runtime
           bash scripts/prepare_speech_runtime.sh || true
 
       - name: Build Tauri desktop bundles
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
         run: |
-          npm run tauri build -- --bundles ${{ matrix.bundles }}
+          # Native resources are already prepared or restored from cache above.
+          npm run tauri build -- --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":"npm run build"}}'
 
       - name: Stage release artifacts
         env:
@@ -142,12 +148,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/release-assets"
           if [ "$RUNNER_OS" = "macOS" ]; then
-            for dmg in src-tauri/target/release/bundle/dmg/*.dmg; do
-              [ -f "$dmg" ] && cp "$dmg" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.dmg"
-            done
-            if [ -d "src-tauri/target/release/bundle/macos/Ecky CAD.app" ]; then
-              tar -C src-tauri/target/release/bundle/macos -czf "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.app.tar.gz" "Ecky CAD.app"
-            fi
+            bundle=src-tauri/target/release/bundle
+            app="$bundle/macos/Ecky CAD.app"
+            set -- "$bundle"/dmg/*.dmg
+            test "$#" -eq 1 && test -s "$1" || { echo 'Expected exactly one macOS DMG'; exit 1; }
+            executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+            lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
+            codesign --verify --deep --strict "$app"
+            hdiutil verify "$1"
+            cp "$1" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.dmg"
+            tar -C "$bundle/macos" -czf "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.app.tar.gz" "Ecky CAD.app"
           else
             for deb in src-tauri/target/release/bundle/deb/*.deb; do
               [ -f "$deb" ] && cp "$deb" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.deb"
@@ -162,11 +172,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
-        run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
-          fi
-          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release-assets/"* --clobber
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release-assets/"* --clobber
 
   cli-release:
     name: CLI (${{ matrix.platform }})
@@ -251,7 +257,4 @@ jobs:
           ECKY_CLI_VERSION: ${{ needs.resolve-release.outputs.tag_name }}
         run: |
           scripts/package_cli.sh "$RUNNER_TEMP/cli-release"
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
-          fi
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/cli-release/"* --clobber
