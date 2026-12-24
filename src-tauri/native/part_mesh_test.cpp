@@ -54,6 +54,29 @@ void given_a_valid_cached_mesh_when_read_then_policy_and_digest_must_match() {
     tamper.put('x');
     tamper.close();
     assert(!cache.read(identity).has_value());
+    // A miss can observe an intermediate state while a writer renames the pair.
+    assert(fs::exists(root / (identity + ".partmesh")));
+    assert(fs::exists(root / (identity + ".meta")));
+    cache.write(identity, mesh);
+    assert(cache.read(identity).has_value());
+
+    for (const std::string& unsafe : std::vector<std::string>{
+             "", ".", "..", "../escape", "sub\\path", std::string("x\0y", 3), "x:y"}) {
+        bool write_rejected = false;
+        try {
+            cache.write(unsafe, mesh);
+        } catch (const std::invalid_argument&) {
+            write_rejected = true;
+        }
+        assert(write_rejected);
+        bool read_rejected = false;
+        try {
+            (void)cache.read(unsafe);
+        } catch (const std::invalid_argument&) {
+            read_rejected = true;
+        }
+        assert(read_rejected);
+    }
     fs::remove_all(root, error);
 }
 

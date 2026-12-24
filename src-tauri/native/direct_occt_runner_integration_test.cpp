@@ -1453,7 +1453,78 @@ void given_independent_booleans_across_parts_and_disjoint_branches_when_schedule
     assert(std::abs(signed_volume(serial_parts) - signed_volume(parallel_parts)) < 1.0e-6);
 }
 
+void given_stat_errors_when_evicting_then_valid_cache_entries_survive() {
+    const fs::path root = fs::temp_directory_path() / ("ecky-eviction-test-" + ecky::cache_staging_suffix());
+    const fs::path parts = root / "parts";
+    fs::create_directories(parts / "invalid-artifact.brepbin");
+    fs::create_directory(parts / "invalid-metadata.meta");
+    std::ofstream(parts / "invalid-metadata.brepbin") << "artifact";
+    std::ofstream(parts / "valid.brepbin") << "artifact";
+    std::ofstream(parts / "valid.meta") << "metadata";
+    const auto previous = g_cache_budget_override.exchange(1024);
+    evict_cache_to_budget(root);
+    g_cache_budget_override.store(previous);
+    assert(fs::is_regular_file(parts / "valid.brepbin"));
+    assert(fs::is_regular_file(parts / "valid.meta"));
+    fs::remove_all(root);
+}
+
+void given_an_unsafe_stl_filename_when_exporting_then_it_is_rejected() {
+    ShapeRecord part;
+    for (const std::string& name : std::vector<std::string>{
+             "", ".", "..", "../escape", "a\\b", "a:b", std::string("a\0b", 3)}) {
+        part.part_id = name;
+        part.label = name;
+        bool rejected = false;
+        try {
+            (void)part_stl_name(part);
+        } catch (const EvalError&) {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+    part.part_id.clear();
+    part.label = "part name";
+    assert(part_stl_name(part) == "part name");
+}
+
+void given_nonfinite_or_out_of_range_vertices_when_welding_then_they_are_rejected() {
+    StlVertexWelder welder;
+    for (double coordinate : {std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(), 1e20, -1e20}) {
+        bool rejected = false;
+        try {
+            (void)welder.weld(gp_Pnt(coordinate, 0, 0));
+        } catch (const EvalError&) {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+}
+
+void given_no_open_map_when_writing_map_entries_then_messagepack_rejects_them() {
+    ecky::TopologyMessagePack out;
+    const auto rejects = [](auto action) {
+        try {
+            action();
+            return false;
+        } catch (const std::logic_error&) {
+            return true;
+        }
+    };
+    assert(rejects([&] { out.end(); }));
+    assert(rejects([&] { out.key("key"); }));
+    out.array();
+    assert(rejects([&] { out.key("key"); }));
+    assert(rejects([&] { out.append_raw_map_entries("", 0); }));
+    out.end();
+}
+
 int main() {
+    given_stat_errors_when_evicting_then_valid_cache_entries_survive();
+    given_an_unsafe_stl_filename_when_exporting_then_it_is_rejected();
+    given_nonfinite_or_out_of_range_vertices_when_welding_then_they_are_rejected();
+    given_no_open_map_when_writing_map_entries_then_messagepack_rejects_them();
     given_counterbore_on_back_when_projected_then_hidden_curves_keep_their_visibility();
     given_linear_sweep_when_path_has_authored_corners_then_all_corners_shape_sweep();
     given_multi_point_linear_sweep_when_path_has_corners_then_volume_tracks_full_path();

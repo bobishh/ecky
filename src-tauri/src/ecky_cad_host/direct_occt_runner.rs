@@ -1,12 +1,12 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ecky_render::{
     KernelArg as RunnerArg, KernelCommand as RunnerCommand, KernelKeyword as RunnerKeyword,
@@ -31,6 +31,8 @@ const RUNNER_PERSISTENT_WORKER_ENV: &str = "ECKY_DIRECT_OCCT_PERSISTENT_WORKER";
 const RUNNER_SELECTIVE_CACHE_DIR: &str = "direct-occt-selective-cache";
 const PERSISTENT_WORKER_POOL_MAX_IDLE: usize = 2;
 const PERSISTENT_WORKER_MIN_BINARY_BYTES: u64 = 64 * 1024;
+const PERSISTENT_WORKER_STDERR_BYTES: usize = 16 * 1024;
+const PERSISTENT_WORKER_DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const SOURCE_CHANGED_CANCELLATION_MESSAGE: &str =
     "Direct OCCT runner cancelled because project source changed.";
 
@@ -135,6 +137,20 @@ struct RunnerExecResult {
     exit_code: Option<i32>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    worker_stderr: Vec<u8>,
+}
+
+impl RunnerExecResult {
+    fn stderr_diagnostics(&self) -> String {
+        let protocol_error = String::from_utf8_lossy(&self.stderr);
+        if self.worker_stderr.is_empty() {
+            return protocol_error.into_owned();
+        }
+        format!(
+            "{protocol_error}\nworker stderr (tail): {}",
+            String::from_utf8_lossy(&self.worker_stderr)
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -147,10 +163,12 @@ struct WorkerBinaryKey {
 struct PersistentServeWorker {
     key: WorkerBinaryKey,
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin_tx: Option<mpsc::Sender<Vec<u8>>>,
+    stdin_thread: Option<std::thread::JoinHandle<()>>,
     stdout_rx: mpsc::Receiver<io::Result<Option<Vec<u8>>>>,
     stdout_thread: Option<std::thread::JoinHandle<()>>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
+    stderr_tail: Arc<Mutex<VecDeque<u8>>>,
 }
 
 impl PersistentServeWorker {
@@ -162,7 +180,7 @@ impl PersistentServeWorker {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn()?;
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("Runner serve stdin missing"))?;
@@ -175,6 +193,16 @@ impl PersistentServeWorker {
             .take()
             .ok_or_else(|| io::Error::other("Runner serve stderr missing"))?;
         let (tx, rx) = mpsc::channel::<io::Result<Option<Vec<u8>>>>();
+        let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>();
+        let write_errors = tx.clone();
+        let stdin_thread = std::thread::spawn(move || {
+            while let Ok(payload) = stdin_rx.recv() {
+                if let Err(err) = stdin.write_all(&payload).and_then(|()| stdin.flush()) {
+                    let _ = write_errors.send(Err(err));
+                    break;
+                }
+            }
+        });
         let stdout_thread = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -196,18 +224,37 @@ impl PersistentServeWorker {
                 }
             }
         });
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(
+            PERSISTENT_WORKER_STDERR_BYTES,
+        )));
+        let tail = Arc::clone(&stderr_tail);
         let stderr_thread = std::thread::spawn(move || {
-            let mut sink = io::sink();
-            let _ = io::copy(&mut stderr, &mut sink);
+            let mut chunk = [0; 4096];
+            loop {
+                match stderr.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut tail = tail.lock().unwrap_or_else(|err| err.into_inner());
+                        let excess =
+                            (tail.len() + n).saturating_sub(PERSISTENT_WORKER_STDERR_BYTES);
+                        tail.drain(..excess);
+                        tail.extend(&chunk[..n]);
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
         });
 
         let mut worker = Self {
             key,
             child,
-            stdin: Some(stdin),
+            stdin_tx: Some(stdin_tx),
+            stdin_thread: Some(stdin_thread),
             stdout_rx: rx,
             stdout_thread: Some(stdout_thread),
             stderr_thread: Some(stderr_thread),
+            stderr_tail,
         };
 
         match worker.stdout_rx.recv_timeout(Duration::from_secs(30)) {
@@ -220,6 +267,10 @@ impl PersistentServeWorker {
                     Ok(None)
                 }
             }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(worker.fail(
+                io::ErrorKind::TimedOut,
+                "Direct OCCT worker did not become ready within 30 seconds",
+            )),
             _ => {
                 worker.kill_and_wait();
                 Ok(None)
@@ -231,32 +282,141 @@ impl PersistentServeWorker {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn kill_and_wait(&mut self) {
-        self.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    fn kill_and_wait(&mut self) -> Option<ExitStatus> {
+        self.stdin_tx.take();
+        if self.is_alive() {
+            let _ = self.child.kill();
+        }
+        let status = self.child.wait().ok();
+        if let Some(handle) = self.stdin_thread.take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.stdout_thread.take() {
             let _ = handle.join();
         }
         if let Some(handle) = self.stderr_thread.take() {
             let _ = handle.join();
         }
+        status
+    }
+
+    fn stderr_tail(&self) -> Vec<u8> {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        tail.iter().copied().collect()
+    }
+
+    fn fail(&mut self, kind: io::ErrorKind, message: impl std::fmt::Display) -> io::Error {
+        let status = self.kill_and_wait();
+        let stderr = self.stderr_tail();
+        let mut message = message.to_string();
+        if let Some(status) = status {
+            message.push_str(&format!(" ({status})"));
+        }
+        if !stderr.is_empty() {
+            message.push_str("\nworker stderr (tail): ");
+            message.push_str(&String::from_utf8_lossy(&stderr));
+        }
+        io::Error::new(kind, message)
+    }
+
+    fn execute(
+        mut self,
+        payload: Vec<u8>,
+        timeout: Duration,
+        cancellation: Option<&AtomicBool>,
+        progress: Option<(&Path, NativeRenderReporter)>,
+    ) -> io::Result<RunnerExecResult> {
+        let started = Instant::now();
+        if !self
+            .stdin_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(payload).is_ok())
+        {
+            return Err(self.fail(io::ErrorKind::BrokenPipe, "Direct OCCT worker stdin closed"));
+        }
+
+        let mut stdout = Vec::new();
+        let mut recycle_requested = false;
+        let (code, stderr) = loop {
+            if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    SOURCE_CHANGED_CANCELLATION_MESSAGE,
+                ));
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(self.fail(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "Direct OCCT worker exceeded its {} ms render timeout",
+                        timeout.as_millis()
+                    ),
+                ));
+            }
+            let wait = if cancellation.is_some() {
+                remaining.min(Duration::from_millis(20))
+            } else {
+                remaining
+            };
+            let line = match self.stdout_rx.recv_timeout(wait) {
+                Ok(Ok(Some(line))) => line,
+                Ok(Err(err)) => {
+                    return Err(
+                        self.fail(err.kind(), format!("Direct OCCT worker pipe failed: {err}"))
+                    );
+                }
+                Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(self.fail(
+                        io::ErrorKind::UnexpectedEof,
+                        "Direct OCCT worker exited before completing the render",
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            };
+            if let Ok(text) = std::str::from_utf8(&line) {
+                if text.trim_end_matches(&['\r', '\n'][..]) == "ecky-serve-recycle" {
+                    recycle_requested = true;
+                    continue;
+                }
+                if let Some(done) = parse_serve_done_line(text) {
+                    break done;
+                }
+            }
+            if let Some((directory, reporter)) = &progress {
+                if let Some(update) = parse_runner_progress(&line, directory) {
+                    reporter(update);
+                    continue;
+                }
+            }
+            stdout.extend_from_slice(&line);
+        };
+
+        let mut worker_stderr = Vec::new();
+        if code != 0 {
+            // Exit and drain stderr before reading the tail. The stdout done
+            // message can arrive before the stderr reader has caught up.
+            self.kill_and_wait();
+            worker_stderr = self.stderr_tail();
+        } else if !recycle_requested {
+            return_serve_worker(self);
+        }
+        Ok(RunnerExecResult {
+            success: code == 0,
+            exit_code: Some(code),
+            stdout,
+            stderr,
+            worker_stderr,
+        })
     }
 }
 
 impl Drop for PersistentServeWorker {
     fn drop(&mut self) {
-        self.stdin.take();
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-        if let Some(handle) = self.stdout_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
+        self.kill_and_wait();
     }
 }
 
@@ -400,98 +560,25 @@ fn run_plan_via_persistent_worker(
         .map_err(|err| io::Error::other(format!("serve request serialize failed: {err}")))?;
     payload.push(b'\n');
 
-    for attempt in 0..2 {
-        let Some((mut worker, reused)) = checkout_serve_worker(&key)? else {
-            return Ok(None);
-        };
-        let write_result = worker
-            .stdin
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "serve stdin closed"))
-            .and_then(|stdin| {
-                stdin.write_all(&payload)?;
-                stdin.flush()
-            });
-        if write_result.is_err() {
-            worker.kill_and_wait();
-            if reused && attempt == 0 {
-                continue;
-            }
-            return Ok(None);
-        }
-
-        let mut captured_stdout = Vec::new();
-        let mut recycle_requested = false;
-        let outcome = loop {
-            if let Some(flag) = cancellation {
-                if flag.load(Ordering::Acquire) {
-                    worker.kill_and_wait();
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        SOURCE_CHANGED_CANCELLATION_MESSAGE,
-                    ));
-                }
-            }
-            let received = if cancellation.is_some() {
-                match worker.stdout_rx.recv_timeout(Duration::from_millis(20)) {
-                    Ok(item) => Some(item),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Ok(None)),
-                }
-            } else {
-                match worker.stdout_rx.recv() {
-                    Ok(item) => Some(item),
-                    Err(_) => Some(Ok(None)),
-                }
-            };
-            let Some(item) = received else {
-                continue;
-            };
-            match item {
-                Ok(Some(line)) => {
-                    if let Ok(text) = std::str::from_utf8(&line) {
-                        if text.trim_end_matches(&['\r', '\n'][..]) == "ecky-serve-recycle" {
-                            recycle_requested = true;
-                            continue;
-                        }
-                        if let Some((code, err_bytes)) = parse_serve_done_line(text) {
-                            break Some((code, err_bytes));
-                        }
-                    }
-                    if let Some((directory, reporter)) = &progress {
-                        if let Some(update) = parse_runner_progress(&line, directory) {
-                            reporter(update);
-                            continue;
-                        }
-                    }
-                    captured_stdout.extend_from_slice(&line);
-                }
-                Ok(None) | Err(_) => break None,
-            }
-        };
-
-        match outcome {
-            Some((code, stderr)) => {
-                if !recycle_requested {
-                    return_serve_worker(worker);
-                }
-                return Ok(Some(RunnerExecResult {
-                    success: code == 0,
-                    exit_code: Some(code),
-                    stdout: captured_stdout,
-                    stderr,
-                }));
-            }
-            None => {
-                worker.kill_and_wait();
-                if reused && attempt == 0 {
-                    continue;
-                }
-                return Ok(None);
-            }
-        }
+    let Some((worker, reused)) = checkout_serve_worker(&key)? else {
+        return Ok(None);
+    };
+    if reused {
+        worker
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
     }
-    Ok(None)
+    let timeout = std::env::var("ECKY_DIRECT_OCCT_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|&millis| millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(PERSISTENT_WORKER_DEFAULT_TIMEOUT);
+    worker
+        .execute(payload, timeout, cancellation, progress)
+        .map(Some)
 }
 
 fn run_command_output_with_cancellation(
@@ -1104,6 +1191,7 @@ fn invoke_runner_plan(
                 exit_code: output.status.code(),
                 stdout: output.stdout,
                 stderr: output.stderr,
+                worker_stderr: Vec::new(),
             }
         }
         Err(err) => {
@@ -1112,7 +1200,7 @@ fn invoke_runner_plan(
                 AppError::conflict(err.to_string())
             } else {
                 AppError::validation(format!(
-                    "Direct OCCT runner could not start '{}': {}",
+                    "Direct OCCT persistent runner '{}' failed: {}",
                     runner_path.display(),
                     err
                 ))
@@ -1132,7 +1220,7 @@ fn invoke_runner_plan(
                     .map(|code| code.to_string())
                     .unwrap_or_else(|| "terminated by signal".to_string()),
                 String::from_utf8_lossy(&exec_result.stdout),
-                String::from_utf8_lossy(&exec_result.stderr)
+                exec_result.stderr_diagnostics()
             ),
         ));
     }
@@ -1149,7 +1237,7 @@ fn invoke_runner_plan(
                     .map(|code| code.to_string())
                     .unwrap_or_else(|| "terminated by signal".to_string()),
                 String::from_utf8_lossy(&exec_result.stdout),
-                String::from_utf8_lossy(&exec_result.stderr)
+                exec_result.stderr_diagnostics()
             ),
         ));
     }
@@ -8693,8 +8781,84 @@ exit 7
         let _ = fs::remove_dir_all(param_root);
     }
 
+    #[cfg(unix)]
+    fn fake_persistent_worker(script: &str) -> PersistentServeWorker {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_root("serve-fixture");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf 'ecky-serve-ready\\n'\n{script}\n"),
+        )
+        .expect("write worker fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+            .expect("make fixture executable");
+        let worker = PersistentServeWorker::spawn(WorkerBinaryKey {
+            path: path.clone(),
+            len: 0,
+            modified: None,
+        });
+        fs::remove_file(path).expect("remove worker fixture");
+        worker.expect("spawn worker fixture").expect("worker ready")
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn live_precompiled_runner_serve_mode_reuses_worker_and_reports_progress_and_errors() {
+    fn persistent_worker_timeout_kills_worker_even_if_stdin_write_stalls() {
+        let worker = fake_persistent_worker("printf 'worker stopped\\n' >&2\nkill -STOP $$");
+        let pid = worker.child.id() as libc::pid_t;
+        let error = worker
+            .execute(
+                vec![b'x'; 1024 * 1024],
+                Duration::from_millis(500),
+                None,
+                None,
+            )
+            .err()
+            .expect("stopped worker should time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("worker stopped"), "{error}");
+        // Signal 0 checks existence after the executing call has reaped its child.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_worker_crash_reports_only_the_bounded_stderr_tail() {
+        let worker = fake_persistent_worker(
+            "IFS= read -r request\nprintf 'discard me\\n%020000d\\nlast diagnostic\\n' 0 >&2\nexit 42",
+        );
+        let error = worker
+            .execute(b"{}\n".to_vec(), Duration::from_secs(5), None, None)
+            .err()
+            .expect("worker should report its unexpected exit");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        let diagnostic = error.to_string();
+        let (_, stderr) = diagnostic
+            .split_once("\nworker stderr (tail): ")
+            .expect("stderr tail");
+        assert_eq!(stderr.len(), PERSISTENT_WORKER_STDERR_BYTES);
+        assert!(stderr.ends_with("last diagnostic\n"));
+        assert!(!stderr.contains("discard me"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_worker_error_preserves_protocol_json_and_stderr() {
+        let worker = fake_persistent_worker(
+            "IFS= read -r request\nprintf 'native error\\n' >&2\nprintf 'ecky-serve-done 1 {}\\n'",
+        );
+        let result = worker
+            .execute(b"{}\n".to_vec(), Duration::from_secs(5), None, None)
+            .expect("worker should return a structured failure");
+        assert!(!result.success);
+        assert_eq!(result.stderr, b"{}");
+        assert_eq!(result.worker_stderr, b"native error\n");
+    }
+
+    #[test]
+    fn live_precompiled_runner_serve_mode_reports_progress_and_errors() {
         let Some(runner_path) = runner_fallback_paths()
             .iter()
             .map(PathBuf::from)
@@ -8766,7 +8930,7 @@ exit 7
             assert!(recorded.iter().any(|s| s == "publishing"));
         }
 
-        // Second call reuses the warm worker in preview mode.
+        // Preview can keep the worker warm after the production STEP worker exits.
         let res2 = run_plan_via_persistent_worker(
             &runner_path,
             &plan1,
@@ -8786,7 +8950,7 @@ exit 7
         assert!(out2.join("model.stl").is_file());
         assert!(parse_preview_provenance(&res2.stdout).is_some());
 
-        // Structured error propagates cleanly and worker stays usable.
+        // A structured error retains its protocol JSON.
         let res_err = run_plan_via_persistent_worker(
             &runner_path,
             &bad_plan,

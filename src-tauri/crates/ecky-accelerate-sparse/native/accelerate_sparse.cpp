@@ -1,6 +1,8 @@
 #include <Accelerate/Accelerate.h>
 #include <chrono>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 extern "C" {
 struct EckyAccelerateSolveEvidence { int status; double factor_ms; double solve_ms; };
@@ -9,9 +11,27 @@ EckyAccelerateSolveEvidence ecky_accelerate_sparse_solve(
     int dimension, long nonzero_count, const int *rows, const int *columns,
     const double *values, int rhs_count, const double *rhs, double *solution) {
   EckyAccelerateSolveEvidence evidence{-4, 0.0, 0.0};
-  if (dimension <= 0 || nonzero_count <= 0 || rhs_count <= 0) return evidence;
+  if (dimension <= 0 || nonzero_count <= 0 || rhs_count <= 0 ||
+      !rows || !columns || !values || !rhs || !solution) return evidence;
+  const auto row_count = static_cast<std::size_t>(dimension);
+  const auto column_count = static_cast<std::size_t>(rhs_count);
+  if (row_count > std::numeric_limits<std::size_t>::max() / sizeof(double) / column_count) {
+    return evidence;
+  }
+  const std::size_t rhs_bytes = row_count * column_count * sizeof(double);
   if (__builtin_available(macOS 15.0, *)) {
-    if (BLASSetThreading(BLAS_THREADING_MULTI_THREADED) != 0) return evidence;
+    static std::once_flag threading_once;
+    static bool threading_configured = false;
+    try {
+      std::call_once(threading_once, [] {
+        if (__builtin_available(macOS 15.0, *)) {
+          threading_configured = BLASSetThreading(BLAS_THREADING_MULTI_THREADED) == 0;
+        }
+      });
+    } catch (...) {
+      return evidence;
+    }
+    if (!threading_configured) return evidence;
   }
   SparseAttributes_t attributes{};
   attributes.kind = SparseSymmetric;
@@ -27,7 +47,7 @@ EckyAccelerateSolveEvidence ecky_accelerate_sparse_solve(
     SparseCleanup(matrix);
     return evidence;
   }
-  std::memcpy(solution, rhs, static_cast<size_t>(dimension) * rhs_count * sizeof(double));
+  std::memcpy(solution, rhs, rhs_bytes);
   DenseMatrix_Double dense{dimension, rhs_count, dimension, {}, solution};
   started = std::chrono::steady_clock::now();
   SparseSolve(factor, dense);

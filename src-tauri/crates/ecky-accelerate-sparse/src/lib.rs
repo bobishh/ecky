@@ -37,15 +37,28 @@ pub fn solve_symmetric_upper(
     right_hand_sides_column_major: &[f64],
     rhs_count: usize,
 ) -> Result<SolveEvidence, String> {
+    let rhs_len = dimension
+        .checked_mul(rhs_count)
+        .ok_or("Accelerate sparse RHS dimensions overflow")?;
     if dimension == 0
         || dimension > i32::MAX as usize
         || rhs_count == 0
         || rhs_count > i32::MAX as usize
         || rows.len() != columns.len()
         || rows.len() != values.len()
-        || right_hand_sides_column_major.len() != dimension.saturating_mul(rhs_count)
+        || values.is_empty()
+        || right_hand_sides_column_major.len() != rhs_len
     {
         return Err("invalid Accelerate sparse dimensions".into());
+    }
+    if rows.iter().zip(columns).any(|(&row, &column)| {
+        row < 0
+            || column < 0
+            || row as usize >= dimension
+            || column as usize >= dimension
+            || row > column
+    }) {
+        return Err("invalid Accelerate sparse upper-triangle index".into());
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -54,6 +67,8 @@ pub fn solve_symmetric_upper(
     #[cfg(target_os = "macos")]
     {
         let mut solution = vec![0.0; right_hand_sides_column_major.len()];
+        // The validated slices have matching lengths and in-range upper-triangle
+        // coordinates. The output allocation is disjoint and matches the RHS size.
         let evidence = unsafe {
             ecky_accelerate_sparse_solve(
                 dimension as i32,
@@ -80,10 +95,56 @@ pub fn solve_symmetric_upper(
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::solve_symmetric_upper;
 
+    #[test]
+    fn rejects_empty_values() {
+        assert_eq!(
+            solve_symmetric_upper(1, &[], &[], &[], &[1.0], 1).unwrap_err(),
+            "invalid Accelerate sparse dimensions"
+        );
+    }
+
+    #[test]
+    fn rejects_overflowing_rhs_dimensions() {
+        assert_eq!(
+            solve_symmetric_upper(usize::MAX, &[0], &[0], &[1.0], &[], 2).unwrap_err(),
+            "Accelerate sparse RHS dimensions overflow"
+        );
+    }
+
+    #[test]
+    fn rejects_coordinates_outside_the_upper_triangle() {
+        for (row, column) in [(-1, 0), (0, -1), (2, 0), (0, 2), (1, 0)] {
+            assert_eq!(
+                solve_symmetric_upper(2, &[row], &[column], &[1.0], &[1.0; 2], 1).unwrap_err(),
+                "invalid Accelerate sparse upper-triangle index"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn solves_valid_upper_triangle_with_multiple_right_hand_sides() {
+        for _ in 0..2 {
+            let result = solve_symmetric_upper(
+                2,
+                &[0, 0, 1],
+                &[0, 1, 1],
+                &[4.0, 1.0, 3.0],
+                &[6.0, 7.0, 14.0, 9.0],
+                2,
+            )
+            .expect("valid sparse solve");
+            for (actual, expected) in result.solution.iter().zip([1.0, 2.0, 3.0, 2.0]) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn rejects_accelerate_solves_outside_macos() {
         let error = solve_symmetric_upper(1, &[0], &[0], &[1.0], &[1.0], 1)

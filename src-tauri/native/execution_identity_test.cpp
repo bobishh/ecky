@@ -170,6 +170,22 @@ void given_successful_render_when_part_mesh_is_staged_then_it_publishes_with_bre
     fs::remove_all(root);
 }
 
+void given_two_transactions_when_one_aborts_then_the_other_staging_survives() {
+    const fs::path root = fs::temp_directory_path() / ("ecky-transaction-test-" + ecky::cache_staging_suffix());
+    ecky::RenderCacheTransaction first(root);
+    ecky::RenderCacheTransaction second(root);
+    assert(first.staging_root() != second.staging_root());
+    first.stage("parts", "sha256:shared", "first");
+    second.stage("parts", "sha256:shared", "second");
+    first.abort();
+    second.commit();
+    std::ifstream artifact(root / "parts" / "sha256:shared.brepbin");
+    std::string bytes;
+    artifact >> bytes;
+    assert(bytes == "second");
+    fs::remove_all(root);
+}
+
 int main() {
     given_sha256_when_canonical_identity_hashes_then_digest_is_standard_sha256();
     given_resolved_float_when_canonicalized_then_negative_zero_is_normalized_and_non_finite_is_rejected();
@@ -182,4 +198,5 @@ int main() {
     given_sibling_failure_when_render_transaction_aborts_then_no_entry_is_published();
     given_successful_render_when_transaction_commits_then_entries_publish_together();
     given_successful_render_when_part_mesh_is_staged_then_it_publishes_with_brep_entries();
+    given_two_transactions_when_one_aborts_then_the_other_staging_survives();
 }

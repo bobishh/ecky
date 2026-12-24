@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,10 +14,24 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace ecky {
+
+inline std::string cache_staging_suffix() {
+    static std::atomic<std::uint64_t> sequence{0};
+    return std::to_string(::getpid()) + "-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+}
+
+inline bool is_safe_path_component(std::string_view value) {
+    return !value.empty() && value != "." && value != ".." &&
+        value.find_first_of(std::string_view("/\\:\0", 4)) == std::string_view::npos;
+}
 
 // Resolved inputs only. Caller owns lowering parameters and imported files into
 // these values before identity generation; source spans and plan slot IDs never enter.
@@ -180,8 +195,7 @@ class RenderCacheTransaction {
 public:
     explicit RenderCacheTransaction(std::filesystem::path root)
         : root_(std::move(root)),
-          staging_(root_ / (".render-cache-staging-" +
-              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {}
+          staging_(root_ / (".render-cache-staging-" + cache_staging_suffix())) {}
     ~RenderCacheTransaction() { if (!committed_) abort(); }
 
     void stage(const std::string& kind, const std::string& identity, const std::string& bytes) {

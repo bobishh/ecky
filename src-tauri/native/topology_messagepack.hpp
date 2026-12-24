@@ -20,6 +20,7 @@ public:
     void array() { begin(0xdd, false); }
 
     void end() {
+        if (containers_.empty()) throw std::logic_error("no open topology container");
         const Container item = containers_.back();
         containers_.pop_back();
         for (int index = 0; index < 4; ++index) {
@@ -29,13 +30,13 @@ public:
     }
 
     void key(std::string_view name) {
-        ++containers_.back().count;
+        ++current_map().count;
         write_text(name);
     }
 
     // Appends pre-encoded key/value pairs directly into the currently open map.
     void append_raw_map_entries(std::string_view raw_entries, std::uint32_t entry_count) {
-        containers_.back().count += entry_count;
+        current_map().count += entry_count;
         data_.append(raw_entries);
     }
 
@@ -95,6 +96,13 @@ private:
         std::uint32_t count;
         bool is_object;
     };
+
+    Container& current_map() {
+        if (containers_.empty() || !containers_.back().is_object) {
+            throw std::logic_error("topology map entries require an open map");
+        }
+        return containers_.back();
+    }
 
     void begin(unsigned int tag, bool is_object) {
         add_item();

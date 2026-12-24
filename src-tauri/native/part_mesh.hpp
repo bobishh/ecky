@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -112,7 +111,7 @@ inline std::string part_mesh_digest(const std::string& input) {
 }
 
 inline std::string part_mesh_identity(const std::string& part_brep_identity, const std::string& policy_identity) {
-    return part_mesh_digest(std::string(kPartMeshCacheSchema) + "|" + policy_identity + "|" + part_brep_identity);
+    return sha256_hex(std::string(kPartMeshCacheSchema) + "|" + policy_identity + "|" + part_brep_identity);
 }
 
 inline PartMesh assemble_preview_mesh(const std::vector<PartMesh>& parts) {
@@ -135,8 +134,11 @@ public:
     }
 
     std::optional<PartMesh> read(const std::string& identity) const {
+        validate_identity(identity);
         const std::filesystem::path artifact = artifact_path(identity);
         const std::filesystem::path metadata = metadata_path(identity);
+        // A mismatch can observe two different publishes. Only the writer's
+        // private staging files can be safely deleted during a cache operation.
         try {
             std::ifstream meta(metadata);
             std::string schema, stored_identity, stored_digest;
@@ -145,47 +147,41 @@ public:
                 schema != kPartMeshCacheSchema || stored_identity != identity ||
                 !std::filesystem::is_regular_file(artifact) ||
                 std::filesystem::file_size(artifact) != stored_size) {
-                invalidate(artifact, metadata);
                 return std::nullopt;
             }
             const std::string bytes = read_bytes(artifact);
             if (part_mesh_digest(bytes) != stored_digest) {
-                invalidate(artifact, metadata);
                 return std::nullopt;
             }
             return decode(bytes);
         } catch (...) {
-            invalidate(artifact, metadata);
             return std::nullopt;
         }
     }
 
     void write(const std::string& identity, const PartMesh& mesh) const {
+        validate_identity(identity);
         const std::string bytes = encode(mesh);
         const std::filesystem::path artifact = artifact_path(identity);
         const std::filesystem::path metadata = metadata_path(identity);
-        const std::string suffix = ".tmp-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::string suffix = ".tmp-" + cache_staging_suffix();
         const std::filesystem::path artifact_tmp = artifact.string() + suffix;
         const std::filesystem::path metadata_tmp = metadata.string() + suffix;
-        write_bytes(artifact_tmp, bytes);
-        std::ofstream meta(metadata_tmp);
-        if (!meta) throw std::runtime_error("cannot write part mesh metadata");
-        meta << kPartMeshCacheSchema << ' ' << identity << ' ' << part_mesh_digest(bytes) << ' '
-             << bytes.size() << '\n';
-        meta.close();
-        std::error_code error;
-        std::filesystem::rename(artifact_tmp, artifact, error);
-        if (error) {
+        try {
+            write_bytes(artifact_tmp, bytes);
+            std::ofstream meta(metadata_tmp);
+            if (!meta) throw std::runtime_error("cannot write part mesh metadata");
+            meta << kPartMeshCacheSchema << ' ' << identity << ' ' << part_mesh_digest(bytes) << ' '
+                 << bytes.size() << '\n';
+            meta.close();
+            if (!meta.good()) throw std::runtime_error("cannot finish part mesh metadata");
+            std::filesystem::rename(artifact_tmp, artifact);
+            std::filesystem::rename(metadata_tmp, metadata);
+        } catch (...) {
+            std::error_code error;
             std::filesystem::remove(artifact_tmp, error);
             std::filesystem::remove(metadata_tmp, error);
-            throw std::runtime_error("cannot publish part mesh artifact");
-        }
-        std::filesystem::rename(metadata_tmp, metadata, error);
-        if (error) {
-            std::filesystem::remove(metadata_tmp, error);
-            std::filesystem::remove(artifact, error);
-            throw std::runtime_error("cannot publish part mesh metadata");
+            throw;
         }
     }
 
@@ -207,6 +203,7 @@ private:
         std::ofstream output(path, std::ios::binary);
         if (!output) throw std::runtime_error("cannot write part mesh artifact");
         output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        output.close();
         if (!output.good()) throw std::runtime_error("cannot finish part mesh artifact");
     }
 
@@ -280,10 +277,8 @@ private:
         return mesh;
     }
 
-    static void invalidate(const std::filesystem::path& artifact, const std::filesystem::path& metadata) {
-        std::error_code error;
-        std::filesystem::remove(artifact, error);
-        std::filesystem::remove(metadata, error);
+    static void validate_identity(const std::string& identity) {
+        if (!is_safe_path_component(identity)) throw std::invalid_argument("unsafe part mesh cache identity");
     }
 
     std::filesystem::path artifact_path(const std::string& identity) const { return root_ / (identity + ".partmesh"); }

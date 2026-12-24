@@ -128,6 +128,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -376,6 +379,7 @@ struct ExecutionContext {
     std::uint32_t parallel_boolean_count = 0;
     std::uint32_t mesh_boolean_count = 0;
     std::uint32_t tessellated_step_part_count = 0;
+    bool step_writer_retained = false;
     std::uint32_t max_nested_kernel_lease = 0;
     std::uint32_t peak_total_allocated_cpu_units = 0;
     std::map<std::string, std::uint32_t> part_executed_commands;
@@ -664,7 +668,7 @@ std::string json_string(yyjson_val* value, const std::string& label) {
         throw SchemaError("expected string for `" + label + "`");
     }
     const char* text = yyjson_get_str(value);
-    return text ? text : "";
+    return text ? std::string(text, yyjson_get_len(value)) : std::string();
 }
 
 GeometryRepresentation parse_geometry_representation(
@@ -7846,9 +7850,21 @@ void evict_cache_to_budget(const fs::path& root) {
             const fs::path metadata = item.path().parent_path() /
                 (item.path().stem().string() + ".meta");
             std::error_code error;
-            const std::uintmax_t bytes = fs::file_size(item.path(), error) +
-                (fs::exists(metadata) ? fs::file_size(metadata, error) : 0);
-            entries.push_back({item.path(), metadata, fs::last_write_time(item.path(), error), bytes});
+            const std::uintmax_t artifact_size = fs::file_size(item.path(), error);
+            if (error) continue;
+            std::error_code meta_exists_err;
+            const bool has_metadata = fs::exists(metadata, meta_exists_err);
+            if (meta_exists_err) continue;
+            std::error_code meta_size_err;
+            const std::uintmax_t meta_size = has_metadata ? fs::file_size(metadata, meta_size_err) : 0;
+            if (meta_size_err) continue;
+            const auto used = fs::last_write_time(item.path(), error);
+            if (error) continue;
+            const auto max_bytes = std::numeric_limits<std::uintmax_t>::max();
+            if (meta_size > max_bytes - artifact_size) return;
+            const std::uintmax_t bytes = artifact_size + meta_size;
+            if (bytes > max_bytes - total) return;
+            entries.push_back({item.path(), metadata, used, bytes});
             total += bytes;
         }
     }
@@ -7859,9 +7875,10 @@ void evict_cache_to_budget(const fs::path& root) {
     for (const Entry& entry : entries) {
         if (total <= budget) break;
         std::error_code ignored;
-        fs::remove(entry.artifact, ignored);
-        fs::remove(entry.metadata, ignored);
-        total -= entry.bytes;
+        const bool removed = fs::remove(entry.artifact, ignored);
+        if (ignored) continue;
+        if (removed) fs::remove(entry.metadata, ignored);
+        total -= std::min(total, entry.bytes);
     }
 }
 
@@ -8963,12 +8980,13 @@ std::vector<ShapeRecord> evaluate_plan(
     return parts;
 }
 
-void write_step_file(const fs::path& path, const std::vector<TopoDS_Shape>& shapes) {
+void write_step_file(const fs::path& path, const std::vector<TopoDS_Shape>& shapes,
+                     ExecutionContext* context = nullptr) {
     if (shapes.empty()) throw IoError("cannot write STEP without shapes");
-    // OCCT 7.9 corrupts a TCollection_AsciiString while destroying an AP242
-    // writer that translated a triangulation-only face. This runner handles
-    // exactly one plan, so keep writer state process-scoped and let the OS
-    // reclaim it at exit. Peak memory remains bounded by the render guard.
+    // OCCT 7.9.3 can abort in DESTEP_Parameters destruction even for analytic
+    // exports. Keep both objects alive until process exit. In serve mode the
+    // allocation attempt commits the worker to recycling, even on failure.
+    if (context != nullptr) context->step_writer_retained = true;
     auto* writer = new STEPControl_Writer();
     auto* parameters = new DESTEP_Parameters();
     parameters->WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
@@ -10030,7 +10048,13 @@ private:
     };
 
     static std::int64_t cell(double value) {
-        return static_cast<std::int64_t>(std::floor(value / kStlWeldTolerance));
+        if (!std::isfinite(value)) throw EvalError("non-finite STL vertex coordinate");
+        const double index = std::floor(value / kStlWeldTolerance);
+        // Strict bounds leave room for the +/-1 neighbor search and avoid
+        // rounding INT64_MAX up to 2^63 in a floating-point comparison.
+        constexpr double limit = 0x1p63;
+        if (index <= -limit || index >= limit) throw EvalError("STL vertex coordinate out of range");
+        return static_cast<std::int64_t>(index);
     }
 
     std::unordered_map<CellKey, std::vector<gp_Pnt>, CellKeyHash> buckets_;
@@ -10121,6 +10145,9 @@ ecky::PartMesh tessellate_brep_part_mesh(
                 welder.weld(triangulation->Node(node_index).Transformed(transform));
         }
         const bool reversed = face.Orientation() == TopAbs_REVERSED;
+        const auto valid_node = [&](Standard_Integer node) {
+            return node >= 1 && node <= nb_nodes && static_cast<std::size_t>(node) < welded_nodes.size();
+        };
         for (Standard_Integer triangle_index = 1;
              triangle_index <= triangulation->NbTriangles();
              ++triangle_index) {
@@ -10128,6 +10155,9 @@ ecky::PartMesh tessellate_brep_part_mesh(
             Standard_Integer n2 = 0;
             Standard_Integer n3 = 0;
             triangulation->Triangle(triangle_index).Get(n1, n2, n3);
+            if (!valid_node(n1) || !valid_node(n2) || !valid_node(n3)) {
+                throw EvalError("invalid STL triangulation node index");
+            }
             const gp_Pnt& p1 = welded_nodes[static_cast<std::size_t>(n1)];
             const gp_Pnt& p2 = welded_nodes[static_cast<std::size_t>(reversed ? n3 : n2)];
             const gp_Pnt& p3 = welded_nodes[static_cast<std::size_t>(reversed ? n2 : n3)];
@@ -10240,6 +10270,23 @@ void write_part_mesh_stl_file(const fs::path& path, const std::vector<const ecky
     if (!out.good()) throw IoError("failed to write STL: I/O error after writing part mesh triangles");
 }
 
+class JoinThreads {
+public:
+    explicit JoinThreads(std::vector<std::thread>& workers) : workers_(workers) {}
+    JoinThreads(const JoinThreads&) = delete;
+    JoinThreads& operator=(const JoinThreads&) = delete;
+    ~JoinThreads() { join(); }
+
+    void join() {
+        for (std::thread& worker : workers_) {
+            if (worker.joinable()) worker.join();
+        }
+    }
+
+private:
+    std::vector<std::thread>& workers_;
+};
+
 std::vector<ecky::PartMesh> build_part_meshes(
     const Plan& plan,
     const std::vector<ShapeRecord>& parts,
@@ -10251,7 +10298,6 @@ std::vector<ecky::PartMesh> build_part_meshes(
 ) {
     struct CompletedMeshJob {
         std::size_t part_index = 0;
-        std::string identity;
         std::optional<ecky::PartMesh> mesh;
         std::optional<TopoDS_Shape> triangulated_shape;
         std::exception_ptr error;
@@ -10322,7 +10368,13 @@ std::vector<ecky::PartMesh> build_part_meshes(
         std::mutex queue_mutex;
         std::condition_variable queue_cv;
         std::vector<CompletedMeshJob> completed_jobs;
+        std::vector<CompletedMeshJob> drained;
+        const auto max_in_flight = std::min<std::size_t>(missing_parts.size(), context.mesh_outer_worker_budget);
+        completed_jobs.reserve(max_in_flight);
+        drained.reserve(max_in_flight);
         std::vector<std::thread> workers;
+        workers.reserve(missing_parts.size());
+        JoinThreads join_workers(workers);
         std::size_t next_missing = 0;
         std::size_t in_flight_count = 0;
         std::exception_ptr first_error;
@@ -10336,14 +10388,12 @@ std::vector<ecky::PartMesh> build_part_meshes(
                 ++next_missing;
                 ++in_flight_count;
                 const ShapeRecord part = parts[index];
-                const std::string identity = identities[index];
                 const bool capture_tri = out_triangulated_shapes != nullptr;
-                workers.emplace_back([part, index, identity, quality, capture_tri, &context,
+                workers.emplace_back([part, index, quality, capture_tri, &context,
                                       lease = std::move(*lease), &queue_mutex, &queue_cv,
                                       &completed_jobs]() mutable {
                     CompletedMeshJob job;
                     job.part_index = index;
-                    job.identity = identity;
                     try {
                         if (part.kind == ShapeRecord::Kind::Manifold) {
                             const manifold::Manifold m = quality == PartMeshQuality::Preview
@@ -10379,7 +10429,6 @@ std::vector<ecky::PartMesh> build_part_meshes(
                 if (first_error || next_missing == missing_parts.size()) break;
                 throw EvalError("part mesh scheduler cannot admit one mesh under the configured memory budget");
             }
-            std::vector<CompletedMeshJob> drained;
             {
                 std::unique_lock<std::mutex> lock(queue_mutex);
                 queue_cv.wait(lock, [&]() { return !completed_jobs.empty(); });
@@ -10391,8 +10440,9 @@ std::vector<ecky::PartMesh> build_part_meshes(
                     if (!first_error) first_error = job.error;
                     continue;
                 }
+                const std::string& identity = identities[job.part_index];
                 if (staged_cache) {
-                    staged_cache->write(job.identity, *job.mesh);
+                    staged_cache->write(identity, *job.mesh);
                     std::lock_guard<std::mutex> lock(context.mutex);
                     ++context.cache_write_count;
                 }
@@ -10403,12 +10453,11 @@ std::vector<ecky::PartMesh> build_part_meshes(
                 std::lock_guard<std::mutex> lock(context.mutex);
                 ++context.mesh_build_count;
                 context.part_mesh_evidence[parts[job.part_index].part_id] = {
-                    job.identity, static_cast<std::uint64_t>(meshes[job.part_index]->triangles.size())};
+                    identity, static_cast<std::uint64_t>(meshes[job.part_index]->triangles.size())};
             }
+            drained.clear();
         }
-        for (std::thread& worker : workers) {
-            if (worker.joinable()) worker.join();
-        }
+        join_workers.join();
         if (first_error) std::rethrow_exception(first_error);
     }
 
@@ -10552,6 +10601,12 @@ void run_occt_export_stage(
     }
 }
 
+const std::string& part_stl_name(const ShapeRecord& part) {
+    const std::string& name = part.part_id.empty() ? part.label : part.part_id;
+    if (!ecky::is_safe_path_component(name)) throw EvalError("unsafe part STL filename");
+    return name;
+}
+
 int execute_plan_request(
     const fs::path& plan_path,
     const fs::path& out_dir,
@@ -10595,6 +10650,7 @@ int execute_plan_request(
             parts.size(), context.worker_budget);
         std::vector<std::thread> workers;
         workers.reserve(worker_count);
+        JoinThreads join_workers(workers);
         for (std::size_t w = 0; w < worker_count; ++w) {
             workers.emplace_back([&]() {
                 while (true) {
@@ -10616,9 +10672,7 @@ int execute_plan_request(
                 }
             });
         }
-        for (std::thread& worker : workers) {
-            if (worker.joinable()) worker.join();
-        }
+        join_workers.join();
         if (first_error) std::rethrow_exception(first_error);
     } else {
         for (const ShapeRecord& part : parts) {
@@ -10646,13 +10700,7 @@ int execute_plan_request(
             const fs::path parts_dir = out_dir / "parts";
             fs::create_directories(parts_dir);
             for (std::size_t i = 0; i < parts.size(); ++i) {
-                std::string name = parts[i].part_id;
-                if (name.empty()) {
-                    name = parts[i].label;
-                }
-                if (name.empty()) {
-                    name = "part_" + std::to_string(i);
-                }
+                const std::string& name = part_stl_name(parts[i]);
                 write_part_mesh_stl_file(parts_dir / (name + ".stl"), {&part_meshes[i]});
             }
         }
@@ -10732,7 +10780,7 @@ int execute_plan_request(
         if (mesh_only) return;
         run_occt_export_stage("write-step", [&]() {
             StageExecutionTimer stage_timer(context, "export");
-            write_step_file(step_path, step_export_shapes);
+            write_step_file(step_path, step_export_shapes, &context);
         }, context);
     };
 
@@ -10741,9 +10789,7 @@ int execute_plan_request(
         const fs::path parts_dir = out_dir / "parts";
         fs::create_directories(parts_dir);
         for (std::size_t i = 0; i < parts.size(); ++i) {
-            std::string name = parts[i].part_id;
-            if (name.empty()) name = parts[i].label;
-            if (name.empty()) name = "part_" + std::to_string(i);
+            const std::string& name = part_stl_name(parts[i]);
             const fs::path part_stl = parts_dir / (name + ".stl");
             run_occt_export_stage("write-part-stl:" + name, [&]() {
                 StageExecutionTimer stage_timer(context, "export");
@@ -10779,11 +10825,13 @@ int execute_plan_request(
                 if (!export_error) export_error = std::current_exception();
             }
         };
-        std::thread step_thread([&]() { guarded(run_step_export); });
-        std::thread part_stl_thread([&]() { guarded(run_part_stl_export); });
+        std::vector<std::thread> workers;
+        workers.reserve(2);
+        JoinThreads join_workers(workers);
+        workers.emplace_back([&]() { guarded(run_step_export); });
+        workers.emplace_back([&]() { guarded(run_part_stl_export); });
         guarded(run_topology_export);
-        if (step_thread.joinable()) step_thread.join();
-        if (part_stl_thread.joinable()) part_stl_thread.join();
+        join_workers.join();
         if (export_error) std::rethrow_exception(export_error);
     } else {
         run_step_export();
@@ -10803,16 +10851,22 @@ int execute_plan_request(
 }
 
 int run_serve_loop(const std::string& runner_binary_digest) {
+    constexpr std::size_t max_request_bytes = 64 * 1024;
     std::cout << "ecky-serve-ready\n" << std::flush;
     std::string line;
-    while (std::getline(std::cin, line)) {
+    for (;;) {
+        line.clear();
+        int byte;
+        while ((byte = std::cin.get()) != EOF && byte != '\n') {
+            if (line.size() == max_request_bytes) break;
+            line.push_back(static_cast<char>(byte));
+        }
+        const bool oversized = byte != EOF && byte != '\n';
+        if (byte == EOF && line.empty()) break;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
 
         ExecutionContext req_context;
-        req_context.runner_binary_digest = runner_binary_digest;
-        req_context.worker_budget = configured_worker_budget();
-        req_context.parallel_policy = configured_parallel_policy();
         req_context.report_started_at = std::chrono::steady_clock::now();
         req_context.set_stage("parse-serve-request");
 
@@ -10826,6 +10880,10 @@ int run_serve_loop(const std::string& runner_binary_digest) {
         } override_guard;
 
         try {
+            if (oversized) throw ParseError("serve request exceeds 64 KiB");
+            req_context.runner_binary_digest = runner_binary_digest;
+            req_context.worker_budget = configured_worker_budget();
+            req_context.parallel_policy = configured_parallel_policy();
             yyjson_read_err json_error;
             std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
                 yyjson_read_opts(line.data(), line.size(), YYJSON_READ_NOFLAG, nullptr, &json_error),
@@ -10842,14 +10900,14 @@ int run_serve_loop(const std::string& runner_binary_digest) {
             if (!plan_val || !yyjson_is_str(plan_val) || !out_val || !yyjson_is_str(out_val)) {
                 throw ParseError("serve request requires string fields `plan` and `out`");
             }
-            const fs::path plan_path(yyjson_get_str(plan_val));
-            const fs::path out_dir(yyjson_get_str(out_val));
+            const fs::path plan_path(json_string(plan_val, "plan"));
+            const fs::path out_dir(json_string(out_val, "out"));
             yyjson_val* preview_val = yyjson_obj_get(root, "preview");
             const bool preview = preview_val && yyjson_is_bool(preview_val) && yyjson_get_bool(preview_val);
 
             std::optional<fs::path> cache_root;
             yyjson_val* cache_val = yyjson_obj_get(root, "cacheDir");
-            if (cache_val && yyjson_is_str(cache_val)) {
+            if (!runner_binary_digest.empty() && cache_val && yyjson_is_str(cache_val)) {
                 const char* raw_cache = yyjson_get_str(cache_val);
                 if (raw_cache && *raw_cache) cache_root = fs::path(raw_cache);
             }
@@ -10926,11 +10984,15 @@ int run_serve_loop(const std::string& runner_binary_digest) {
         } catch (const std::exception& error) {
             exit_code = 10;
             error_json = format_error_json("internal_error", "internal_failure", error.what(), error.what());
+        } catch (...) {
+            exit_code = 10;
+            const std::string message = "Direct OCCT stage `" + req_context.stage() + "` failed with an unknown exception";
+            error_json = format_error_json("internal_error", "internal_failure", message, message);
         }
 
         std::cout.flush();
         std::fflush(stdout);
-        const bool recycle_worker = req_context.tessellated_step_part_count > 0;
+        const bool recycle_worker = oversized || req_context.step_writer_retained;
         if (recycle_worker) {
             std::cout << "ecky-serve-recycle\n";
         }
@@ -10939,13 +11001,36 @@ int run_serve_loop(const std::string& runner_binary_digest) {
         } else {
             std::cout << "ecky-serve-done " << exit_code << ' ' << error_json << '\n' << std::flush;
         }
-        // Recycle the worker process after writing a tessellated AP242 STEP
-        // file so the OS reclaims the intentionally leaked STEPControl_Writer.
         if (recycle_worker) {
             break;
         }
     }
     return 0;
+}
+
+std::string running_binary_digest(const char* invoked_path) {
+    std::error_code error;
+    fs::path runner_path;
+#if defined(__APPLE__)
+    std::uint32_t size = 0;
+    if (_NSGetExecutablePath(nullptr, &size) == -1) {
+        std::vector<char> path(size);
+        if (_NSGetExecutablePath(path.data(), &size) == 0) {
+            runner_path = fs::canonical(path.data(), error);
+        }
+    }
+#elif defined(__linux__)
+    if (fs::exists("/proc/self/exe", error)) runner_path = "/proc/self/exe";
+#endif
+    if (runner_path.empty() && invoked_path != nullptr && *invoked_path != '\0') {
+        runner_path = fs::canonical(invoked_path, error);
+    }
+    if (runner_path.empty()) return {};
+    try {
+        return "sha256:" + ecky::sha256_hex(read_binary_file(runner_path));
+    } catch (const IoError&) {
+        return {};
+    }
 }
 
 int run(int argc, char** argv, ExecutionContext& context) {
@@ -11009,13 +11094,7 @@ int run(int argc, char** argv, ExecutionContext& context) {
         throw ParseError(usage);
     }
 
-    std::error_code runner_path_error;
-    const fs::path runner_path = fs::canonical(fs::path(argv[0]), runner_path_error);
-    if (runner_path_error) {
-        throw IoError("cannot resolve running Direct OCCT binary for cache identity: " +
-                      runner_path_error.message());
-    }
-    context.runner_binary_digest = "sha256:" + ecky::sha256_hex(read_binary_file(runner_path));
+    context.runner_binary_digest = running_binary_digest(argc > 0 ? argv[0] : nullptr);
 
     if (serve) {
         return run_serve_loop(context.runner_binary_digest);
@@ -11063,7 +11142,8 @@ int run(int argc, char** argv, ExecutionContext& context) {
         return 0;
     }
 
-    const std::optional<fs::path> cache_root = selective_cache_root();
+    const std::optional<fs::path> cache_root = context.runner_binary_digest.empty()
+        ? std::nullopt : selective_cache_root();
     return execute_plan_request(plan_path, out_dir, preview, cache_root, context);
 }
 
