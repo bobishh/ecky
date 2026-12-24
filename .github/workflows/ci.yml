@@ -6,6 +6,13 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_TEST_DEBUG: 0
@@ -40,9 +47,14 @@ jobs:
             libsoup-3.0-dev
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: clippy, rustfmt
+
+      - name: Setup Node.js for contract checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -55,6 +67,13 @@ jobs:
       - name: Check Formatting
         run: cd src-tauri && cargo fmt --all -- --check
 
+      - name: Run portable C++ tests
+        run: |
+          for test in execution_identity_test part_mesh_test; do
+            g++ -std=c++17 -pthread "src-tauri/native/$test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
+
       # Local CAD-runtime cases require a packaged OCCT runner and FreeCAD,
       # neither of which exists on the generic Ubuntu image. Keep this job to
       # platform-independent workspace tests plus app integration smoke tests.
@@ -62,7 +81,7 @@ jobs:
       - name: Run Portable Rust Tests
         run: |
           cd src-tauri
-          cargo test --workspace --exclude ecky_cad --all-targets --all-features --verbose
+          cargo test --locked --workspace --exclude ecky_cad --all-targets --all-features --verbose
           for test_target in \
             agent_activity_journal \
             agent_language_source_contract \
@@ -105,6 +124,9 @@ jobs:
       - name: Run Puppet Import and Export Tests
         run: cd src-tauri && cargo test -p ecky_cad --lib puppet::tests --all-features
 
+      - name: Check TypeScript contracts
+        run: npm run check:contracts
+
       - name: Run Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -124,6 +146,9 @@ jobs:
 
       - name: Install Dependencies
         run: npm ci
+
+      - name: Check database write ownership and book sources
+        run: npm run guard:db-writes && npm run check:book-source
 
       - name: Typecheck Frontend
         run: npm run typecheck
@@ -259,7 +284,12 @@ jobs:
           cache: 'npm'
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
 
       - name: Install Dependencies
         run: npm ci
@@ -271,4 +301,4 @@ jobs:
         run: npm run build
 
       - name: Build Check
-        run: cd src-tauri && cargo build --verbose
+        run: cd src-tauri && cargo build --locked --verbose

@@ -16,8 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +28,9 @@ jobs:
   release-please:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -48,6 +50,8 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.tag != '')
       )
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag_name: ${{ steps.resolve.outputs.tag_name }}
     steps:
@@ -74,6 +78,8 @@ jobs:
   desktop-release:
     name: Desktop (${{ matrix.platform }})
     needs: [resolve-release]
+    permissions:
+      contents: write
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -177,6 +183,8 @@ jobs:
     name: CLI (${{ matrix.platform }})
     needs: [resolve-release]
     if: ${{ !inputs.macos_only }}
+    permissions:
+      contents: write
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -238,10 +246,6 @@ jobs:
       - name: Build CLI binaries
         run: |
           mkdir -p .dist/speech-runtime
-          # Release Please bumps src-tauri/Cargo.toml without rewriting Cargo.lock;
-          # refresh only local workspace member versions offline so --locked keeps
-          # every external dependency pinned.
-          cargo update --manifest-path src-tauri/Cargo.toml --workspace --offline
           if [ "$RUNNER_OS" = Linux ]; then
             for client in ecky cairn; do
               cargo rustc --locked --manifest-path src-tauri/Cargo.toml --release --features cli --bin "$client" -- -C link-arg=-fuse-ld=lld
@@ -255,6 +259,36 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
           ECKY_CLI_VERSION: ${{ needs.resolve-release.outputs.tag_name }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          scripts/package_cli.sh "$RUNNER_TEMP/cli-release"
-          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/cli-release/"* --clobber
+          output="$RUNNER_TEMP/cli-release"
+          archive="ecky-cli-$PLATFORM.tar.gz"
+          scripts/package_cli.sh "$output"
+          gh release upload "$RELEASE_TAG" "$output/$archive" "$output/$archive.sha256" --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-checksum-${{ matrix.platform }}
+          path: ${{ runner.temp }}/cli-release/ecky-cli-${{ matrix.platform }}.tar.gz.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  cli-release-checksums:
+    needs: [resolve-release, cli-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-checksum-*
+          path: cli-checksums
+          merge-multiple: true
+      - name: Publish combined CLI checksums
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+        run: |
+          LC_ALL=C sort -k2 cli-checksums/*.sha256 > SHA256SUMS
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber

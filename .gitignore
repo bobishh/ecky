@@ -7,10 +7,8 @@ target/
 .vercel
 .output
 .sloposcope
-.DS_Store
 *.log
 
-.claude/
 # Rust / Backend
 src-tauri/target/
 src-tauri/gen/schemas/
@@ -77,6 +75,7 @@ __pycache__/
 .jj/
 
 # Agent/LLM directories
+/.pi/skills/pi-skills/
 .claude/
 .gemini/
 .cursor/

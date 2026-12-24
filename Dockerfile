@@ -38,7 +38,7 @@ WORKDIR /repo
 RUN apk add --no-cache zip
 
 # Install tsx and marked (the only runtime deps the book/docs builders need).
-RUN npm init -y && npm install tsx marked
+RUN npm init -y && npm install --save-exact tsx@4.21.0 marked@18.0.11
 
 # Copy the book builders + projection pipeline + pure-TS dependencies.
 COPY scripts/build_ecky_ir_book.ts scripts/build_ecky_ir_docs_site.ts scripts/ecky_ir_content.ts ./scripts/

@@ -6,8 +6,24 @@ OUT_DIR="${ECKY_OCCT_RUNTIME_DIR:-$ROOT/.dist/runtime/occt}"
 OCCT_ROOT="${ECKY_OCCT_SOURCE_ROOT:-}"
 TBB_ROOT="${ECKY_TBB_SOURCE_ROOT:-}"
 
+find_brew_formula() {
+  local formula="$1" required_dir="$2" brew_root="" prefix
+  if command -v brew >/dev/null && brew_root="$(brew --prefix "$formula" 2>/dev/null)"; then
+    if [[ -n "$brew_root" && -d "$brew_root/$required_dir" && -d "$brew_root/lib" ]]; then
+      printf '%s\n' "$brew_root"
+      return
+    fi
+  fi
+  for prefix in "/opt/homebrew/opt/$formula" "/usr/local/opt/$formula"; do
+    if [[ -d "$prefix/$required_dir" && -d "$prefix/lib" ]]; then
+      printf '%s\n' "$prefix"
+      return
+    fi
+  done
+}
+
 if [[ -z "$OCCT_ROOT" ]]; then
-  OCCT_ROOT="$(brew --prefix opencascade 2>/dev/null || true)"
+  OCCT_ROOT="$(find_brew_formula opencascade include/opencascade)"
 fi
 
 if [[ -z "$OCCT_ROOT" || ! -d "$OCCT_ROOT/include/opencascade" || ! -d "$OCCT_ROOT/lib" ]]; then
@@ -17,7 +33,7 @@ if [[ -z "$OCCT_ROOT" || ! -d "$OCCT_ROOT/include/opencascade" || ! -d "$OCCT_RO
 fi
 
 if [[ -z "$TBB_ROOT" ]]; then
-  TBB_ROOT="$(brew --prefix tbb 2>/dev/null || true)"
+  TBB_ROOT="$(find_brew_formula tbb lib)"
 fi
 
 case "$(uname -s)" in
@@ -67,7 +83,17 @@ fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/include/opencascade" "$OUT_DIR/lib" "$OUT_DIR/licenses"
-rsync -a --delete "$OCCT_ROOT/include/opencascade/" "$OUT_DIR/include/opencascade/"
+# Tauri copies resource files by value and does not walk symlinked directories.
+# Materialize SDK aliases here so CLI and desktop packages have the same files.
+rsync -aL --delete "$OCCT_ROOT/include/opencascade/" "$OUT_DIR/include/opencascade/"
+
+copy_library_path() {
+  local path="$1" dest
+  dest="$OUT_DIR/lib/$(basename "$path")"
+  if [[ ! -f "$dest" ]]; then
+    cp -pL "$path" "$dest"
+  fi
+}
 
 copy_lib_family() {
   local lib="$1"
@@ -85,99 +111,63 @@ copy_lib_family() {
   fi
 }
 
-copy_library_path() {
-  local path="$1"
-  local dest="$OUT_DIR/lib/$(basename "$path")"
-  if [[ ! -e "$dest" && ! -L "$dest" ]]; then
-    cp -a "$path" "$OUT_DIR/lib/"
-  fi
-  if [[ -L "$path" ]]; then
-    local resolved
-    resolved="$(python3 - "$path" <<'PY'
-from pathlib import Path
-import sys
-print(Path(sys.argv[1]).resolve())
-PY
-)"
-    local resolved_dest="$OUT_DIR/lib/$(basename "$resolved")"
-    if [[ -f "$resolved" && ! -e "$resolved_dest" && ! -L "$resolved_dest" ]]; then
-      cp -a "$resolved" "$OUT_DIR/lib/"
-    fi
-  fi
-}
-
 for lib in "${REQUIRED_LIBS[@]}"; do
   copy_lib_family "$lib"
 done
 
-while IFS= read -r symlink_path; do
-  resolved_path="$(python3 - "$symlink_path" <<'PY'
-from pathlib import Path
-import sys
-print(Path(sys.argv[1]).resolve())
-PY
-)"
-  if [[ -f "$resolved_path" ]]; then
-    rm "$symlink_path"
-    cp -a "$resolved_path" "$symlink_path"
-  fi
-done < <(find "$OUT_DIR/lib" -maxdepth 1 -type l)
-
-convert_runtime_symlinks() {
-  while IFS= read -r symlink_path; do
-    resolved_path="$(python3 - "$symlink_path" <<'PY'
-from pathlib import Path
-import sys
-print(Path(sys.argv[1]).resolve())
-PY
-)"
-    if [[ -f "$resolved_path" ]]; then
-      rm "$symlink_path"
-      cp -a "$resolved_path" "$symlink_path"
-    fi
-  done < <(find "$OUT_DIR" -type l)
+dylib_dependencies() {
+  local listing
+  listing="$(otool -L "$1")" || return 1
+  # The second line is the library's install ID. Keep spaces in load paths.
+  printf '%s\n' "$listing" | awk 'NR > 2 { sub(/^[[:space:]]+/, ""); sub(/ \(compatibility version.*$/, ""); print }'
 }
 
 if [[ "$PLATFORM" == "macos" ]]; then
+  external_dependencies=""
   while :; do
     copied=0
     while IFS= read -r dylib; do
+      dependencies="$(dylib_dependencies "$dylib")"
       while IFS= read -r dep; do
-        [[ "$dep" == /usr/lib/* || "$dep" == /System/* ]] && continue
+        [[ -z "$dep" || "$dep" == /usr/lib/* || "$dep" == /System/* ]] && continue
         dep_base="$(basename "$dep")"
-        if [[ -f "$OUT_DIR/lib/$dep_base" ]]; then
+        [[ -f "$OUT_DIR/lib/$dep_base" ]] && continue
+        if [[ -f "$OCCT_ROOT/lib/$dep_base" ]]; then
+          copy_library_path "$OCCT_ROOT/lib/$dep_base"
+        elif [[ -n "$TBB_ROOT" && -f "$TBB_ROOT/lib/$dep_base" ]]; then
+          copy_library_path "$TBB_ROOT/lib/$dep_base"
+        elif [[ "$dep" == /* && -f "$dep" ]]; then
+          # A locally installed SDK may still require other Homebrew formulas.
+          if [[ "$external_dependencies" != *"$dep"$'\n'* ]]; then
+            external_dependencies+="$dep"$'\n'
+          fi
           continue
+        else
+          echo "Cannot relocate dependency $dep required by $dylib. Check the OCCT and TBB SDK paths." >&2
+          exit 1
         fi
-        if [[ "$dep" == "$OCCT_ROOT/lib/"* || "$dep" == /opt/homebrew/opt/opencascade/lib/* || "$dep" == /opt/homebrew/Cellar/opencascade/*/lib/* ]]; then
-          copy_library_path "$dep" 2>/dev/null || true
-          [[ -f "$OUT_DIR/lib/$dep_base" ]] && copied=1
-        elif [[ "$dep" == @rpath/lib*.dylib && -f "$OCCT_ROOT/lib/$dep_base" ]]; then
-          copy_library_path "$OCCT_ROOT/lib/$dep_base" 2>/dev/null || true
-          [[ -f "$OUT_DIR/lib/$dep_base" ]] && copied=1
-        elif [[ -n "$TBB_ROOT" && "$dep" == "$TBB_ROOT/lib/"* || "$dep" == /opt/homebrew/opt/tbb/lib/* || "$dep" == /opt/homebrew/Cellar/tbb/*/lib/* ]]; then
-          copy_library_path "$dep" 2>/dev/null || true
-          [[ -f "$OUT_DIR/lib/$dep_base" ]] && copied=1
-        elif [[ -n "$TBB_ROOT" && "$dep" == @rpath/libtbb*.dylib && -f "$TBB_ROOT/lib/$dep_base" ]]; then
-          copy_library_path "$TBB_ROOT/lib/$dep_base" 2>/dev/null || true
-          [[ -f "$OUT_DIR/lib/$dep_base" ]] && copied=1
-        fi
-      done < <(otool -L "$dylib" | tail -n +2 | awk '{print $1}')
+        copied=1
+      done <<< "$dependencies"
     done < <(find "$OUT_DIR/lib" -type f -name "*.${LIB_EXT}")
     [[ "$copied" -eq 0 ]] && break
   done
+  if [[ -n "$external_dependencies" ]]; then
+    printf 'Warning: the selected OCCT SDK retains these external dependencies:\n%s' "$external_dependencies" >&2
+  fi
 
   while IFS= read -r dylib; do
     base="$(basename "$dylib")"
-    chmod u+w "$dylib" 2>/dev/null || true
-    install_name_tool -id "@rpath/$base" "$dylib" 2>/dev/null || true
+    dependencies="$(dylib_dependencies "$dylib")"
+    chmod u+w "$dylib"
+    install_name_tool -id "@rpath/$base" "$dylib"
     while IFS= read -r dep; do
-      [[ "$dep" == /usr/lib/* || "$dep" == /System/* ]] && continue
+      [[ -z "$dep" || "$dep" == /usr/lib/* || "$dep" == /System/* ]] && continue
       dep_base="$(basename "$dep")"
-      if [[ -e "$OUT_DIR/lib/$dep_base" ]]; then
-        install_name_tool -change "$dep" "@rpath/$dep_base" "$dylib" 2>/dev/null || true
+      if [[ -f "$OUT_DIR/lib/$dep_base" && "$dep" != "@rpath/$dep_base" ]]; then
+        install_name_tool -change "$dep" "@rpath/$dep_base" "$dylib"
       fi
-    done < <(otool -L "$dylib" | tail -n +2 | awk '{print $1}')
-    codesign --force --sign - "$dylib" >/dev/null 2>&1 || true
+    done <<< "$dependencies"
+    codesign --force --sign - "$dylib"
   done < <(find "$OUT_DIR/lib" -type f -name "*.${LIB_EXT}")
 fi
 
@@ -196,7 +186,6 @@ if [[ "$PLATFORM" == "linux" ]]; then
       done < <(LD_LIBRARY_PATH="$OUT_DIR/lib:$OCCT_ROOT/lib${TBB_ROOT:+:$TBB_ROOT/lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$library" | awk '$2 == "=>" && $3 ~ /^\// {print $3}')
     done < <(find "$OUT_DIR/lib" -maxdepth 1 -type f -name '*.so*')
     [[ "$copied" -eq 0 ]] && break
-    convert_runtime_symlinks
   done
 fi
 
@@ -220,48 +209,42 @@ OCCT_VERSION="$(
     | head -n 1
 )"
 
-python3 - "$OUT_DIR" "$PLATFORM" "$ARCH" "$ABI_TAG" "$OCCT_VERSION" \
-  "${REQUIRED_HEADERS[@]}" -- "${REQUIRED_LIBS[@]}" <<'PY'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-out_dir = Path(sys.argv[1])
-platform = sys.argv[2]
-arch = sys.argv[3]
-abi_tag = sys.argv[4]
-occt_version = sys.argv[5]
-split = sys.argv.index("--")
-required_headers = sys.argv[6:split]
-required_libraries = sys.argv[split + 1 :]
-
-hashes = {}
-for path in sorted((out_dir / "lib").iterdir()):
-    if path.is_file():
-        hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-
-manifest = {
-    "schemaVersion": "1",
-    "platform": platform,
-    "arch": arch,
-    "occtVersion": occt_version,
-    "abiTag": abi_tag,
-    "includeDir": "include/opencascade",
-    "libDir": "lib",
-    "requiredHeaders": required_headers,
-    "requiredLibraries": required_libraries,
-    "libraryHashes": hashes,
+copy_license() {
+  local path="$1" name
+  name="$(basename "$path")"
+  if [[ ! -f "$OUT_DIR/licenses/$name" ]]; then
+    cp -pL "$path" "$OUT_DIR/licenses/$name"
+  fi
 }
-(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-PY
 
-cp "$OCCT_ROOT/LICENSE_LGPL_21.txt" "$OUT_DIR/licenses/" 2>/dev/null || true
-cp "$OCCT_ROOT/LICENSE_EXCEPTION.txt" "$OUT_DIR/licenses/" 2>/dev/null || true
+for name in LICENSE_LGPL_21.txt LICENSE_EXCEPTION.txt OCCT_LGPL_EXCEPTION.txt; do
+  if [[ -f "$OCCT_ROOT/$name" ]]; then
+    copy_license "$OCCT_ROOT/$name"
+  fi
+done
+for license_dir in "$OCCT_ROOT/share" "$OCCT_ROOT/doc"; do
+  [[ -d "$license_dir" ]] || continue
+  while IFS= read -r path; do
+    copy_license "$path"
+  done < <(find -L "$license_dir" -type f \( -iname '*lgpl*.txt' -o -iname 'license_exception.txt' -o -iname '*occt*license*' \))
+done
 
-bash "$ROOT/scripts/build_direct_occt_runner.sh"
-convert_runtime_symlinks
+ECKY_OCCT_RUNTIME_DIR="$OUT_DIR" bash "$ROOT/scripts/build_direct_occt_runner.sh"
 chmod -R u+rwX,go+rX "$OUT_DIR"
+
+library_hashes="$(
+  cd "$OUT_DIR/lib" && shasum -a 256 -- ./* \
+    | jq -Rn '[inputs | capture("^(?<value>[0-9a-f]{64})  \\./(?<key>.+)$")] | from_entries'
+)"
+required_headers="$(jq -n '$ARGS.positional' --args "${REQUIRED_HEADERS[@]}")"
+required_libraries="$(jq -n '$ARGS.positional' --args "${REQUIRED_LIBS[@]}")"
+jq -n \
+  --arg platform "$PLATFORM" --arg arch "$ARCH" --arg occtVersion "$OCCT_VERSION" --arg abiTag "$ABI_TAG" \
+  --argjson requiredHeaders "$required_headers" --argjson requiredLibraries "$required_libraries" \
+  --argjson libraryHashes "$library_hashes" \
+  '{schemaVersion: "1", $platform, $arch, $occtVersion, $abiTag,
+    includeDir: "include/opencascade", libDir: "lib", $requiredHeaders, $requiredLibraries, $libraryHashes}' \
+  > "$OUT_DIR/manifest.json"
 
 du -sh "$OUT_DIR"
 echo "Prepared OCCT runtime: $OUT_DIR"

@@ -57,7 +57,9 @@ mkdir -p "$OUT_DIR/bin"
 
 CXX_BIN="${CXX:-c++}"
 CC_BIN="${CC:-cc}"
-YYJSON_OBJECT="$OUT_DIR/bin/yyjson.o"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ecky-occt-runner.XXXXXXXX")"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+YYJSON_OBJECT="$BUILD_DIR/yyjson.o"
 
 # macOS SDKs may omit the unversioned dylib link; Linux uses normal -l names.
 resolve_occt_lib_path() {
@@ -102,11 +104,12 @@ command=(
   "$YYJSON_OBJECT"
   "$MANIFOLD_DIR/lib/libmanifold.a"
   -L"$OUT_DIR/lib"
-  $RPATH
+  "$RPATH"
 )
 
 for lib in "${REQUIRED_LIBS[@]}"; do
-  command+=("$(resolve_occt_lib_path "$lib")")
+  link_library="$(resolve_occt_lib_path "$lib")"
+  command+=("$link_library")
 done
 
 command+=(
@@ -116,7 +119,7 @@ command+=(
 "${command[@]}"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  codesign --force --sign - "$OUT_DIR/bin/direct-occt-runner" >/dev/null 2>&1 || true
+  codesign --force --sign - "$OUT_DIR/bin/direct-occt-runner"
 fi
 chmod u+rwx,go+rx "$OUT_DIR/bin/direct-occt-runner"
 
@@ -140,10 +143,11 @@ if [[ "${ECKY_DIRECT_OCCT_RUNNER_TEST:-0}" == "1" ]]; then
     "$YYJSON_OBJECT"
     "$MANIFOLD_DIR/lib/libmanifold.a"
     -L"$OUT_DIR/lib"
-    $RPATH
+    "$RPATH"
   )
   for lib in "${REQUIRED_LIBS[@]}"; do
-    test_command+=("$(resolve_occt_lib_path "$lib")")
+    link_library="$(resolve_occt_lib_path "$lib")"
+    test_command+=("$link_library")
   done
   test_command+=(-o "$OUT_DIR/bin/direct-occt-runner-integration-test")
   "${test_command[@]}"

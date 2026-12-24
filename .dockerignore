@@ -12,7 +12,7 @@ dist/
 
 # Tauri / Rust / native runtimes (not needed for static site)
 src-tauri/
-runtimes/
+.dist/
 *.wasm
 
 # Git / CI / editor
@@ -20,17 +20,27 @@ runtimes/
 .github/
 .vscode/
 .idea/
-.claude/
 .svelte-kit/
 .DS_Store
 *.log
 
 # E2E / test artifacts
 e2e/
+tests/
 playwright-report/
 test-results/
 
+# Local artifacts and specifications
+prints/
+openspec/
+tmp/
+.tmp/
+
 # Skills / agent docs
+.agents/
+.claude/
+.pi/
+.sloposcope/
 skills/
 AGENTS.md
 GEMINI.md

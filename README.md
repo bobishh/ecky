@@ -5,7 +5,7 @@ with an optional AI connection or write its `.ecky` source yourself. Inspect
 the model alongside its source, change a dimension, and export STEP for CAD or
 STL for slicing.
 
-Ecky includes Core CAD (`.ecky`, Direct OCCT native BRep/STL/STEP/3MF, parametric controls, assembly tree, 3D viewport drag handles, and optional AI/MCP workflows). Experimental modules (FEM, Sketch/Live Paper, External Shapes/Capture, FreeCAD import/backend) are hidden by default and can be toggled on in **Settings → APP → Experimental Modules**, or stripped at compile time with `--no-default-features`. Additional CAD engines can be plugged in via the [`CoreProgram` lowering backend protocol](docs/backend-protocol.md).
+Ecky includes Core CAD (`.ecky`, Direct OCCT native BRep/STL/STEP/3MF, parametric controls, assembly tree, 3D viewport drag handles, and optional AI/MCP workflows). Experimental modules (FEM, Sketch/Live Paper, External Shapes/Capture, FreeCAD import/backend) are hidden by default and can be toggled on in **Settings → APP → Experimental Modules**. Building with `--no-default-features` disables these capabilities and FreeCAD backend dispatch. The build still compiles their Rust crate dependencies. Additional CAD engines can be plugged in via the [`CoreProgram` lowering backend protocol](docs/backend-protocol.md).
 
 [Download for macOS](https://ecky-cad.com/download/) · [Build the desktop app](#running-from-source) · [Try a small model](#the-model-source) · [See worked examples](https://ecky-cad.com/)
 
@@ -206,7 +206,7 @@ You need:
 - Node.js/npm, Rust/Cargo, and the platform build dependencies for Tauri 2.
 - C and C++ compilers, CMake, and Python 3 with `venv` and `pip`.
 - An installed OCCT SDK, including headers and libraries. The preparation script discovers Homebrew's `opencascade`, or accepts `ECKY_OCCT_SOURCE_ROOT` pointing to a directory containing `include/opencascade` and `lib`.
-- The shell utilities used by the preparation scripts, including `curl`, `rsync`, and `shasum`.
+- The shell utilities used by the preparation scripts, including `curl`, `jq`, `rsync`, and `shasum`.
 
 From the repository root:
 

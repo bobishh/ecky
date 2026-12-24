@@ -9,7 +9,7 @@
     "additionalWatchFolders": [
       "assets"
     ],
-    "beforeBuildCommand": "bash scripts/cleanup_tauri_dmg_mounts.sh && npm run runtimes:prepare && npm run build:book && npm run build",
+    "beforeBuildCommand": "bash scripts/cleanup_tauri_dmg_mounts.sh && bash scripts/prepare_manifold_runtime.sh && npm run runtimes:prepare && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost asset: http://asset.localhost https://asset.localhost data: blob: http://127.0.0.1:* ws://127.0.0.1:* ws://localhost:* https:; font-src 'self' data: asset: http://asset.localhost https://asset.localhost; worker-src 'self' blob:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob: mediastream:; object-src 'none'; base-uri 'self'; form-action 'none'",
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -42,7 +42,7 @@
       "../model-runtime/cad_framework_contract.md": "model-runtime/cad_framework_contract.md",
       "../templates/cache_pot_default.FCMacro": "templates/cache_pot_default.FCMacro",
       "../templates/mess.stl": "templates/mess.stl",
-      "../docs": "campaign-content",
+      "../docs/books/ecky-ir": "campaign-content/books/ecky-ir",
       "../sites/landing/src/models": "campaign-content/sites/landing/src/models",
       "../.dist/runtime/occt": "runtime/occt",
       "../.dist/speech-runtime": "runtime/speech"
