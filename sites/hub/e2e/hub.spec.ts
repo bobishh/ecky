@@ -28,3 +28,16 @@ test('Given registry is unavailable When search fails Then raw error and retry r
   await page.getByRole('button',{name:'RETRY',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Ecky fasteners',exact:true})).toBeVisible();
 });
+
+test('Crawlers can discover the public catalog and its preview without running JavaScript', async ({ request }) => {
+  const home = 'https://hub.ecky-cad.com/';
+  const html = await (await request.get('/')).text();
+  const schema = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] ?? '{}');
+  expect(schema.url).toBe(home);
+  expect(html).toContain(`property="og:url" content="${home}"`);
+  expect(html).toContain('name="twitter:card" content="summary_large_image"');
+  expect(html).toContain(`property="og:image" content="${schema.image}"`);
+  expect((await request.get(new URL(schema.image).pathname)).headers()['content-type']).toBe('image/png');
+  expect(await (await request.get('/robots.txt')).text()).toContain(`Sitemap: ${home}sitemap.xml`);
+  expect(await (await request.get('/sitemap.xml')).text()).toContain(`<loc>${home}</loc>`);
+});
