@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { estimateBase64Bytes, profileLog } from '../debug/profiler';
 import type { Attachment, Request, RequestPatch, RequestPhase } from '../types/domain';
+import { activeThreadIdStore as activeThreadId } from './domainState';
 
 export interface QueuedRequest extends Request {}
 
@@ -71,6 +72,7 @@ export function applyRequestPatch<T extends Request>(
   if (merged.phase === 'canceled' && (merged.result !== null || merged.error !== null)) {
     throw new Error('Canceled request cannot carry terminal payload');
   }
+  if (isTerminalPhase(merged.phase)) merged.screenshot = null;
   if (nextPhase && isTerminalPhase(nextPhase) && merged.cookingStartTime && !changes.cookingElapsed) {
     merged.cookingElapsed = Math.max(0, Math.floor(now / 1000) - Math.floor(merged.cookingStartTime / 1000));
   }
@@ -257,8 +259,6 @@ export const errorRequests = derived(requestQueue, $q =>
 export const currentActiveRequest = derived(requestQueue, $q =>
   $q.activeId ? $q.byId[$q.activeId] : null
 );
-
-import { activeThreadIdStore as activeThreadId } from './domainState';
 
 /**
  * Returns true if the current active thread has an in-flight (active) request.

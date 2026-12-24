@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // Run from repo root:  npx playwright test --config=sites/docs/playwright.config.ts
 // Per root AGENTS.md the local agent port is 4245.
 const port = process.env.DOCS_E2E_PORT ?? '4245';
-const url = `http://localhost:${port}`;
+const url = `http://127.0.0.1:${port}`;
 const thisDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(thisDir)); // sites/docs → sites → ecky (repo root)
 

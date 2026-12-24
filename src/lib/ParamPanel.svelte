@@ -248,10 +248,13 @@
       
       // Scroll into view
       void tick().then(() => {
-        const el = document.querySelector(`[data-param-key="${highlight?.target}"]`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+        const escape = globalThis.CSS?.escape;
+        const el = escape
+          ? document.querySelector(`[data-param-key="${escape(highlight.target)}"]`)
+          : [...document.querySelectorAll('[data-param-key]')].find(
+              (element) => element.getAttribute('data-param-key') === highlight.target,
+            );
+        el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       });
 
       if (highlightTimeoutId) clearTimeout(highlightTimeoutId);

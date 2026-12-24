@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import * as THREE from 'three';
   import { fitModelGroup } from './showcase/fitModel.js';
   import { preparePreviewGeometry } from './showcase/previewGeometry.js';
@@ -34,6 +35,7 @@
 
   const rt = { userYaw: 0.12, userPitch: -0.08 };
   let renderScene: (() => void) | null = null;
+  let renderer: THREE.WebGLRenderer | null = null;
   let dragPointerId: number | null = null;
   let dragLastX = 0;
   let dragLastY = 0;
@@ -41,6 +43,12 @@
   function clamp(v: number, min: number, max: number) {
     return Math.max(min, Math.min(max, v));
   }
+
+  onDestroy(() => {
+    renderer?.dispose();
+    renderer?.forceContextLoss();
+    renderer = null;
+  });
 
   $effect(() => {
     if (!canvas) return;
@@ -55,10 +63,13 @@
     renderScene = null;
     let r: THREE.WebGLRenderer;
     try {
-      r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-      r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      r.outputColorSpace = THREE.SRGBColorSpace;
-      r.toneMapping = THREE.ACESFilmicToneMapping;
+      if (!renderer) {
+        renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      }
+      r = renderer;
     } catch (error) {
       status = 'error';
       errorMessage = error instanceof Error ? error.message : String(error);
@@ -173,7 +184,6 @@
         m.geometry.dispose();
         (m.material as THREE.Material).dispose();
       }
-      r.dispose();
     };
   });
 

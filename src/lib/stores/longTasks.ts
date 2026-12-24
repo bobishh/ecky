@@ -112,13 +112,20 @@ export function createLongTasksStore(now: () => number = () => Date.now()) {
   const store = writable<LongTask[]>([]);
   const events: AgentActivityEvent[] = [];
   const seen = new Set<string>();
+  let interval: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
 
   function publish() {
-    store.set(projectLongTasks(events, now()));
+    const tasks = projectLongTasks(events, now());
+    if (tasks.length === 0) {
+      clearInterval(interval);
+      interval = undefined;
+    } else if (interval === undefined && !stopped) {
+      interval = setInterval(publish, 1000);
+      if (typeof interval === 'object') interval.unref?.();
+    }
+    store.set(tasks);
   }
-
-  const interval = globalThis.setInterval(publish, 1000);
-  if (typeof interval === 'object' && typeof interval.unref === 'function') interval.unref();
 
   return {
     subscribe: store.subscribe,
@@ -141,7 +148,9 @@ export function createLongTasksStore(now: () => number = () => Date.now()) {
       publish();
     },
     stop() {
-      globalThis.clearInterval(interval);
+      stopped = true;
+      clearInterval(interval);
+      interval = undefined;
     },
   };
 }

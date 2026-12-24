@@ -60,3 +60,11 @@ test('Codex links to bundled examples retain the same download intent as book li
   const rendered = renderProviderMarkdown('[Worm source](/docs/examples/4189afc54271-01-worm.ecky)');
   assert.match(rendered.html, /href="\/docs\/examples\/4189afc54271-01-worm\.ecky" download="01-worm\.ecky"/);
 });
+
+test('image destinations are rendered as escaped alt text without loading resources', () => {
+  for (const url of ['#anchor', 'https://example.com/beacon', 'http://localhost/image', 'data:image/png;base64,AAA', 'mailto:test@example.com']) {
+    const { html } = renderProviderMarkdown(`![<preview>](${url})`);
+    assert.match(html, /&lt;preview&gt;/);
+    assert.doesNotMatch(html, /<img\b|\bsrc=/);
+  }
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { AgentActivityEvent } from '../tauri/contracts';
-import { projectLongTasks } from './longTasks';
+import { createLongTasksStore, projectLongTasks } from './longTasks';
 
 function event(overrides: Partial<AgentActivityEvent>): AgentActivityEvent {
   return {
@@ -58,4 +58,20 @@ test('pairs generic long_action notice and clear by session across distinct trac
 
   assert.equal(projectLongTasks([started], 2_000).length, 1);
   assert.deepEqual(projectLongTasks([started, cleared], 3_000), []);
+});
+
+test('elapsed time ticks only while a long task is active', (context) => {
+  context.mock.timers.enable({ apis: ['setInterval'] });
+  let reads = 0;
+  const store = createLongTasksStore(() => ++reads);
+
+  context.mock.timers.tick(1000);
+  assert.equal(reads, 0);
+  store.ingest(event({}));
+  context.mock.timers.tick(1000);
+  assert.equal(reads, 2);
+
+  store.ingest(event({ eventId: 'event-2', cursor: 2, state: 'resolved' }));
+  context.mock.timers.tick(1000);
+  assert.equal(reads, 3);
 });

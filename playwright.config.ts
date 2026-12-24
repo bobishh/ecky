@@ -18,16 +18,9 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  webServer: [
-    {
-      command: `npm run dev:web -- --port ${webPort} --strictPort`,
-      url: webUrl,
-      reuseExistingServer: true,
-    },
-    {
-      command: 'npm run dev:server',
-      url: 'http://localhost:8787/api/health',
-      reuseExistingServer: true,
-    },
-  ],
+  webServer: {
+    command: `npm run dev:web -- --port ${webPort} --strictPort`,
+    url: webUrl,
+    reuseExistingServer: !process.env.CI,
+  },
 });

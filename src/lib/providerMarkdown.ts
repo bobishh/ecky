@@ -97,13 +97,8 @@ export function renderProviderMarkdown(content: string): ProviderMarkdownRender 
         const titleAttribute = title ? ` title="${escapeHtml(title)}"` : '';
         return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttribute}>${labelHtml}</a>`;
       },
-      image({ href, title, text }) {
-        const safeHref = safeExternalUrl(href);
-        if (!safeHref || !['http:', 'https:'].includes(new URL(safeHref).protocol)) {
-          return escapeHtml(text);
-        }
-        const titleAttribute = title ? ` title="${escapeHtml(title)}"` : '';
-        return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text)}" loading="lazy"${titleAttribute}>`;
+      image({ text }) {
+        return escapeHtml(text);
       },
     },
     extensions: [

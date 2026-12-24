@@ -8,7 +8,6 @@ vi.mock('three', async importOriginal => {
   return { ...actual, WebGLRenderer: class {
     domElement = document.createElement('canvas');
     setPixelRatio() {} setSize() {}
-    setAnimationLoop(frame: (() => void) | null) { state.frame = frame; }
     render = state.render; dispose = state.dispose;
   } };
 });
@@ -32,6 +31,11 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', async importOriginal => {
 });
 it('loads the exported hierarchy, retries a failed preview at the same path and disposes the renderer', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('requestAnimationFrame', (frame: () => void) => {
+    state.frame = () => { state.frame = null; frame(); };
+    return 1;
+  });
+  vi.stubGlobal('cancelAnimationFrame', () => { state.frame = null; });
   const ready = vi.fn(), error = vi.fn();
   const part = { id: 'part2', name: 'Head', assetId: 'a'.repeat(64), parentId: 'part1', positionMm: [0,30,0], pivotMm: [0,0,0], rotationDeg: [0,0,0], scale: 0.5, axis: 'y', amplitudeDeg: 20, phaseDeg: 0, triangleCount: 4, textured: false };
   const ui = render(PuppetViewport, { path: '/test.glb', selected: part, playing: false, picking: false, onready: ready, onerror: error, onpick: vi.fn() } as any);
@@ -42,7 +46,13 @@ it('loads the exported hierarchy, retries a failed preview at the same path and 
   const scene = state.render.mock.calls.at(-1)![0];
   const head = scene.getObjectByName('joint_part2');
   expect(head.parent.name).toBe('joint_part1');
+  for (let frames = 0; frames < 60 && state.frame; frames += 1) state.frame();
+  expect(state.frame).toBeNull();
   await ui.rerender({ playing: true }); state.frame?.();
+  expect(state.frame).not.toBeNull();
+  await ui.rerender({ playing: false }); state.frame?.();
+  expect(state.frame).toBeNull();
+  await ui.rerender({ playing: true });
   expect(state.load).toHaveBeenCalledOnce();
   ready.mockClear();
   await ui.rerender({ path: '/updated.glb' });

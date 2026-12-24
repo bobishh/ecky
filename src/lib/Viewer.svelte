@@ -272,6 +272,7 @@
   let modelRoot: THREE.Group | null = null;
   let runtimeMeshes: RuntimeMesh[] = [];
   let animationFrameId: number | undefined;
+  let destroyed = false;
   let resizeObserver: ResizeObserver | undefined;
   let loadToken = 0;
   let modelStatus = $state<'empty' | 'loaded'>('empty');
@@ -386,6 +387,7 @@
   }
 
   function updateCameraClipPlanes() {
+    markDirty();
     if (!camera || (!modelRoot && !componentPlacementPreview)) return;
     const bounds = new THREE.Box3();
     if (modelRoot) bounds.expandByObject(modelRoot);
@@ -478,6 +480,7 @@
       if (ghost) ghost.visible = ghostWasVisible;
       if (handles) handles.visible = handlesWereVisible;
       if (gridPosition) viewerGrid?.position.copy(gridPosition);
+      if (preview || ghostWasVisible || handlesWereVisible) markDirty();
     }
   }
 
@@ -628,10 +631,12 @@
       Math.max(Math.abs(cropBoxMesh.scale.z), minimumSize),
     );
     emitCropBoxBounds();
+    markDirty();
   }
 
   function disposeCropBox() {
     if (cropTransformControls) {
+      cropTransformControls.removeEventListener('change', markDirty);
       cropTransformControls.removeEventListener('dragging-changed', syncOrbitEnabled);
       cropTransformControls.removeEventListener('mouseUp', handleCropMouseUp);
       cropTransformControls.detach();
@@ -639,6 +644,7 @@
     }
     if (cropTransformHelper) scene?.remove(cropTransformHelper);
     if (cropBoxMesh) {
+      markDirty();
       cropBoxMesh.parent?.remove(cropBoxMesh);
       cropBoxMesh.geometry.dispose();
       cropBoxMesh.material.dispose();
@@ -677,6 +683,7 @@
       cropTransformControls.size = 0.8;
       cropTransformControls.addEventListener('dragging-changed', syncOrbitEnabled);
       cropTransformControls.addEventListener('mouseUp', handleCropMouseUp);
+      cropTransformControls.addEventListener('change', markDirty);
       cropTransformHelper = cropTransformControls.getHelper();
       scene.add(cropTransformHelper);
       cropTransformControls.attach(cropBoxMesh);
@@ -691,6 +698,7 @@
       appliedCropBoundsSignature = signature;
     }
     if (!cropBounds) emitCropBoxBounds();
+    markDirty();
   }
 
   function syncComponentPlacementFrame() {
@@ -725,6 +733,7 @@
     const preview = componentPlacementPreview;
     if (!preview) return;
     preview.transform.enabled = preview.transform.dragging || (!componentPlacement?.disabled && !hideModelWhileBusy);
+    markDirty();
     const position = componentPlacement?.positionMm;
     if (!position || !position.every(Number.isFinite) || preview.transform.dragging) return;
     if (position.some((value, index) => value !== preview.mesh.position.getComponent(index))) {
@@ -745,6 +754,7 @@
     if (!preview) return;
     preview.transform.removeEventListener('dragging-changed', handleComponentPlacementDraggingChanged);
     preview.transform.removeEventListener('objectChange', handleComponentPlacementObjectChange);
+    preview.transform.removeEventListener('change', markDirty);
     preview.transform.getHelper().removeFromParent();
     preview.transform.detach();
     const canvas = renderer?.domElement;
@@ -792,6 +802,7 @@
       transform.attach(mesh);
       transform.addEventListener('dragging-changed', handleComponentPlacementDraggingChanged);
       transform.addEventListener('objectChange', handleComponentPlacementObjectChange);
+      transform.addEventListener('change', markDirty);
       componentPlacementPreview = { frame, mesh, transform };
       scene.add(frame, transform.getHelper());
       syncComponentPlacementFrame();
@@ -809,6 +820,7 @@
 
   function applyParameterGhostVisibility() {
     if (!parameterGhostGroup) return;
+    markDirty();
     const hiddenSet = new Set(hiddenPartIds || []);
     const hasIsolation = Boolean(isolatedPartId);
     for (const entry of parameterGhostEntries) {
@@ -846,6 +858,7 @@
   }
 
   function disposeDragHandles() {
+    if (dragHandleGroup) markDirty();
     if (activeDragHandle) {
       activeDragHandle = null;
       syncOrbitEnabled();
@@ -866,6 +879,7 @@
   }
 
   function styleDragHandles() {
+    if (dragHandleGroup) markDirty();
     for (const entry of dragHandleEntries) {
       const isActive = activeDragHandle?.entry.handle.handleId === entry.handle.handleId;
       const isHovered = hoveredDragHandleId === entry.handle.handleId;
@@ -998,6 +1012,7 @@
     const positions = entry.stemLine.geometry.getAttribute('position') as THREE.BufferAttribute;
     positions.setXYZ(1, tip.x, tip.y, tip.z);
     positions.needsUpdate = true;
+    markDirty();
   }
 
   function finishDragHandle(restoreStartValue = false) {
@@ -1122,7 +1137,9 @@
   });
 
   onDestroy(() => {
-    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    destroyed = true;
+    loadToken += 1;
+    if (animationFrameId !== undefined) cancelAnimationFrame(animationFrameId);
     if (viewerHost) {
       viewerHost.removeEventListener('pointerdown', handlePointerDown);
       viewerHost.removeEventListener('pointermove', handlePointerMove);
@@ -1138,7 +1155,7 @@
     disposeDragHandles();
     viewerGrid?.dispose();
     viewerGrid = null;
-    if (!retainModelWhileLoading || !modelRoot) disposeModel();
+    disposeModel();
     controls?.dispose?.();
     if (renderer) {
       (renderer as THREE.WebGLRenderer & { renderLists?: { dispose?: () => void } }).renderLists?.dispose?.();
@@ -1326,6 +1343,7 @@
   function disposeFemOverlay() {
     femLoadToken += 1;
     if (femOverlay) {
+      markDirty();
       femOverlay.parent?.remove(femOverlay);
       disposeDetachedGroup(femOverlay);
     }
@@ -1459,6 +1477,7 @@
       femOverlay = overlay;
       femOverlayKind = 'result';
       modelRoot.add(overlay);
+      markDirty();
       femLegend = {
         label: femDisplay.field === 'displacement' ? 'DISPLACEMENT' : 'VON MISES',
         minimum: fieldMinimum,
@@ -1522,6 +1541,7 @@
       femOverlay = overlay;
       femOverlayKind = 'mesh';
       modelRoot.add(overlay);
+      markDirty();
     } catch (error) {
       if (token === femLoadToken) onFemOverlayError?.(error instanceof Error ? error.message : String(error));
     }
@@ -1589,7 +1609,7 @@
     scene.add(grid);
     viewerGrid = grid;
 
-    animate();
+    markDirty();
   }
 
   let lastOverlayCameraKey = '';
@@ -1598,9 +1618,16 @@
     return `${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)}|${controls.target.x.toFixed(3)},${controls.target.y.toFixed(3)},${controls.target.z.toFixed(3)}|${camera.zoom.toFixed(4)}`;
   }
 
+  function markDirty() {
+    if (!destroyed && renderer && animationFrameId === undefined) {
+      animationFrameId = requestAnimationFrame(animate);
+    }
+  }
+
   function animate() {
+    animationFrameId = undefined;
     if (!controls || !renderer || !scene || !camera) return;
-    animationFrameId = requestAnimationFrame(animate);
+    // OrbitControls emits change while damping still moves the camera.
     controls.update();
     if (activeMeasurementCallout && !isOrbitDragging) {
       const nextKey = cameraOverlayKey();
@@ -1687,6 +1714,7 @@
   }
 
   function syncSurfaceTrimRegionOverlay() {
+    markDirty();
     disposeSurfaceTrimRegionOverlay();
     if (!surfaceTrimActive || !modelRoot) return;
     const sourceMesh = runtimeMeshes.find(entry => entry.sourcePickMesh)?.sourcePickMesh;
@@ -1830,6 +1858,7 @@
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height);
+    markDirty();
     updateMeasurementOverlay();
     updateCaptureGuideOverlay();
   }
@@ -1872,12 +1901,13 @@
         const loaded = await loadViewerAsset(asset, stlLoader, objLoader, threeMfLoader);
         if (token !== loadToken) {
           disposeDetachedGroup(loaded);
+          disposeDetachedGroup(nextRoot);
           return;
         }
 
+        nextRoot.add(loaded);
         const tone = resolveViewerTone(asset.partId, manifestParts);
         nextMeshes.push(...prepareLoadedAssetMeshes(loaded, asset, tone));
-        nextRoot.add(loaded);
       }
 
       if (token !== loadToken) {
@@ -1903,8 +1933,10 @@
       syncSurfaceTrimRegionOverlay();
       await notifyModelLoaded(token);
     } catch (error) {
+      if (modelRoot === nextRoot) disposeModel();
+      else disposeDetachedGroup(nextRoot);
+      if (token !== loadToken) return;
       console.error('Failed to load multipart STL assets:', error);
-      disposeDetachedGroup(nextRoot);
       if (stlUrl) {
         await loadSingleStl(token, stlUrl);
         return;
@@ -1947,6 +1979,9 @@
         mesh.geometry = geometry;
       }
       geometry.computeBoundingBox();
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        material.dispose();
+      }
       mesh.material = createMaterial(tone, asset.partId === selectedPartId);
       const outline = createOutline(geometry, tone, asset.partId === selectedPartId);
       const topology = createTopologyOverlay(geometry, tone);
@@ -1986,6 +2021,7 @@
   }
 
   function applyCaptureComparisonState() {
+    markDirty();
     const comparing = Boolean(captureComparisonStlUrl);
     const referenceMatrix = captureSourceToLocalMatrix();
     const referenceOpacity = Math.max(0.02, Math.min(1, captureReferenceOpacity));
@@ -2019,14 +2055,19 @@
     updateCaptureGuideOverlay();
   }
 
-  function syncCaptureDeviationOverlay() {
+  function disposeCaptureDeviationOverlay() {
     if (captureDeviationOverlay) {
       captureDeviationOverlay.removeFromParent();
       captureDeviationOverlay.geometry.dispose();
       captureDeviationOverlay.material.dispose();
       captureDeviationOverlay = null;
+      markDirty();
     }
     captureDeviationPointCount = 0;
+  }
+
+  function syncCaptureDeviationOverlay() {
+    disposeCaptureDeviationOverlay();
     if (!modelRoot || !captureComparisonStlUrl || !captureDeviation) return;
     const displayPoints = buildCaptureDeviationDisplayPoints(
       captureDeviation.displaySamples ?? [],
@@ -2058,6 +2099,7 @@
     captureDeviationOverlay.visible = captureDeviationVisible;
     captureDeviationOverlay.userData.previewDiagnosticOnly = true;
     modelRoot.add(captureDeviationOverlay);
+    markDirty();
     captureDeviationPointCount = displayPoints.length;
   }
 
@@ -2113,6 +2155,7 @@
           return;
         }
         const generatedDisplayGeometry = prepareDisplayGeometry(generatedGeometry, true);
+        if (generatedDisplayGeometry !== generatedGeometry) generatedGeometry.dispose();
         generatedDisplayGeometry.computeBoundingBox();
         const generatedTone = resolveViewerTone('generated-brep', manifestParts);
         const generatedMaterial = createMaterial(generatedTone, false);
@@ -2281,6 +2324,7 @@
   }
 
   function applySelectionStyles() {
+    markDirty();
     const measurementPartIds = new Set(activeMeasurementCallout?.partIds || []);
     const hiddenSet = new Set(hiddenPartIds || []);
     const hasIsolation = Boolean(isolatedPartId);
@@ -2348,6 +2392,7 @@
   }
 
   function applyPreviewTransforms() {
+    markDirty();
     for (const entry of runtimeMeshes) {
       if (!entry.partId || !entry.baseBounds) {
         entry.mesh.scale.set(1, 1, 1);
@@ -2560,8 +2605,7 @@
     disposeFemOverlay();
     disposeSurfaceTrimRegionOverlay();
     captureComparisonLoaded = false;
-    captureDeviationOverlay = null;
-    captureDeviationPointCount = 0;
+    disposeCaptureDeviationOverlay();
     captureGuideProjected = { points: [], segments: [], planePolygons: [] };
     if (!modelRoot) {
       modelStatus = 'empty';
@@ -2571,6 +2615,7 @@
       return;
     }
     scene?.remove(modelRoot);
+    markDirty();
     disposeDetachedGroup(modelRoot);
     modelRoot = null;
     syncComponentPlacementFrame();
@@ -2582,20 +2627,18 @@
   }
 
   function disposeDetachedGroup(group: THREE.Object3D) {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
     group.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        child.geometry?.dispose?.();
-        child.material?.dispose?.();
-      }
-      if (child instanceof THREE.Line) {
-        child.geometry?.dispose?.();
-        child.material?.dispose?.();
-      }
-      if (child instanceof THREE.Points) {
-        child.geometry?.dispose?.();
-        child.material?.dispose?.();
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Points) {
+        geometries.add(child.geometry);
+        for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
+          materials.add(material);
+        }
       }
     });
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
   }
 
   function handlePointerDown(event: PointerEvent) {

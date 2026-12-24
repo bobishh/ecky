@@ -474,6 +474,37 @@ test.describe('Project folder mirror (filesystem-project-mirror T5.2/T5.3)', () 
     await expect(page.locator('.viewport-transmutation')).toHaveCount(0);
   });
 
+  test('Given an idle watcher When a folder starts and finishes rendering Then recovery polling stops again', async ({ page }) => {
+    await page.clock.install();
+    await page.addInitScript(projectFolderMockScript);
+    await page.goto('/');
+
+    const snapshotCalls = () => page.evaluate(() =>
+      (window.__PROJECT_FOLDER_CALLS__ ?? []).filter(
+        (call) => call.cmd === 'project_folder_render_activity',
+      ).length,
+    );
+    await expect.poll(snapshotCalls).toBeGreaterThan(0);
+    const initial = await snapshotCalls();
+    await page.clock.runFor(750);
+    expect(await snapshotCalls()).toBe(initial);
+
+    await page.evaluate(() => {
+      window.__PROJECT_FOLDER_STATE__!.renderActivity = [{ slug: 'bracket', threadId: 'mock-thread-1' }];
+      window.__emitTauriEvent?.('project-folder-sync', [
+        { kind: 'detected', slug: 'bracket', threadId: 'mock-thread-1' },
+      ]);
+    });
+    await page.clock.runFor(750);
+    expect(await snapshotCalls()).toBeGreaterThan(initial + 1);
+
+    await page.evaluate(() => { window.__PROJECT_FOLDER_STATE__!.renderActivity = []; });
+    await page.clock.runFor(250);
+    const finished = await snapshotCalls();
+    await page.clock.runFor(750);
+    expect(await snapshotCalls()).toBe(finished);
+  });
+
   test('Given backend render lock changes When geometry runs Then its single activity signal shows and clears render overlay', async ({ page }) => {
     await bootIntoBracketWorkspace(page);
 

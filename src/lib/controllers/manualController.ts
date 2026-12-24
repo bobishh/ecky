@@ -368,7 +368,6 @@ async function doHandleParamChange(
   forcedCode: string | null = null,
   persist: boolean = false
 ): Promise<boolean> {
-  console.log('[ManualController] handleParamChange start', { newParams, persist });
   session.setError(null);
   const wc = get(workingCopy);
   const panel = get(paramPanelState);

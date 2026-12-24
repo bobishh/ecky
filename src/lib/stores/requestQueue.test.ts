@@ -62,3 +62,11 @@ test('Given a failed request When metadata tries to attach a result Then invalid
     result,
   }), /Failed request cannot carry result/);
 });
+
+test('Given attached viewport evidence When a request finishes Then terminal entries release the screenshot', () => {
+  const active = request({ screenshot: 'data:image/png;base64,AAA' });
+  assert.equal(applyRequestPatch(active, { phase: 'success', result }).screenshot, null);
+  assert.equal(applyRequestPatch(active, { phase: 'error', error: 'failed' }).screenshot, null);
+  assert.equal(applyRequestPatch(active, { phase: 'canceled' }).screenshot, null);
+  assert.equal(active.screenshot, 'data:image/png;base64,AAA');
+});

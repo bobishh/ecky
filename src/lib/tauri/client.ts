@@ -1225,19 +1225,17 @@ export async function renderModel(
   postProcessing?: PostProcessingSpec | null,
   previousManifest?: ModelManifest | null,
 ): Promise<ArtifactBundle> {
-  const trace = {
-    event: 'render.invoke',
-    at: Date.now(),
-    macroLength: macroCode.length,
-    macroDialect: macroDialect ?? null,
-    geometryBackend: geometryBackend ?? null,
-    parameterKeys: Object.keys(parameters),
-    previousModelId: previousManifest?.modelId ?? null,
-    stack: new Error().stack,
-  };
-  console.warn('[CAD_FLOW][render.invoke]', trace);
-  const flow = ((globalThis as any).__ECKY_CAD_FLOW__ ??= []);
-  flow.push(trace);
+  const debug = import.meta.env?.DEV && Boolean((globalThis as any).__ECKY_DEBUG_CAD_FLOW__);
+  if (debug) {
+    console.warn('[CAD_FLOW][render.invoke]', {
+      macroLength: macroCode.length,
+      macroDialect,
+      geometryBackend,
+      parameterKeys: Object.keys(parameters),
+      previousModelId: previousManifest?.modelId,
+      stack: new Error().stack,
+    });
+  }
   const bundle = await invokeCommand(
     commands.renderModel(
       macroCode,
@@ -1249,11 +1247,13 @@ export async function renderModel(
     ),
     normalizeArtifactBundle,
   );
-  console.warn('[CAD_FLOW][render.result]', {
-    modelId: bundle.modelId,
-    modelStlPath: bundle.modelStlPath,
-    contentHash: bundle.contentHash,
-  });
+  if (debug) {
+    console.warn('[CAD_FLOW][render.result]', {
+      modelId: bundle.modelId,
+      modelStlPath: bundle.modelStlPath,
+      contentHash: bundle.contentHash,
+    });
+  }
   return bundle;
 }
 

@@ -17,6 +17,7 @@
 
   let root = $state<HTMLElement | null>(null);
   let renderGeneration = 0;
+  let diagramCache = new Map<string, { source: string; svg: Promise<string> }>();
   const rendered = $derived(renderProviderMarkdown(content));
 
   function showMermaidError(host: HTMLElement, error: unknown) {
@@ -28,14 +29,23 @@
     host.classList.add('provider-mermaid--error');
   }
 
-  async function renderDiagrams(generation: number) {
+  async function renderDiagrams(generation: number, diagrams: typeof rendered.diagrams) {
     await tick();
     if (!root || generation !== renderGeneration) return;
-    for (const diagram of rendered.diagrams) {
+    const previous = diagramCache;
+    diagramCache = new Map();
+    for (const diagram of diagrams) {
+      const entry = previous.get(diagram.id);
+      if (entry?.source === diagram.source) diagramCache.set(diagram.id, entry);
+    }
+    for (const diagram of diagrams) {
       const host = root.querySelector<HTMLElement>(`[data-provider-mermaid-id="${diagram.id}"]`);
       if (!host) continue;
       try {
-        const svg = await renderProviderMermaid(diagram.source);
+        const cached = diagramCache.get(diagram.id);
+        const svgPromise = cached?.svg ?? renderProviderMermaid(diagram.source);
+        if (!cached) diagramCache.set(diagram.id, { source: diagram.source, svg: svgPromise });
+        const svg = await svgPromise;
         if (generation !== renderGeneration || !host.isConnected) return;
         host.innerHTML = svg;
         host.classList.add('provider-mermaid--rendered');
@@ -67,10 +77,9 @@
   }
 
   $effect(() => {
-    rendered;
     root;
     const generation = ++renderGeneration;
-    void renderDiagrams(generation);
+    void renderDiagrams(generation, rendered.diagrams);
     return () => {
       if (renderGeneration === generation) renderGeneration += 1;
     };
@@ -200,15 +209,6 @@
   .provider-markdown :global(th) {
     background: color-mix(in srgb, var(--secondary) 10%, var(--bg-100));
     color: var(--secondary);
-  }
-
-  .provider-markdown :global(img) {
-    display: block;
-    max-width: 100%;
-    height: auto;
-    margin: 7px 0;
-    border: 1px solid var(--bg-300);
-    border-radius: 0;
   }
 
   .provider-markdown :global(.provider-math) {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onDestroy } from 'svelte';
   import Dropdown from './Dropdown.svelte';
   import VertexGenie from './VertexGenie.svelte';
   import SourceRootField from './components/SourceRootField.svelte';
@@ -40,6 +40,7 @@
 
   let {
     config = $bindable(),
+    visible = true,
     availableModels = [],
     isLoadingModels = false,
     runtimeCapabilities = null,
@@ -49,6 +50,7 @@
     onsave,
   }: {
     config: AppConfig;
+    visible?: boolean;
     availableModels?: string[];
     isLoadingModels?: boolean;
     runtimeCapabilities?: RuntimeCapabilities | null;
@@ -227,7 +229,8 @@
   let isRecording = $state(false);
   let recordingTarget = $state<RecordingTarget | null>(null);
   let mediaRecorder: MediaRecorder | null = null;
-  let audioChunks: Blob[] = [];
+  let recordingStarting = false;
+  let destroyed = false;
   let recordingTimer = $state(0);
   let timerInterval: ReturnType<typeof setInterval> | null = null;
   let micOptions = $state<MicrophoneOption[]>([]);
@@ -716,15 +719,20 @@
     }
   }
 
-  let mcpPollInterval: ReturnType<typeof setInterval> | null = null;
-
-  onMount(() => {
+  $effect(() => {
+    if (!visible) return;
     void refreshMcpStatus();
-    mcpPollInterval = setInterval(() => void refreshMcpStatus(), 3000);
+    const interval = setInterval(() => void refreshMcpStatus(), 3000);
+    return () => clearInterval(interval);
   });
 
   onDestroy(() => {
-    if (mcpPollInterval) clearInterval(mcpPollInterval);
+    destroyed = true;
+    if (mediaRecorder) {
+      mediaRecorder.ondataavailable = null;
+      mediaRecorder.onstop = null;
+    }
+    stopRecording();
     if (buildCopiedTimer) clearTimeout(buildCopiedTimer);
   });
 
@@ -909,13 +917,20 @@
   }
 
   async function startRecording(target: RecordingTarget) {
+    if (recordingStarting || mediaRecorder) return;
+    recordingStarting = true;
+    let stream: MediaStream | undefined;
     try {
       const constraints: MediaStreamConstraints = selectedMicId
         ? { audio: { deviceId: { exact: selectedMicId } } }
         : { audio: true };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (destroyed) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       mediaRecorder = new MediaRecorder(stream);
-      audioChunks = [];
+      const audioChunks: Blob[] = [];
       recordingTarget = target;
       recordingTimer = 0;
 
@@ -924,10 +939,12 @@
       };
 
       mediaRecorder.onstop = async () => {
+        if (destroyed) return;
         const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
         const reader = new FileReader();
         reader.readAsDataURL(audioBlob);
         reader.onloadend = async () => {
+          if (destroyed) return;
           if (typeof reader.result !== 'string') {
             message = 'Failed to read recording buffer.';
             return;
@@ -940,6 +957,7 @@
               base64Data: base64data,
               name
             });
+            if (destroyed) return;
             const microwaveConfig = getMicrowaveConfig();
             config.assets = [...(config.assets || []), asset];
             if (target === 'hum') microwaveConfig.humId = asset.id;
@@ -957,14 +975,23 @@
         recordingTimer++;
       }, 1000);
     } catch (e: unknown) {
-      message = `Microphone error: ${formatBackendError(e)}`;
+      mediaRecorder = null;
+      stream?.getTracks().forEach(track => track.stop());
+      if (!destroyed) message = `Microphone error: ${formatBackendError(e)}`;
+    } finally {
+      recordingStarting = false;
     }
   }
 
   function stopRecording() {
     if (mediaRecorder) {
-      mediaRecorder.stop();
-      mediaRecorder.stream.getTracks().forEach(track => track.stop());
+      const recorder = mediaRecorder;
+      mediaRecorder = null;
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+      } finally {
+        recorder.stream.getTracks().forEach(track => track.stop());
+      }
     }
     isRecording = false;
     if (timerInterval) {

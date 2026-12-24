@@ -1005,7 +1005,7 @@ import {
   let selectedContextTargetId = $state<string | null>(null);
   let sharedContextSearchQuery = $state('');
   let focusedMeasurementControl = $state<MeasurementControlFocus | null>(null);
-  let lastViewportContextKey = $state<string | null>(null);
+  let lastViewportContextKey: string | null = null;
   let viewerOutlineEnabled = $state(true);
   let viewerTopologyMode = $state<TopologyMode>('mesh');
   let showNewProjectChooser = $state(false);
@@ -1018,11 +1018,12 @@ import {
   let projectFolderNotice = $state<ProjectFolderNotice | null>(null);
   let geometryRenderActiveCount = $state(0);
   let projectFolderWatchEventRevision = 0;
-  let projectFolderActivitySnapshotInFlight = false;
-  const observedProjectFolderRenderThreads = new Set<string>();
+  let observedProjectFolderRenderThread: string | null = null;
+  let destroyed = false;
 
   function applyProjectFolderWatchEvent(latest: ProjectFolderWatchEvent): void {
     projectFolderWatchEventRevision += 1;
+    if (latest.kind !== 'detected') observedProjectFolderRenderThread = null;
     if (latest.kind === 'detected') {
       projectFolderNotice = {
         tone: 'pending',
@@ -1050,40 +1051,39 @@ import {
     }
   }
 
-  async function reconcileProjectFolderRenderActivity(): Promise<void> {
-    if (projectFolderActivitySnapshotInFlight) return;
-    projectFolderActivitySnapshotInFlight = true;
+  async function reconcileProjectFolderRenderActivity(): Promise<boolean | undefined> {
     const revisionBeforeSnapshot = projectFolderWatchEventRevision;
     try {
       const activeRenders = await projectFolderRenderActivity();
-      if (projectFolderWatchEventRevision !== revisionBeforeSnapshot) return;
+      if (destroyed || projectFolderWatchEventRevision !== revisionBeforeSnapshot) return;
 
       const activeThread = get(activeThreadId) ?? null;
       const latest = activeThread
         ? activeRenders.find((activity) => activity.threadId === activeThread)
         : undefined;
       if (latest) {
-        observedProjectFolderRenderThreads.add(latest.threadId);
+        observedProjectFolderRenderThread = latest.threadId;
         if (
           projectFolderNotice?.tone !== 'pending' ||
           projectFolderNotice.threadId !== latest.threadId
         ) {
           applyProjectFolderWatchEvent({ kind: 'detected', ...latest });
         }
-        return;
+        return true;
       }
 
       if (
         projectFolderNotice?.tone === 'pending' &&
-        observedProjectFolderRenderThreads.delete(projectFolderNotice.threadId)
+        projectFolderNotice.threadId === observedProjectFolderRenderThread &&
+        !activeRenders.some((activity) => activity.threadId === observedProjectFolderRenderThread)
       ) {
+        observedProjectFolderRenderThread = null;
         projectFolderWatchEventRevision += 1;
         projectFolderNotice = null;
       }
+      return activeRenders.length > 0;
     } catch {
       // Recovery snapshot only. Live watcher events remain authoritative.
-    } finally {
-      projectFolderActivitySnapshotInFlight = false;
     }
   }
   let sketchPreview = $state<SketchPreviewState | null>(null);
@@ -1238,8 +1238,10 @@ import {
   let codexTakeoverRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   const agyProviderLoadToken = $derived(agyDialogueState.loadToken);
   let agyProviderRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let agyProviderRefreshRevision = 0;
   const grokProviderLoadToken = $derived(grokDialogueState.loadToken);
   let grokProviderRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let grokProviderRefreshRevision = 0;
   let optimisticQueuedAgentMessages = $state<Record<string, OptimisticQueuedDialogueMessage>>({});
   const activeProviderSnapshot = $derived.by<CodexTakeoverSnapshot | AgyProviderSnapshot | GrokProviderSnapshot | null>(() =>
     $config.connectionType === 'provider:agy'
@@ -1414,11 +1416,11 @@ import {
     reduceGrokProvider({ type: 'loadStarted', token });
     try {
       const snapshot = await getGrokProvider(threadId);
-      if (token !== grokProviderLoadToken || get(activeThreadId) !== threadId) return;
+      if (token !== grokProviderLoadToken || get(activeThreadId) !== threadId || get(config).connectionType !== 'provider:grok') return;
       if (snapshot) applyGrokProviderSnapshot(snapshot, preserveLoadedPages);
       else reduceGrokProvider({ type: 'snapshot', snapshot: null, preserveLoadedPages: false, token });
     } catch (error) {
-      if (token === grokProviderLoadToken && get(activeThreadId) === threadId) {
+      if (token === grokProviderLoadToken && get(activeThreadId) === threadId && get(config).connectionType === 'provider:grok') {
         reduceGrokProvider({ type: 'error', error: formatBackendError(error) });
       }
     }
@@ -1646,17 +1648,22 @@ import {
       if (!terminalEvent) return;
     }
     if (agyProviderRefreshTimer) clearTimeout(agyProviderRefreshTimer);
+    const revision = ++agyProviderRefreshRevision;
+    const { eckyThreadId, agyConversationId } = snapshot.binding;
+    const isCurrent = () => !destroyed && revision === agyProviderRefreshRevision &&
+      get(config).connectionType === 'provider:agy' && get(activeThreadId) === eckyThreadId &&
+      agyProviderSnapshot?.binding.agyConversationId === agyConversationId &&
+      isProviderResultCurrent(agyProviderSnapshot, eckyThreadId);
     agyProviderRefreshTimer = setTimeout(() => {
       agyProviderRefreshTimer = null;
-      const eckyThreadId = snapshot.binding.eckyThreadId;
-      const refresh = getAgyProvider(eckyThreadId);
-      void refresh
+      if (!isCurrent()) return;
+      void getAgyProvider(eckyThreadId)
         .then((next) => {
-          if (!isProviderResultCurrent(agyProviderSnapshot, eckyThreadId)) return;
+          if (!isCurrent()) return;
           if (next) applyAgyProviderSnapshot(next, true);
           setProviderError(agyProviderError(next));
         })
-        .catch((error) => { setProviderError(formatBackendError(error)); });
+        .catch((error) => { if (isCurrent()) setProviderError(formatBackendError(error)); });
     }, terminalEvent ? 40 : 250);
   }
 
@@ -1667,6 +1674,7 @@ import {
     turnTraces?: GrokProviderSnapshot['turnTraces'];
     runtime?: GrokProviderSnapshot['runtime'];
   }) {
+    if (get(config).connectionType !== 'provider:grok') return;
     const snapshot = grokProviderSnapshot;
     if (!snapshot || event.conversationId !== snapshot.binding.grokSessionId) return;
     const terminalEvent = event.method === 'turn/result'
@@ -1677,16 +1685,22 @@ import {
       if (!terminalEvent) return;
     }
     if (grokProviderRefreshTimer) clearTimeout(grokProviderRefreshTimer);
+    const revision = ++grokProviderRefreshRevision;
+    const { eckyThreadId, grokSessionId } = snapshot.binding;
+    const isCurrent = () => !destroyed && revision === grokProviderRefreshRevision &&
+      get(config).connectionType === 'provider:grok' && get(activeThreadId) === eckyThreadId &&
+      grokProviderSnapshot?.binding.grokSessionId === grokSessionId &&
+      isProviderResultCurrent(grokProviderSnapshot, eckyThreadId);
     grokProviderRefreshTimer = setTimeout(() => {
       grokProviderRefreshTimer = null;
-      const eckyThreadId = snapshot.binding.eckyThreadId;
+      if (!isCurrent()) return;
       void getGrokProvider(eckyThreadId)
         .then((next) => {
-          if (!isProviderResultCurrent(grokProviderSnapshot, eckyThreadId)) return;
+          if (!isCurrent()) return;
           if (next) applyGrokProviderSnapshot(next, true);
           setProviderError(grokProviderError(next));
         })
-        .catch((error) => { setProviderError(formatBackendError(error)); });
+        .catch((error) => { if (isCurrent()) setProviderError(formatBackendError(error)); });
     }, terminalEvent ? 40 : 250);
   }
 
@@ -1695,15 +1709,17 @@ import {
     const messages = activeThread?.messages ?? [];
     if (!threadId || !messages.length) return;
     const persistedIds = new Set(messages.map((message) => message.id));
-    const next = { ...optimisticQueuedAgentMessages };
-    let changed = false;
-    for (const [key, optimistic] of Object.entries(optimisticQueuedAgentMessages)) {
-      if (optimistic.threadId === threadId && persistedIds.has(optimistic.message.id)) {
-        delete next[key];
-        changed = true;
+    untrack(() => {
+      const next = { ...optimisticQueuedAgentMessages };
+      let changed = false;
+      for (const [key, optimistic] of Object.entries(optimisticQueuedAgentMessages)) {
+        if (optimistic.threadId === threadId && persistedIds.has(optimistic.message.id)) {
+          delete next[key];
+          changed = true;
+        }
       }
-    }
-    if (changed) optimisticQueuedAgentMessages = next;
+      if (changed) optimisticQueuedAgentMessages = next;
+    });
   });
   const hasLiveApiConnection = $derived.by(() =>
     hasLiveApiEngineConnection($config.connectionType, selectedEngine),
@@ -1900,6 +1916,7 @@ import {
   const viewerBusyText = $derived<string | null>(viewerBusyState.viewerBusyText);
   let lastViewerBusyTrace = '';
   $effect(() => {
+    if (!import.meta.env.DEV || !(globalThis as any).__ECKY_DEBUG_CAD_FLOW__) return;
     const trace = {
       event: 'viewer.busy',
       at: Date.now(),
@@ -1912,8 +1929,6 @@ import {
     if (signature === lastViewerBusyTrace) return;
     lastViewerBusyTrace = signature;
     console.warn('[CAD_FLOW][viewer.busy]', trace);
-    const flow = ((globalThis as any).__ECKY_CAD_FLOW__ ??= []);
-    flow.push(trace);
   });
 
   const viewportState = $derived.by(() =>
@@ -2384,10 +2399,10 @@ import {
 
   let agentTerminalInput = $state('');
   let agentTerminalSurface = $state<{ focusTerminal: () => void } | null>(null);
-  let lastAgentTerminalFocusKey = $state('');
+  let lastAgentTerminalFocusKey = '';
   let lastFocusedAgentWorkingVersionKey = $state('');
-  let activeMcpMicrowaveKey = $state('');
-  let ownsMcpPhraseLoop = $state(false);
+  let activeMcpMicrowaveKey = '';
+  let ownsMcpPhraseLoop = false;
 
   function captureSessionStateFromBackend(
     state: string,
@@ -4286,10 +4301,10 @@ import {
         ? `__mcp__:${projectedThreadAgentState.sessionId}`
         : '';
     if (activeMcpMicrowaveKey && activeMcpMicrowaveKey !== nextMicrowaveKey) {
-      stopMicrowaveHum(activeMcpMicrowaveKey);
+      untrack(() => stopMicrowaveHum(activeMcpMicrowaveKey));
     }
     if (nextMicrowaveKey && nextMicrowaveKey !== activeMcpMicrowaveKey) {
-      startMicrowaveHum(nextMicrowaveKey, $config, $activeThreadId ?? null);
+      untrack(() => startMicrowaveHum(nextMicrowaveKey, $config, $activeThreadId ?? null));
     }
     activeMcpMicrowaveKey = nextMicrowaveKey;
   });
@@ -4298,13 +4313,13 @@ import {
     const localThinkingActive = ['classifying', 'generating', 'answering'].includes(activeThreadHighestPhase);
     const shouldOwnPhraseLoop = isMcpConnection && activeMcpBusy && !localThinkingActive;
     if (shouldOwnPhraseLoop && !ownsMcpPhraseLoop) {
-      startCookingPhraseLoop();
+      untrack(startCookingPhraseLoop);
       ownsMcpPhraseLoop = true;
       return;
     }
     if (!shouldOwnPhraseLoop && ownsMcpPhraseLoop) {
       if (!localThinkingActive) {
-        stopPhraseLoop();
+        untrack(stopPhraseLoop);
       }
       ownsMcpPhraseLoop = false;
     }
@@ -4630,15 +4645,16 @@ import {
       agentActivityIngestionStore,
       {
         onRecoveryError: (recoveryError) => {
-          session.setError(`Agent activity recovery failed: ${formatBackendError(recoveryError)}`);
+          if (!destroyed) session.setError(`Agent activity recovery failed: ${formatBackendError(recoveryError)}`);
         },
       },
     )
       .then((connection) => {
+        if (destroyed) return connection.disconnect();
         agentActivityConnection = connection;
       })
       .catch((connectionError) => {
-        session.setError(`Agent activity subscription failed: ${formatBackendError(connectionError)}`);
+        if (!destroyed) session.setError(`Agent activity subscription failed: ${formatBackendError(connectionError)}`);
       });
 
     agentNotificationProjectionDisconnect = agentActivityIngestionStore.subscribe((events) => {
@@ -4666,10 +4682,36 @@ import {
 
     const noopUnlisten = Promise.resolve(() => {});
     const canListenToTauri = hasTauriIpc();
+    let folderActivityTimer: ReturnType<typeof setTimeout> | undefined;
+    let folderActivityInFlight = false;
+    let folderActivityRequested = false;
+    let folderRenderActive = false;
+
+    function refreshFolderActivity() {
+      if (destroyed) return;
+      if (folderActivityInFlight) {
+        folderActivityRequested = true;
+        return;
+      }
+      clearTimeout(folderActivityTimer);
+      folderActivityInFlight = true;
+      void reconcileProjectFolderRenderActivity().then((active) => {
+        folderActivityInFlight = false;
+        if (destroyed) return;
+        folderRenderActive = active ?? folderRenderActive;
+        if (folderActivityRequested) {
+          folderActivityRequested = false;
+          refreshFolderActivity();
+        } else if (folderRenderActive) {
+          folderActivityTimer = setTimeout(refreshFolderActivity, 250);
+        }
+      });
+    }
 
     const unlistenGeometryRender = canListenToTauri
       ? listen<GeometryRenderActivityEvent>('geometry-render-activity', (event) => {
           geometryRenderActiveCount = Math.max(0, Number(event.payload.activeCount) || 0);
+          refreshFolderActivity();
         })
       : noopUnlisten;
 
@@ -4732,26 +4774,22 @@ import {
         await refreshHistory();
       }
     }) : noopUnlisten;
-    const unlistenProjectFolderSync = canListenToTauri ? (async () => {
-      const unlistenSync = await listen<ProjectFolderWatchEvent[]>(
+    const unlistenProjectFolderSync = canListenToTauri
+      ? listen<ProjectFolderWatchEvent[]>(
         'project-folder-sync',
         (event) => {
+          if (destroyed) return;
           const latest = selectProjectFolderWatchEvent(event.payload, get(activeThreadId) ?? null);
           if (latest) {
             applyProjectFolderWatchEvent(latest);
             void refreshOpenCodeModalHead(latest.threadId);
           }
+          refreshFolderActivity();
         },
-      );
-      await reconcileProjectFolderRenderActivity();
-      const activityPollTimer = window.setInterval(() => {
-        void reconcileProjectFolderRenderActivity();
-      }, 250);
-      return () => {
-        window.clearInterval(activityPollTimer);
-        unlistenSync();
-      };
-    })() : noopUnlisten;
+      ).then((unlistenSync) => {
+        refreshFolderActivity();
+        return unlistenSync;
+      }) : noopUnlisten;
     const applyDraftPreview = (preview: AgentDraftPreviewUpdatedEvent) => {
         const isActivePreview = shouldApplyDraftPreviewToWorkspace({
           activeThreadId: get(activeThreadId),
@@ -4955,7 +4993,7 @@ import {
       await loadCampaignRuns();
       if (canListenToTauri) {
         const recovery = await getWebContentRecoveryState().catch(() => null);
-        if (recovery?.rawError) {
+        if (!destroyed && recovery?.rawError) {
           session.setError(
             `WebContent ${recovery.blocked ? 'recovery stopped' : 'recovered'}: ${recovery.rawError}`,
           );
@@ -4968,6 +5006,10 @@ import {
       }
     })();
     return () => {
+      destroyed = true;
+      clearTimeout(folderActivityTimer);
+      if (idleTimeout) clearTimeout(idleTimeout);
+      if (genieErrorReactionTimer) clearTimeout(genieErrorReactionTimer);
       teardownWindowStore();
       removeLinkRouting();
       resetAgentTerminalStore();
@@ -5828,7 +5870,7 @@ import {
     if (!terminalWindowState.visible) {
       agyVoiceWindowThreadId = null;
     } else if (!visibleAgentTerminal || agyVoiceWindowThreadId !== (visibleAgyVoice?.eckyThreadId ?? null)) {
-      closeWindowStore('terminal');
+      untrack(() => closeWindowStore('terminal'));
     }
   });
 
@@ -5842,7 +5884,7 @@ import {
     const terminal = activeAgyVoiceTerminal;
     if (terminal && (terminal.active || agentTerminalSessionKey(terminal) !== request.previousTerminalKey)) {
       agyVoiceOpenRequest = null;
-      openCurrentTerminal();
+      untrack(openCurrentTerminal);
     } else if (activeAgyVoice && agyVoiceRevision !== request.revision && !activeAgyVoice.terminalId &&
       (activeAgyVoice.phase === 'closed' || activeAgyVoice.phase === 'error')) {
       agyVoiceOpenRequest = null;
@@ -6899,6 +6941,7 @@ ${detail}`,
       <div class="window-scroll-container">
         <ConfigPanel
           bind:config={$config}
+          visible={settingsWindowState.visible}
           availableModels={$availableModels}
           isLoadingModels={$isLoadingModels}
           runtimeCapabilities={$runtimeCapabilities}

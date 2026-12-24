@@ -8,8 +8,8 @@
 // Serves /docs/ exactly as nginx does in production.
 
 import { createServer } from 'node:http';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, promises as fs } from 'node:fs';
+import { extname, isAbsolute, join, relative, sep } from 'node:path';
 
 const port = Number(process.env.DOCS_E2E_PORT ?? 4245);
 const root = process.cwd();
@@ -44,6 +44,7 @@ function stage() {
 }
 
 stage();
+const canonicalRoot = await fs.realpath(wwwRoot);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -58,23 +59,50 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
 };
 
-const server = createServer((req, res) => {
-  const urlPath = decodeURIComponent(new URL(req.url, `http://localhost`).pathname);
-  let filePath = normalize(join(wwwRoot, urlPath));
-  if (!filePath.startsWith(wwwRoot)) {
+function isOutsideDirectory(directory, filePath) {
+  const subpath = relative(directory, filePath);
+  return subpath === '..' || subpath.startsWith(`..${sep}`) || isAbsolute(subpath);
+}
+
+const server = createServer(async (req, res) => {
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent((req.url ?? '').split('?')[0]);
+  } catch {
+    res.writeHead(400).end('invalid path');
+    return;
+  }
+  if (!urlPath.startsWith('/') || urlPath.includes('\0') || urlPath.includes('\\')) {
+    res.writeHead(400).end('invalid path');
+    return;
+  }
+  const filePath = join(wwwRoot, urlPath, urlPath.endsWith('/') ? 'index.html' : '');
+  if (isOutsideDirectory(wwwRoot, filePath)) {
     res.writeHead(403).end('forbidden');
     return;
   }
-  if (urlPath.endsWith('/')) filePath = join(filePath, 'index.html');
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-    res.writeHead(404).end('not found');
-    return;
+  try {
+    const canonicalFile = await fs.realpath(filePath);
+    if (isOutsideDirectory(canonicalRoot, canonicalFile)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    if (!(await fs.stat(canonicalFile)).isFile()) {
+      res.writeHead(404).end('not found');
+      return;
+    }
+    const body = await fs.readFile(canonicalFile);
+    const mime = MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+    res.writeHead(200, { 'content-type': mime }).end(body);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      res.writeHead(404).end('not found');
+    } else {
+      res.writeHead(500).end('could not read file');
+    }
   }
-  const mime = MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
-  res.writeHead(200, { 'content-type': mime });
-  res.end(readFileSync(filePath));
 });
 
-server.listen(port, () => {
-  console.log(`[docs-serve] serving http://localhost:${port}/docs/`);
+server.listen(port, '127.0.0.1', () => {
+  console.log(`[docs-serve] serving http://127.0.0.1:${server.address().port}/docs/`);
 });

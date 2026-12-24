@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { EditorState } from '@codemirror/state';
+  import { Compartment, EditorState } from '@codemirror/state';
   import { EditorView, basicSetup } from 'codemirror';
   import { python } from '@codemirror/lang-python';
   import { oneDark } from '@codemirror/theme-one-dark';
@@ -24,20 +24,25 @@
 
   let editorContainer: HTMLDivElement;
   let view: EditorView | null = null;
-  let activeSourceLanguage = $state<string | null>(null);
-  let activeReadOnly = $state(false);
+  const language = new Compartment();
+  const editability = new Compartment();
 
-  function editorExtensions(currentSourceLanguage: string | null) {
+  function languageExtension(source: string | null) {
+    if (usesPythonEditorMode(source)) return python();
+    if (source === 'ecky') return eckyLanguageSupport();
+    return [];
+  }
+
+  function editabilityExtensions(readonly: boolean) {
+    return [EditorState.readOnly.of(readonly), EditorView.editable.of(!readonly)];
+  }
+
+  function editorExtensions() {
     return [
       basicSetup,
-      ...(usesPythonEditorMode(currentSourceLanguage)
-        ? [python()]
-        : currentSourceLanguage === 'ecky'
-          ? [eckyLanguageSupport()]
-          : []),
+      language.of(languageExtension(sourceLanguage)),
+      editability.of(editabilityExtensions(readOnly)),
       oneDark,
-      EditorState.readOnly.of(readOnly),
-      EditorView.editable.of(!readOnly),
       EditorView.updateListener.of((update: ViewUpdate) => {
         if (update.docChanged) {
           const newCode = update.state.doc.toString();
@@ -69,11 +74,9 @@
   }
 
   onMount(() => {
-    activeSourceLanguage = sourceLanguage;
-    activeReadOnly = readOnly;
-    let startState = EditorState.create({
+    const startState = EditorState.create({
       doc: code,
-      extensions: editorExtensions(sourceLanguage),
+      extensions: editorExtensions(),
     });
 
     view = new EditorView({
@@ -115,25 +118,20 @@
   });
 
   $effect(() => {
-    if (!view || (activeSourceLanguage === sourceLanguage && activeReadOnly === readOnly)) return;
-    activeSourceLanguage = sourceLanguage;
-    activeReadOnly = readOnly;
-    view.setState(
-      EditorState.create({
-        doc: code,
-        extensions: editorExtensions(sourceLanguage),
-      }),
-    );
-    focusHighlightedLine();
+    view?.dispatch({ effects: language.reconfigure(languageExtension(sourceLanguage)) });
+  });
+
+  $effect(() => {
+    view?.dispatch({ effects: editability.reconfigure(editabilityExtensions(readOnly)) });
   });
 </script>
 
-<div class="code-container">
+<div class="code-panel code-container">
   <div class="code-editor" bind:this={editorContainer}></div>
 </div>
 
 <style>
-  .code-container {
+  .code-panel {
     height: 100%;
     width: 100%;
     background: var(--bg-100);
@@ -148,67 +146,67 @@
     overflow: hidden;
   }
 
-  :global(.cm-editor) {
+  .code-panel :global(.cm-editor) {
     height: 100%;
     outline: none !important;
   }
 
-  :global(.cm-editor .cm-ecky-comment) {
+  .code-panel :global(.cm-editor .cm-ecky-comment) {
     color: #6e7b95 !important;
   }
 
-  :global(.cm-editor .cm-ecky-keyword) {
+  .code-panel :global(.cm-editor .cm-ecky-keyword) {
     color: #d4a04f !important;
     font-weight: 700 !important;
   }
 
-  :global(.cm-editor .cm-ecky-number) {
+  .code-panel :global(.cm-editor .cm-ecky-number) {
     color: #7db2d7 !important;
   }
 
-  :global(.cm-editor .cm-ecky-string) {
+  .code-panel :global(.cm-editor .cm-ecky-string) {
     color: #8ebf86 !important;
   }
 
-  :global(.cm-editor .cm-ecky-atom) {
+  .code-panel :global(.cm-editor .cm-ecky-atom) {
     color: #cf8d5a !important;
   }
 
-  :global(.cm-editor .cm-ecky-symbol) {
+  .code-panel :global(.cm-editor .cm-ecky-symbol) {
     color: #d7deea !important;
   }
 
-  :global(.cm-editor .cm-ecky-kind) {
+  .code-panel :global(.cm-editor .cm-ecky-kind) {
     color: #d98f70 !important;
     font-weight: 700 !important;
   }
 
-  :global(.cm-editor .cm-ecky-op) {
+  .code-panel :global(.cm-editor .cm-ecky-op) {
     color: #62b6ab !important;
   }
 
-  :global(.cm-editor .cm-ecky-helper) {
+  .code-panel :global(.cm-editor .cm-ecky-helper) {
     color: #a98fd1 !important;
   }
 
-  :global(.cm-editor .cm-ecky-name) {
+  .code-panel :global(.cm-editor .cm-ecky-name) {
     color: #f0d49a !important;
     font-weight: 700 !important;
   }
 
-  :global(.cm-editor .cm-ecky-call) {
+  .code-panel :global(.cm-editor .cm-ecky-call) {
     color: #e2c089 !important;
   }
 
-  :global(.cm-editor .cm-ecky-paren-1) {
+  .code-panel :global(.cm-editor .cm-ecky-paren-1) {
     color: #8a93ad !important;
   }
 
-  :global(.cm-editor .cm-ecky-paren-2) {
+  .code-panel :global(.cm-editor .cm-ecky-paren-2) {
     color: #7fa3a0 !important;
   }
 
-  :global(.cm-editor .cm-ecky-paren-3) {
+  .code-panel :global(.cm-editor .cm-ecky-paren-3) {
     color: #9d8fbd !important;
   }
 </style>

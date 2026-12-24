@@ -607,6 +607,7 @@
   }
 
   onMount(() => {
+    let destroyed = false;
     let unlisten: (() => void) | null = null;
     const tauriBridge = typeof window !== 'undefined' ? (window as TauriBridgeWindow).__TAURI_INTERNALS__ : null;
     const hasTauriWindow = tauriBridge && typeof tauriBridge.metadata === 'object';
@@ -617,6 +618,7 @@
     try {
       getCurrentWindow()
         .onDragDropEvent((event) => {
+          if (destroyed) return;
           if (event.payload.type === 'enter' || event.payload.type === 'over') {
             isDragging = true;
           } else if (event.payload.type === 'drop') {
@@ -627,7 +629,8 @@
           }
         })
         .then((cleanup) => {
-          unlisten = cleanup;
+          if (destroyed) cleanup();
+          else unlisten = cleanup;
         })
         .catch((e: unknown) => {
           console.error('Failed to wire Tauri drag-drop listener:', e);
@@ -637,6 +640,7 @@
     }
 
     return () => {
+      destroyed = true;
       flushPendingPromptDraft();
       unlisten?.();
     };

@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { workingCopy } from '../stores/workingCopy';
 import { activeThreadIdStore as activeThreadId, activeVersionId, config } from '../stores/domainState';
 import { createNewThread, rememberCommittedVersionMessage } from '../stores/history';
-import { requestQueue } from '../stores/requestQueue';
+import { activeRequestCount, requestQueue } from '../stores/requestQueue';
 import { session, syncSessionPhaseFromQueue } from '../stores/sessionStore';
 import { paramPanelState } from '../stores/paramPanelState';
 import { ensureContext, startRequestHum, stopRequestHum } from '../audio/microwave';
@@ -355,7 +355,7 @@ export async function handleGenerate(initialPrompt: string, attachments: Attachm
     stopRequestHumFor(requestId, false, currentConfig, threadId);
     syncSessionPhaseFromQueue();
   }).finally(() => {
-    stopPhraseLoop();
+    if (get(activeRequestCount) === 0) stopPhraseLoop();
   });
   return requestId;
 }

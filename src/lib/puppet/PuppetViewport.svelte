@@ -19,6 +19,8 @@
   let activeMixer: THREE.AnimationMixer | null = null;
   let status = $state('No preview');
   let disposed = false;
+  let draw: (() => void) | null = null;
+  let animationFrameId: number | undefined;
   const previewSource = $derived(path);
   const previewRefresh = $derived(refreshToken);
 
@@ -41,6 +43,19 @@
     mixer?.stopAllAction();
     root?.updateMatrixWorld(true);
   }
+
+  function markDirty() {
+    if (disposed || animationFrameId !== undefined || !draw) return;
+    animationFrameId = requestAnimationFrame(draw);
+  }
+
+  $effect(() => {
+    if (!ready) return;
+    void playing;
+    void selected?.id;
+    markDirty();
+  });
+
   $effect(() => {
     if (!ready || !previewSource) return;
     const source = previewSource;
@@ -64,6 +79,7 @@
         controls.target.copy(center); controls.update();
         marker.scale.setScalar(size * 0.012); axes.scale.setScalar(size * 0.15);
         root.userData.clips = gltf.animations;
+        markDirty();
         status = 'Preview ready'; onready(true);
       }, undefined, error => {
         if (disposed || token !== generation) return;
@@ -80,6 +96,7 @@
       scene = new THREE.Scene(); scene.background = new THREE.Color('#10151d');
       camera = new THREE.PerspectiveCamera(42, 1, 0.0001, 100);
       controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+      controls.addEventListener('change', markDirty);
       scene.add(new THREE.HemisphereLight(0xffffff, 0x34303a, 2));
       const light = new THREE.DirectionalLight(0xffffff, 3); light.position.set(2, 4, 3); scene.add(light);
       marker = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial({ color: 0xe3aa69, depthTest: false }));
@@ -88,22 +105,35 @@
       container.appendChild(renderer.domElement);
       const resize = new ResizeObserver(() => {
         const { width, height } = container.getBoundingClientRect();
-        if (width && height) { renderer.setSize(width, height); camera.aspect = width/height; camera.updateProjectionMatrix(); }
+        if (width && height) {
+          renderer.setSize(width, height); camera.aspect = width/height; camera.updateProjectionMatrix();
+          markDirty();
+        }
       }); resize.observe(container);
       const clock = new THREE.Clock(); let wasPlaying = false;
-      renderer.setAnimationLoop(() => {
+      draw = () => {
+        animationFrameId = undefined;
         const delta = Math.min(clock.getDelta(), 0.1);
+        const clips = (root?.userData.clips ?? []) as THREE.AnimationClip[];
+        const animating = playing && clips.length > 0;
         if (root && mixer) {
-          if (playing && (!wasPlaying || activeMixer !== mixer)) for (const clip of root.userData.clips ?? []) mixer.clipAction(clip).reset().play();
+          if (animating && (!wasPlaying || activeMixer !== mixer)) for (const clip of clips) mixer.clipAction(clip).reset().play();
           if (!playing && wasPlaying) neutralPose();
-          if (playing) mixer.update(delta);
+          if (animating) mixer.update(delta);
         }
-        wasPlaying = playing; activeMixer = mixer;
+        wasPlaying = animating; activeMixer = mixer;
         const joint = selected ? root?.getObjectByName(`joint_${selected.id}`) : null;
         marker.visible = axes.visible = Boolean(joint);
         if (joint) { joint.getWorldPosition(marker.position); axes.position.copy(marker.position); joint.getWorldQuaternion(axes.quaternion); }
-        controls.update(); renderer.render(scene, camera);
-      });
+        controls.update();
+        renderer.render(scene, camera);
+        if (animating) markDirty();
+        if (animationFrameId === undefined) {
+          clock.stop();
+          clock.autoStart = true;
+        }
+      };
+      markDirty();
       let down = new THREE.Vector2();
       const pointerDown = (event: PointerEvent) => { down.set(event.clientX, event.clientY); };
       const pointerUp = (event: PointerEvent) => {
@@ -125,9 +155,12 @@
       renderer.domElement.addEventListener('pointerup', pointerUp);
       ready = true;
       return () => {
-        disposed = true; generation++; resize.disconnect(); renderer.setAnimationLoop(null);
+        disposed = true; generation++; resize.disconnect();
+        if (animationFrameId !== undefined) cancelAnimationFrame(animationFrameId);
+        draw = null;
+        controls.removeEventListener('change', markDirty);
         renderer.domElement.removeEventListener('pointerdown', pointerDown); renderer.domElement.removeEventListener('pointerup', pointerUp);
-        controls.dispose(); if (root) disposeObject(root); marker.geometry.dispose(); (marker.material as THREE.Material).dispose(); axes.dispose(); renderer.dispose(); renderer.domElement.remove();
+        controls.dispose(); if (root) disposeObject(root); marker.geometry.dispose(); (marker.material as THREE.Material).dispose(); axes.dispose(); renderer.dispose(); renderer.forceContextLoss?.(); renderer.domElement.remove();
       };
     } catch (error) { onerror(`3D preview unavailable: ${error instanceof Error ? error.message : String(error)}`); }
   });
