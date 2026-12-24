@@ -2481,6 +2481,7 @@ fn artifact_dir(
     source_kind: ModelSourceKind,
     model_id: &str,
 ) -> AppResult<PathBuf> {
+    crate::model_runtime::validate_model_id(model_id)?;
     let root = runtime_cache_dir(app)?;
     Ok(root.join(source_kind_dir_name(source_kind)).join(model_id))
 }

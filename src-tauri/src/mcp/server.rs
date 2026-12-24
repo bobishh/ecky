@@ -888,17 +888,35 @@ fn negotiated_protocol_version(requested: Option<&str>) -> &'static str {
     }
 }
 
+#[test]
+fn mcp_browser_origin_allowlist_is_exact() {
+    for origin in [
+        "tauri://localhost",
+        "https://tauri.localhost",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ] {
+        assert!(allowed_origin(origin), "{origin}");
+    }
+    for origin in [
+        "http://localhost:9999",
+        "http://127.0.0.1:5174",
+        "http://localhost.evil:5173",
+        "null",
+    ] {
+        assert!(!allowed_origin(origin), "{origin}");
+    }
+    assert!(validate_origin(&HeaderMap::new()).is_none());
+}
+
 fn allowed_origin(origin: &str) -> bool {
-    let normalized = origin.trim().to_ascii_lowercase();
-    if normalized == "tauri://localhost" {
-        return true;
-    }
-    for prefix in ["http://127.0.0.1:", "http://localhost:"] {
-        if let Some(port) = normalized.strip_prefix(prefix) {
-            return !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit());
-        }
-    }
-    false
+    matches!(
+        origin.trim().to_ascii_lowercase().as_str(),
+        "tauri://localhost"
+            | "https://tauri.localhost"
+            | "http://localhost:5173"
+            | "http://127.0.0.1:5173"
+    )
 }
 
 fn validate_origin(headers: &HeaderMap) -> Option<Response> {
@@ -1068,7 +1086,11 @@ fn validate_modern_request(
     Ok(ModernRequestMetadata { client_name })
 }
 
-async fn create_session(state: &AppState, host_label: String, client_kind: String) -> String {
+async fn create_session(
+    state: &AppState,
+    host_label: String,
+    client_kind: String,
+) -> AppResult<String> {
     let session_id = format!("mcp-http-{}", Uuid::new_v4());
     state
         .mcp_session_registry
@@ -1076,8 +1098,8 @@ async fn create_session(state: &AppState, host_label: String, client_kind: Strin
             session_id.clone(),
             McpSessionState::new(client_kind, host_label),
         )
-        .await;
-    session_id
+        .await?;
+    Ok(session_id)
 }
 
 fn encode_query_value(value: &str) -> String {
@@ -1403,7 +1425,7 @@ async fn resolve_modern_context(
                 metadata.client_name.clone(),
             ),
         )
-        .await;
+        .await?;
     Ok(context_id)
 }
 
@@ -5039,12 +5061,31 @@ pub async fn serve_http_on_port(
     result.map_err(io::Error::other)
 }
 
+fn valid_codex_hook_token(expected: &str, received: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let expected_hash = Sha256::digest(expected.as_bytes());
+    let received_hash = Sha256::digest(received.as_bytes());
+    let difference = expected_hash
+        .iter()
+        .zip(received_hash)
+        .fold(0u8, |difference, (a, b)| difference | (a ^ b));
+    !expected.is_empty() && difference == 0
+}
+
+#[test]
+fn codex_hook_token_rejects_empty_and_incorrect_tokens() {
+    assert!(!valid_codex_hook_token("", ""));
+    assert!(!valid_codex_hook_token("expected", "expect"));
+    assert!(!valid_codex_hook_token("expected", "wrongkey"));
+    assert!(valid_codex_hook_token("expected", "expected"));
+}
+
 async fn handle_codex_pre_tool_hook(
     State(server): State<HttpServerState>,
     Path(token): Path<String>,
     Json(payload): Json<Value>,
 ) -> Json<Value> {
-    if server.codex_hook_token != token {
+    if !valid_codex_hook_token(&server.codex_hook_token, &token) {
         return Json(json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -5412,7 +5453,13 @@ async fn handle_http_post(
         } else {
             "mcp-http".to_string()
         };
-        let session_id = create_session(&server.state, host_label, client_kind).await;
+        let session_id = match create_session(&server.state, host_label, client_kind).await {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                let payload = json_rpc_error(req.id, -32000, error.message);
+                return json_http_response(StatusCode::SERVICE_UNAVAILABLE, &payload, None);
+            }
+        };
         if let Err(error) = prebind_provider_session(
             &server.state,
             &session_id,
@@ -5463,17 +5510,18 @@ async fn handle_http_post(
     if get_session(&server.state, &session_id).await.is_none() {
         // Auto-resurrect: server may have restarted and lost in-memory session state.
         // Re-create the session so the client can continue without re-initializing.
-        let mut sessions = server
+        if let Err(error) = server
             .state
             .mcp_session_registry
-            .with_sessions()
-            .lock()
-            .await;
-        sessions.insert(
-            session_id.clone(),
-            McpSessionState::new("mcp-http".to_string(), String::new()),
-        );
-        drop(sessions);
+            .insert(
+                session_id.clone(),
+                McpSessionState::new("mcp-http".to_string(), String::new()),
+            )
+            .await
+        {
+            let payload = json_rpc_error(req.id, -32000, error.message);
+            return json_http_response(StatusCode::SERVICE_UNAVAILABLE, &payload, None);
+        }
         if let Err(error) = prebind_provider_session(
             &server.state,
             &session_id,
@@ -6410,16 +6458,23 @@ async fn dispatch_tool_call(
         "freecad_library_search" => {
             let req_args: FreecadLibrarySearchRequest =
                 serde_json::from_value(args).map_err(|e| AppError::validation(e.to_string()))?;
-            let response = crate::freecad_library::search_freecad_library(
-                &req_args,
-                &config.freecad_library_roots,
-            )?;
+            let roots = config.freecad_library_roots.clone();
+            let response = tokio::task::spawn_blocking(move || {
+                crate::freecad_library::search_freecad_library(&req_args, &roots)
+            })
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("FreeCAD library search task failed: {error}"))
+            })??;
             Ok((serde_json::to_value(response).unwrap(), None))
         }
         "freecad_library_import" => {
             let req_args: FreecadLibraryImportRequest =
                 serde_json::from_value(args).map_err(|e| AppError::validation(e.to_string()))?;
-            let import_path = crate::freecad_library::import_path_from_request(&req_args)?;
+            let import_path = crate::freecad_library::import_path_from_request(
+                &req_args,
+                &config.freecad_library_roots,
+            )?;
             let source_path = import_path
                 .to_str()
                 .ok_or_else(|| AppError::internal("Invalid FreeCAD library import path."))?;
@@ -6439,8 +6494,9 @@ async fn dispatch_tool_call(
             }
             let _guard = server.state.acquire_geometry_render().await;
             if matches!(extension.as_str(), "stl" | "obj" | "3mf") {
-                let bundle = crate::freecad_library::import_mesh_from_request(
-                    &req_args,
+                let bundle = crate::freecad_library::import_library_mesh(
+                    &import_path,
+                    &req_args.item.name,
                     server.app.as_ref(),
                 )?;
                 let manifest = crate::model_runtime::read_model_manifest(
@@ -11160,7 +11216,7 @@ mod tests {
             offset: 0,
             include_architecture: false,
         };
-        let item = crate::freecad_library::search_freecad_library(&search, &[])
+        let item = crate::freecad_library::search_freecad_library(&search, &search.roots)
             .unwrap()
             .remove(0);
         let request = FreecadLibraryImportRequest {
@@ -11171,7 +11227,11 @@ mod tests {
         let resolver = TestPathResolver {
             root: app_root.clone(),
         };
-        let bundle = crate::freecad_library::import_mesh_from_request(&request, &resolver).unwrap();
+        let path =
+            crate::freecad_library::import_path_from_request(&request, &search.roots).unwrap();
+        let bundle =
+            crate::freecad_library::import_library_mesh(&path, &request.item.name, &resolver)
+                .unwrap();
         let manifest =
             crate::model_runtime::read_model_manifest(&resolver, &bundle.model_id).unwrap();
 

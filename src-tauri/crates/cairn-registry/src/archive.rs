@@ -71,6 +71,10 @@ pub fn valid_digest(value: &str) -> bool {
 }
 
 fn entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    entries_with_limit(bytes, MAX_EXPANDED_BYTES)
+}
+
+fn entries_with_limit(bytes: &[u8], limit: u64) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     if zip.len() > MAX_ENTRIES {
         return Err("Archive contains too many entries".into());
@@ -89,7 +93,8 @@ fn entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
             return Err(format!("Unsafe archive path: {path}"));
         }
         let mode = file.unix_mode().unwrap_or(0) & 0o170000;
-        if !matches!(mode, 0 | 0o100000 | 0o040000) {
+        let expected_mode = if file.is_dir() { 0o040000 } else { 0o100000 };
+        if mode != 0 && mode != expected_mode {
             return Err(format!("Archive entry is not a regular file: {path}"));
         }
         if file.is_dir() {
@@ -98,19 +103,16 @@ fn entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
         if path.split('/').any(str::is_empty) {
             return Err(format!("Noncanonical archive path: {path}"));
         }
-        expanded = expanded
-            .checked_add(file.size())
-            .ok_or("Expanded archive size overflow")?;
-        if expanded > MAX_EXPANDED_BYTES {
-            return Err("Expanded archive exceeds 128 MiB".into());
-        }
+        let remaining = limit - expanded;
         let mut body = Vec::new();
-        file.take(MAX_EXPANDED_BYTES + 1)
+        file.take(remaining + 1)
             .read_to_end(&mut body)
             .map_err(|e| e.to_string())?;
-        if body.len() as u64 > MAX_EXPANDED_BYTES {
-            return Err("Expanded entry exceeds limit".into());
+        let size = body.len() as u64;
+        if size > remaining {
+            return Err("Expanded archive exceeds 128 MiB".into());
         }
+        expanded += size;
         if result.insert(path.clone(), body).is_some() {
             return Err(format!("Duplicate archive path: {path}"));
         }
@@ -248,14 +250,22 @@ pub(crate) fn component_source(bytes: &[u8], component_id: &str) -> Result<Optio
         )
         .map_err(|error| error.to_string())?;
     let mut zip = zip::ZipArchive::new(Cursor::new(payload)).map_err(|error| error.to_string())?;
+    if zip.len() > MAX_ENTRIES {
+        return Err("Archive contains too many entries".into());
+    }
     let manifest: Value = {
         let file = zip
             .by_name("ecky-package.json")
             .map_err(|error| error.to_string())?;
-        if file.size() > 2 * 1024 * 1024 {
+        let mut bytes = Vec::new();
+        let limit = 2 * 1024 * 1024;
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > limit {
             return Err("Manifest exceeds inspector limit".into());
         }
-        serde_json::from_reader(file).map_err(|error| error.to_string())?
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?
     };
     let export = manifest["components"]
         .as_array()
@@ -274,12 +284,40 @@ pub(crate) fn component_source(bytes: &[u8], component_id: &str) -> Result<Optio
     {
         return Ok(None);
     }
-    let mut file = zip.by_name(path).map_err(|error| error.to_string())?;
-    if file.size() > 512 * 1024 {
+    let file = zip.by_name(path).map_err(|error| error.to_string())?;
+    let limit = 512 * 1024;
+    let mut source = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut source)
+        .map_err(|error| error.to_string())?;
+    if source.len() as u64 > limit {
         return Ok(None);
     }
-    let mut source = String::new();
-    file.read_to_string(&mut source)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(source))
+    String::from_utf8(source)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn archive_limit_applies_to_cumulative_decompressed_entry_bodies() {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["first", "second"] {
+            archive
+                .start_file(
+                    name,
+                    zip::write::FileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            archive.write_all(b"four").unwrap();
+        }
+        let bytes = archive.finish().unwrap().into_inner();
+        assert!(entries_with_limit(&bytes, 7).is_err());
+        assert_eq!(entries_with_limit(&bytes, 8).unwrap().len(), 2);
+    }
 }

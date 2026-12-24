@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -40,7 +40,6 @@ const SOURCE_FILE_NAME: &str = "source.ecky";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const MODEL_STL_FILE_NAME: &str = "model.stl";
 const STEP_FILE_NAME: &str = "model.step";
-const DIRECT_OCCT_TEXT_FONT_ENV: &str = "ECKYCAD_FONT_PATH";
 const DIRECT_OCCT_HOT_CACHE_CAPACITY: usize = 2;
 /// Resident on-disk artifact bytes the process-hot Direct OCCT cache may hold
 /// before byte-budgeted LRU eviction drops entries. This is a secondary bound
@@ -2643,35 +2642,26 @@ fn normalized_cad_text_font_path(cad_text_font_path: Option<&str>) -> Option<&st
         .filter(|cad_text_font_path| !cad_text_font_path.is_empty())
 }
 
-fn direct_occt_text_font_env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+thread_local! {
+    static DIRECT_OCCT_TEXT_FONT_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-struct DirectOcctTextFontEnvGuard {
-    previous: Option<OsString>,
+pub(super) fn direct_occt_text_font_path() -> Option<PathBuf> {
+    DIRECT_OCCT_TEXT_FONT_OVERRIDE
+        .with(|font| font.borrow().clone())
+        .or_else(|| {
+            std::env::var_os("ECKY_CAD_TEXT_FONT_PATH")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::var_os("ECKYCAD_FONT_PATH").map(PathBuf::from))
 }
 
-impl DirectOcctTextFontEnvGuard {
-    fn install(cad_text_font_path: &str) -> Self {
-        let previous = std::env::var_os(DIRECT_OCCT_TEXT_FONT_ENV);
-        unsafe {
-            std::env::set_var(DIRECT_OCCT_TEXT_FONT_ENV, cad_text_font_path);
-        }
-        Self { previous }
-    }
-}
+struct DirectOcctTextFontGuard(Option<PathBuf>);
 
-impl Drop for DirectOcctTextFontEnvGuard {
+impl Drop for DirectOcctTextFontGuard {
     fn drop(&mut self) {
-        match &self.previous {
-            Some(previous) => unsafe {
-                std::env::set_var(DIRECT_OCCT_TEXT_FONT_ENV, previous);
-            },
-            None => unsafe {
-                std::env::remove_var(DIRECT_OCCT_TEXT_FONT_ENV);
-            },
-        }
+        DIRECT_OCCT_TEXT_FONT_OVERRIDE.with(|font| font.replace(self.0.take()));
     }
 }
 
@@ -2682,9 +2672,39 @@ pub(crate) fn with_direct_occt_text_font_path<T>(
     let Some(cad_text_font_path) = normalized_cad_text_font_path(cad_text_font_path) else {
         return run();
     };
-    let _env_lock = direct_occt_text_font_env_lock().lock().unwrap();
-    let _env_guard = DirectOcctTextFontEnvGuard::install(cad_text_font_path);
+    let previous = DIRECT_OCCT_TEXT_FONT_OVERRIDE
+        .with(|font| font.replace(Some(PathBuf::from(cad_text_font_path))));
+    let _guard = DirectOcctTextFontGuard(previous);
     run()
+}
+
+#[test]
+fn direct_occt_font_override_is_thread_local_and_scoped() {
+    let fallback = direct_occt_text_font_path();
+    with_direct_occt_text_font_path(Some("outer.ttf"), || {
+        assert_eq!(
+            direct_occt_text_font_path().as_deref(),
+            Some(Path::new("outer.ttf"))
+        );
+        let other_thread = std::thread::spawn(direct_occt_text_font_path)
+            .join()
+            .unwrap();
+        assert_eq!(other_thread, fallback);
+        with_direct_occt_text_font_path(Some("inner.ttf"), || {
+            assert_eq!(
+                direct_occt_text_font_path().as_deref(),
+                Some(Path::new("inner.ttf"))
+            );
+            Ok(())
+        })?;
+        assert_eq!(
+            direct_occt_text_font_path().as_deref(),
+            Some(Path::new("outer.ttf"))
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(direct_occt_text_font_path(), fallback);
 }
 
 fn direct_occt_source_stable_node_key(source_identity: &str, part: &CorePart) -> Option<String> {

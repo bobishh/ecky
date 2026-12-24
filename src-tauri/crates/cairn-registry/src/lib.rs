@@ -15,6 +15,7 @@ use axum::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -59,13 +60,13 @@ impl Registry {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .unwrap_or("");
-        // Compare all bytes for equal-length tokens; no credential appears in error responses or logs.
-        let diff = received
-            .as_bytes()
+        let received_hash = Sha256::digest(received.as_bytes());
+        let expected_hash = Sha256::digest(self.token.as_bytes());
+        let diff = received_hash
             .iter()
-            .zip(self.token.as_bytes())
+            .zip(expected_hash)
             .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-        if received.len() != self.token.len() || diff != 0 {
+        if self.token.is_empty() || diff != 0 {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
                 "Valid publish credential required".into(),

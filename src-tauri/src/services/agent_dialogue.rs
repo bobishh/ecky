@@ -313,7 +313,8 @@ mod tests {
                     updated_at: 0,
                 },
             )
-            .await;
+            .await
+            .unwrap();
 
         let target = resolve_session_thread_target(&state, "session-1")
             .await
@@ -354,7 +355,8 @@ mod tests {
                     updated_at: 0,
                 },
             )
-            .await;
+            .await
+            .unwrap();
 
         let target = resolve_session_thread_target(&state, "session-1")
             .await

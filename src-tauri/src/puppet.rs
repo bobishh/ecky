@@ -869,39 +869,44 @@ pub fn save(store: &Path, document: &PuppetDocument, path: &Path) -> Result<()> 
         &archive.finish().map_err(|e| e.to_string())?.into_inner(),
     )
 }
+fn read_puppet_archive_entry(
+    archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+    name: &str,
+    remaining: &mut u64,
+) -> Result<Vec<u8>> {
+    let file = archive
+        .by_name(name)
+        .map_err(|e| format!("Puppet archive is missing {name}: {e}"))?;
+    let kind = file.unix_mode().unwrap_or(0) & 0o170000;
+    if file.is_dir() || !matches!(kind, 0 | 0o100000) {
+        return Err("Puppet archive entry is not a regular file.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(*remaining + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    *remaining = remaining
+        .checked_sub(bytes.len() as u64)
+        .ok_or("Puppet archive exceeds 256 MB when unpacked.")?;
+    Ok(bytes)
+}
+
 pub fn open(store: &Path, path: &Path) -> Result<PuppetDocument> {
     let bytes = read_limited(path)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    fn entry(
-        archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
-        name: &str,
-        total: &mut u64,
-    ) -> Result<Vec<u8>> {
-        let file = archive
-            .by_name(name)
-            .map_err(|e| format!("Puppet archive is missing {name}: {e}"))?;
-        *total += file.size();
-        if *total > MAX_BYTES {
-            return Err("Puppet archive exceeds 256 MB when unpacked.".into());
-        }
-        let mut bytes = vec![];
-        file.take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err("Puppet archive entry is too large.".into());
-        }
-        Ok(bytes)
-    }
-    let mut total = 0;
-    let document: PuppetDocument =
-        serde_json::from_slice(&entry(&mut archive, "document.json", &mut total)?)
-            .map_err(|e| e.to_string())?;
+    let mut remaining = MAX_BYTES;
+    let document: PuppetDocument = serde_json::from_slice(&read_puppet_archive_entry(
+        &mut archive,
+        "document.json",
+        &mut remaining,
+    )?)
+    .map_err(|e| e.to_string())?;
     validate(&document)?;
     let ids: BTreeSet<_> = document.parts.iter().map(|p| &p.asset_id).collect();
     let mut prepared = vec![];
     for id in ids {
-        let bytes = entry(&mut archive, &format!("assets/{id}.json"), &mut total)?;
+        let bytes =
+            read_puppet_archive_entry(&mut archive, &format!("assets/{id}.json"), &mut remaining)?;
         if digest(&bytes) != *id {
             return Err("Puppet archive asset checksum mismatch.".into());
         }
@@ -920,6 +925,30 @@ pub fn open(store: &Path, path: &Path) -> Result<PuppetDocument> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn puppet_archive_uses_one_expanded_byte_budget() {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["document.json", "assets/asset.json"] {
+            archive
+                .start_file(
+                    name,
+                    zip::write::FileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            archive.write_all(b"test").unwrap();
+        }
+        let mut archive = zip::ZipArchive::new(archive.finish().unwrap()).unwrap();
+        let mut remaining = 7;
+        assert_eq!(
+            read_puppet_archive_entry(&mut archive, "document.json", &mut remaining).unwrap(),
+            b"test"
+        );
+        assert!(
+            read_puppet_archive_entry(&mut archive, "assets/asset.json", &mut remaining).is_err()
+        );
+    }
+
     fn fixture() -> (PuppetDocument, MeshAsset) {
         let mut primitive = Primitive::new(Material::default());
         primitive.triangle(

@@ -58,15 +58,18 @@ fn guard() -> &'static Mutex<RecoveryGuard> {
 }
 
 pub fn state() -> WebContentRecoveryState {
-    guard().lock().unwrap().snapshot()
+    guard().lock().unwrap_or_else(|p| p.into_inner()).snapshot()
 }
 
 pub fn acknowledge_stable() {
-    guard().lock().unwrap().acknowledge_stable();
+    guard()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .acknowledge_stable();
 }
 
 fn record_termination(raw_error: String) -> (RecoveryAction, WebContentRecoveryState) {
-    let mut state = guard().lock().unwrap();
+    let mut state = guard().lock().unwrap_or_else(|p| p.into_inner());
     let action = state.terminate(raw_error);
     (action, state.snapshot())
 }
@@ -83,22 +86,35 @@ pub fn simulate_termination_for_integration_test(
 mod macos {
     use super::{record_termination, RecoveryAction};
     use objc::runtime::{
-        class_getInstanceMethod, method_setImplementation, object_getClass, Imp, Method, Object,
-        Sel,
+        class_getInstanceMethod, method_getImplementation, method_setImplementation,
+        object_getClass, Imp, Method, Object, Sel,
     };
     use objc::{msg_send, sel, sel_impl};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::OnceLock;
     use tauri::{AppHandle, Emitter, Manager};
 
     static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
-    static ORIGINAL_IMPLEMENTATION: OnceLock<usize> = OnceLock::new();
+    static ORIGINAL_IMPLEMENTATION: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     unsafe extern "C" fn web_content_process_did_terminate(
         receiver: *mut Object,
         selector: Sel,
         webview: *mut Object,
     ) {
-        if let Some(address) = ORIGINAL_IMPLEMENTATION.get().copied() {
+        let result = std::panic::catch_unwind(|| {
+            recover_web_content(receiver, selector, webview);
+        });
+        if let Err(payload) = result {
+            // A custom panic payload may itself panic during drop.
+            std::mem::forget(payload);
+        }
+    }
+
+    unsafe fn recover_web_content(receiver: *mut Object, selector: Sel, webview: *mut Object) {
+        let address = ORIGINAL_IMPLEMENTATION.load(Ordering::Acquire);
+        if !address.is_null() {
             let original: unsafe extern "C" fn(*mut Object, Sel, *mut Object) =
                 std::mem::transmute(address);
             original(receiver, selector, webview);
@@ -137,7 +153,8 @@ mod macos {
             .with_webview(|platform| unsafe {
                 let webview = platform.inner().cast::<Object>();
                 let delegate: *mut Object = msg_send![webview, navigationDelegate];
-                if delegate.is_null() || ORIGINAL_IMPLEMENTATION.get().is_some() {
+                if delegate.is_null() || !ORIGINAL_IMPLEMENTATION.load(Ordering::Acquire).is_null()
+                {
                     return;
                 }
                 let class = object_getClass(delegate);
@@ -151,8 +168,18 @@ mod macos {
                     web_content_process_did_terminate
                         as unsafe extern "C" fn(*mut Object, Sel, *mut Object),
                 );
-                let original = method_setImplementation(method, replacement);
-                let _ = ORIGINAL_IMPLEMENTATION.set(original as usize);
+                let original = method_getImplementation(method);
+                if ORIGINAL_IMPLEMENTATION
+                    .compare_exchange(
+                        std::ptr::null_mut(),
+                        original as *mut c_void,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    method_setImplementation(method, replacement);
+                }
             })
             .map_err(|error| error.to_string())
     }

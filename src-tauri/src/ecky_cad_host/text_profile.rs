@@ -301,12 +301,12 @@ fn resolve_font(explicit_font_selector: Option<&str>, text: &str) -> AppResult<R
         });
     }
 
-    if let Ok(selector) = std::env::var("ECKYCAD_FONT_PATH") {
-        let selector = selector.trim().to_string();
-        if !selector.is_empty() {
-            if let Some(font) = load_font_selector(&selector, text) {
-                return Ok(font);
-            }
+    if let Some(path) = super::direct_occt_runtime::direct_occt_text_font_path() {
+        if let Some(font) = path
+            .to_str()
+            .and_then(|selector| load_font_selector(selector.trim(), text))
+        {
+            return Ok(font);
         }
     }
 

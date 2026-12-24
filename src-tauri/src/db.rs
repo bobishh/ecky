@@ -644,14 +644,14 @@ fn ensure_payload_projection_schema(conn: &Connection) -> SqlResult<()> {
         "DROP TRIGGER IF EXISTS invalidate_message_payload_projection;
          DROP TRIGGER IF EXISTS invalidate_draft_payload_projection;",
     )?;
-    let _ = conn.execute(
+    add_column_if_missing(
+        conn,
         "ALTER TABLE payload_projections ADD COLUMN codec_version INTEGER NOT NULL DEFAULT 1",
-        [],
-    );
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(
+        conn,
         "ALTER TABLE payload_projections ADD COLUMN model_id TEXT",
-        [],
-    );
+    )?;
     Ok(())
 }
 
@@ -1609,10 +1609,10 @@ fn init_db_with_payload_mode(
         )",
         [],
     )?;
-    let _ = conn.execute(
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE agent_drafts ADD COLUMN draft_feedback TEXT",
-        [],
-    );
+    )?;
     // Draft identity is an authoring actor identity, not a client-session identity.
     // Older installs had a unique session index and silently replaced a draft from
     // another thread in the same client session.
@@ -1708,11 +1708,11 @@ fn init_db_with_payload_mode(
         [],
     )?;
     // Migrations for existing databases
-    let _ = conn.execute(
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE threads ADD COLUMN summary TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE threads ADD COLUMN created_at INTEGER", []);
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE threads ADD COLUMN created_at INTEGER")?;
     conn.execute(
         "UPDATE threads SET created_at = updated_at WHERE created_at IS NULL",
         [],
@@ -1732,37 +1732,43 @@ fn init_db_with_payload_mode(
          INSERT OR IGNORE INTO schema_migrations (key, applied_at)
          VALUES ('threads-created-at-v1', CAST(strftime('%s','now') AS INTEGER));",
     )?;
-    let _ = conn.execute("ALTER TABLE threads ADD COLUMN genie_traits TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN image_data TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN visual_kind TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_images TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN usage TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN artifact_bundle TEXT", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN model_manifest TEXT", []);
-    let _ = conn.execute(
+    add_column_if_missing(&conn, "ALTER TABLE threads ADD COLUMN genie_traits TEXT")?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN image_data TEXT")?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN visual_kind TEXT")?;
+    add_column_if_missing(
+        &conn,
+        "ALTER TABLE messages ADD COLUMN attachment_images TEXT",
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN usage TEXT")?;
+    add_column_if_missing(
+        &conn,
+        "ALTER TABLE messages ADD COLUMN artifact_bundle TEXT",
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN model_manifest TEXT")?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE messages ADD COLUMN structural_verification TEXT",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN agent_origin TEXT", []);
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN agent_origin TEXT")?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'success'",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE threads ADD COLUMN deleted_at INTEGER", []);
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN deleted_at INTEGER", []);
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE threads ADD COLUMN deleted_at INTEGER")?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN deleted_at INTEGER")?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE messages ADD COLUMN trash_hidden_at INTEGER",
-        [],
-    );
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE messages ADD COLUMN version_input_digest TEXT",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE messages ADD COLUMN runtime_cache_key TEXT", []);
-    let _ = conn.execute(
-        "ALTER TABLE messages ADD COLUMN parent_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL",
-        [],
-    );
+    )?;
+    add_column_if_missing(
+        &conn,
+        "ALTER TABLE messages ADD COLUMN runtime_cache_key TEXT",
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE messages ADD COLUMN parent_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL")?;
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_messages_parent_message_id ON messages(parent_message_id)",
         [],
@@ -1771,31 +1777,31 @@ fn init_db_with_payload_mode(
         PayloadInitializationMode::RequireReady => require_binary_cad_payloads(&conn)?,
         PayloadInitializationMode::MigrateLegacy => migrate_legacy_cad_payloads(&conn)?,
     }
-    let _ = conn.execute(
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE threads ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE threads ADD COLUMN finalized_at INTEGER", []);
-    let _ = conn.execute("ALTER TABLE threads ADD COLUMN pending_confirm TEXT", []);
+    )?;
+    add_column_if_missing(&conn, "ALTER TABLE threads ADD COLUMN finalized_at INTEGER")?;
+    add_column_if_missing(&conn, "ALTER TABLE threads ADD COLUMN pending_confirm TEXT")?;
     migrate_threads_drop_authoring_columns(&conn)?;
     normalize_thread_lifecycle_rows(&conn)?;
     crate::services::codex_takeover::backfill_provider_thread_projection(&conn)?;
-    let _ = conn.execute(
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE agent_sessions ADD COLUMN host_label TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE agent_sessions ADD COLUMN llm_model_id TEXT",
-        [],
-    );
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE agent_sessions ADD COLUMN llm_model_label TEXT",
-        [],
-    );
-    let _ = conn.execute(
+    )?;
+    add_column_if_missing(
+        &conn,
         "ALTER TABLE agent_sessions ADD COLUMN managed_runtime INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
+    )?;
     let _ = conn.execute(
         "DROP INDEX IF EXISTS idx_agent_session_trace_session_trace_id",
         [],
@@ -1803,6 +1809,28 @@ fn init_db_with_payload_mode(
     let _ = conn.execute("DROP TABLE IF EXISTS agent_session_trace", []);
     migrate_thread_genie_traits(&conn)?;
 
+    Ok(conn)
+}
+
+fn add_column_if_missing(conn: &Connection, sql: &str) -> SqlResult<()> {
+    match conn.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(code, Some(message)))
+            if code.code == rusqlite::ErrorCode::Unknown
+                && message.starts_with("duplicate column name:") =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn open_read_db(db_path: &std::path::Path) -> SqlResult<Connection> {
+    // init_db establishes WAL before this connection opens the same file.
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;",
+    )?;
     Ok(conn)
 }
 
@@ -1884,10 +1912,18 @@ fn migrate_thread_genie_traits(conn: &Connection) -> SqlResult<()> {
 
     for (thread_id, raw) in rows {
         let traits = deserialize_thread_genie_traits(&thread_id, raw.as_deref());
-        let traits_json = serde_json::to_string(&traits).unwrap_or_default();
+        let stored_traits = raw
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+            .filter(|value| value.get("version").is_some())
+            .and_then(|value| serde_json::from_value::<GenieTraits>(value).ok());
+        // Compare parsed values to avoid writes caused by float text round-tripping.
+        if stored_traits.as_ref() == Some(&traits) {
+            continue;
+        }
         conn.execute(
             "UPDATE threads SET genie_traits = ?1 WHERE id = ?2",
-            params![traits_json, thread_id],
+            params![serialize_json(&traits)?, thread_id],
         )?;
     }
 
@@ -1914,10 +1950,14 @@ fn migrate_threads_drop_authoring_columns(conn: &Connection) -> SqlResult<()> {
         return Ok(());
     }
 
-    conn.execute_batch(
-        "
-        PRAGMA foreign_keys = OFF;
-        CREATE TABLE IF NOT EXISTS threads_new (
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let migration = (|| {
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "
+        DROP TABLE IF EXISTS threads_new;
+        CREATE TABLE threads_new (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
@@ -1929,7 +1969,7 @@ fn migrate_threads_drop_authoring_columns(conn: &Connection) -> SqlResult<()> {
             finalized_at INTEGER,
             pending_confirm TEXT
         );
-        INSERT OR REPLACE INTO threads_new (
+        INSERT INTO threads_new (
             id,
             title,
             summary,
@@ -1955,10 +1995,12 @@ fn migrate_threads_drop_authoring_columns(conn: &Connection) -> SqlResult<()> {
         FROM threads;
         DROP TABLE threads;
         ALTER TABLE threads_new RENAME TO threads;
-        PRAGMA foreign_keys = ON;
         ",
-    )?;
-    Ok(())
+        )?;
+        transaction.commit()
+    })();
+    let restore = conn.pragma_update(None, "foreign_keys", true);
+    migration.and(restore)
 }
 
 /// Repair rows written before lifecycle fields were treated as one aggregate.
@@ -7252,6 +7294,77 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["msg-3", "msg-4", "msg-5"]
         );
+    }
+
+    #[test]
+    fn schema_migration_only_ignores_duplicate_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sample (id TEXT)").unwrap();
+        assert!(add_column_if_missing(&conn, "ALTER TABLE sample ADD COLUMN id TEXT").is_ok());
+        assert!(add_column_if_missing(&conn, "ALTER TABLE missing ADD COLUMN id TEXT").is_err());
+    }
+
+    #[test]
+    fn read_history_connection_uses_writer_wal_and_rejects_writes() {
+        let root = std::env::temp_dir().join(format!("ecky-read-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite");
+        let writer = init_db(&path).unwrap();
+        let reader = open_read_db(&path).unwrap();
+        assert_eq!(
+            reader
+                .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        assert!(reader.execute("DELETE FROM threads", []).is_err());
+        drop(reader);
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thread_table_swap_rolls_back_and_restores_foreign_keys_on_failure() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE threads (id TEXT PRIMARY KEY, engine_kind TEXT);
+             INSERT INTO threads VALUES ('saved', 'freecad');",
+        )
+        .unwrap();
+
+        assert!(migrate_threads_drop_authoring_columns(&conn).is_err());
+        assert!(conn.is_autocommit());
+        assert!(table_has_column(&conn, "threads", "engine_kind").unwrap());
+        assert!(!table_has_column(&conn, "threads_new", "id").unwrap());
+        assert_eq!(
+            conn.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT id FROM threads", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "saved"
+        );
+    }
+
+    #[test]
+    fn genie_traits_migration_skips_rows_already_current() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, genie_traits TEXT);
+             INSERT INTO threads VALUES ('existing', NULL);",
+        )
+        .unwrap();
+        migrate_thread_genie_traits(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON threads
+             BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;",
+        )
+        .unwrap();
+
+        migrate_thread_genie_traits(&conn).unwrap();
     }
 
     #[test]

@@ -516,7 +516,9 @@ pub async fn list_agent_models(cmd: &str) -> Result<crate::contracts::AgentModel
             "ECKY_GROK_BIN",
             "Grok CLI",
         )
-        .map_err(|error| error.details.unwrap_or(error.message))?;
+        .map_err(|error| {
+            crate::llm_eval::redact_sensitive_text(&error.details.unwrap_or(error.message))
+        })?;
         let output = tokio::process::Command::new(&resolved.path)
             .arg("models")
             .env("PATH", &resolved.spawn_path)
@@ -536,7 +538,7 @@ pub async fn list_agent_models(cmd: &str) -> Result<crate::contracts::AgentModel
             );
             return Err(format!(
                 "Grok CLI model discovery failed: {}",
-                detail.trim()
+                crate::llm_eval::redact_sensitive_text(detail.trim())
             ));
         }
         let models = crate::services::grok_provider::parse_grok_models(&String::from_utf8_lossy(
@@ -555,7 +557,9 @@ pub async fn list_agent_models(cmd: &str) -> Result<crate::contracts::AgentModel
             "ECKY_AGY_BIN",
             "Antigravity CLI",
         )
-        .map_err(|error| error.details.unwrap_or(error.message))?;
+        .map_err(|error| {
+            crate::llm_eval::redact_sensitive_text(&error.details.unwrap_or(error.message))
+        })?;
         let output = tokio::process::Command::new(&resolved.path)
             .arg("models")
             .env("PATH", &resolved.spawn_path)
@@ -575,7 +579,7 @@ pub async fn list_agent_models(cmd: &str) -> Result<crate::contracts::AgentModel
             );
             return Err(format!(
                 "Antigravity CLI model discovery failed: {}",
-                detail.trim()
+                crate::llm_eval::redact_sensitive_text(detail.trim())
             ));
         }
         let models = parse_agy_models(&String::from_utf8_lossy(&output.stdout));
@@ -799,6 +803,31 @@ fn gemini_model_rank(model_id: &str) -> usize {
     }
 }
 
+fn redact_provider_error(value: &str, api_key: &str) -> String {
+    let value = if api_key.is_empty() {
+        std::borrow::Cow::Borrowed(value)
+    } else {
+        std::borrow::Cow::Owned(value.replace(api_key, "[REDACTED]"))
+    };
+    crate::llm_eval::redact_sensitive_text(&value)
+}
+
+fn redact_request_error(error: reqwest::Error) -> String {
+    crate::llm_eval::redact_sensitive_text(&error.without_url().to_string())
+}
+
+#[test]
+fn llm_provider_errors_redact_credentials_and_keep_error_details() {
+    let error = redact_provider_error(
+        r#"request throttled: {"api_key":"provider-secret"} Authorization: Bearer header-secret echoed custom-key"#,
+        "custom-key",
+    );
+    assert!(error.contains("request throttled"));
+    for secret in ["provider-secret", "header-secret", "custom-key"] {
+        assert!(!error.contains(secret), "{error}");
+    }
+}
+
 pub async fn send_openai_request(
     client: &reqwest::Client,
     url: &str,
@@ -809,10 +838,17 @@ pub async fn send_openai_request(
     if !api_key.is_empty() {
         request = request.header("Authorization", format!("Bearer {}", api_key));
     }
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = request.send().await.map_err(redact_request_error)?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    Ok((status, body))
+    let body = response.text().await.map_err(redact_request_error)?;
+    Ok((
+        status,
+        if status.is_success() {
+            body
+        } else {
+            redact_provider_error(&body, api_key)
+        },
+    ))
 }
 
 pub fn extract_openai_message_content(res_json: &serde_json::Value) -> Result<String, String> {
@@ -1178,15 +1214,16 @@ async fn call_openai_compatible(
             // Keep the complete provider object intact here. The outer
             // `generate_design` parser separates transient `next_action` from
             // the persisted `DesignOutput` after transport succeeds.
-            let parsed: serde_json::Value =
-                serde_json::from_str(&clean_content).map_err(|_| content.clone())?;
+            let parsed: serde_json::Value = serde_json::from_str(&clean_content)
+                .map_err(|_| redact_provider_error(&content, &engine.api_key))?;
             Ok(LlmOutcome {
                 data: parsed,
                 usage,
             })
         }
         ResponseFormat::JsonObject => {
-            let data = serde_json::from_str(&clean_content).map_err(|_| content.clone())?;
+            let data = serde_json::from_str(&clean_content)
+                .map_err(|_| redact_provider_error(&content, &engine.api_key))?;
             Ok(LlmOutcome { data, usage })
         }
     }
@@ -1252,47 +1289,40 @@ async fn call_gemini(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| {
-            eprintln!("[LLM] Request SEND failed: {:?}", e);
-            e.to_string()
-        })?;
+        .map_err(redact_request_error)?;
 
     let status = response.status();
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = response.text().await.map_err(redact_request_error)?;
 
     if !status.is_success() {
-        return Err(format!("Gemini Error {}: {}", status, body));
+        return Err(format!(
+            "Gemini Error {status}: {}",
+            redact_provider_error(&body, &engine.api_key)
+        ));
     }
 
-    let res_json: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
-        eprintln!("[LLM] JSON parse error: {}", e);
-        e.to_string()
-    })?;
+    let res_json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| redact_provider_error(&error.to_string(), &engine.api_key))?;
     let usage = extract_gemini_usage(stage, model, &res_json);
     let text = res_json["candidates"][0]["content"]["parts"][0]["text"]
         .as_str()
-        .ok_or_else(|| {
-            eprintln!("[LLM] No text in response. Full JSON: {}", body);
-            "Gemini response had no text content".to_string()
-        })?;
+        .ok_or_else(|| "Gemini response had no text content".to_string())?;
 
     let clean_text = clean_json_text(text);
     match format {
         ResponseFormat::DesignOutput => {
             // Keep transient PLAN data available to the caller; it is removed
             // before the value is deserialized as `DesignOutput`.
-            let parsed: serde_json::Value = serde_json::from_str(&clean_text).map_err(|e| {
-                eprintln!("[LLM] Authoring response parse FAILED: {}", e);
-                eprintln!("[LLM] Raw text was: {}", text);
-                text.to_string()
-            })?;
+            let parsed: serde_json::Value = serde_json::from_str(&clean_text)
+                .map_err(|_| redact_provider_error(text, &engine.api_key))?;
             Ok(LlmOutcome {
                 data: parsed,
                 usage,
             })
         }
         ResponseFormat::JsonObject => {
-            let data = serde_json::from_str(&clean_text).map_err(|_| text.to_string())?;
+            let data = serde_json::from_str(&clean_text)
+                .map_err(|_| redact_provider_error(text, &engine.api_key))?;
             Ok(LlmOutcome { data, usage })
         }
     }
@@ -1308,14 +1338,17 @@ async fn fetch_anthropic_models(
         .header("anthropic-version", "2023-06-01")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(redact_request_error)?;
 
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("Anthropic Models Error: {}", body));
+        return Err(format!(
+            "Anthropic Models Error: {}",
+            redact_provider_error(&body, api_key)
+        ));
     }
 
-    let res_json: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let res_json: serde_json::Value = response.json().await.map_err(redact_request_error)?;
     let mut models = res_json["data"]
         .as_array()
         .ok_or("Invalid response from Anthropic")?
@@ -1341,14 +1374,17 @@ async fn fetch_openai_models(
         .header("Authorization", format!("Bearer {}", api_key))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(redact_request_error)?;
 
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("OpenAI Models Error: {}", body));
+        return Err(format!(
+            "OpenAI Models Error: {}",
+            redact_provider_error(&body, api_key)
+        ));
     }
 
-    let res_json: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let res_json: serde_json::Value = response.json().await.map_err(redact_request_error)?;
     let all_models = res_json["data"]
         .as_array()
         .ok_or("Invalid response from OpenAI")?
@@ -1387,14 +1423,17 @@ async fn fetch_gemini_models(
         .header("x-goog-api-key", api_key)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(redact_request_error)?;
 
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("Gemini Models Error: {}", body));
+        return Err(format!(
+            "Gemini Models Error: {}",
+            redact_provider_error(&body, api_key)
+        ));
     }
 
-    let res_json: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let res_json: serde_json::Value = response.json().await.map_err(redact_request_error)?;
     let all_models = res_json["models"]
         .as_array()
         .ok_or("Invalid response from Gemini")?

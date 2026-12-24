@@ -72,6 +72,7 @@ pub use exploration::{
 };
 #[cfg(test)]
 use macro_buffer::apply_macro_buffer_replacements;
+pub(crate) use macro_buffer::remove_session_macro_buffer;
 pub use macro_buffer::{
     handle_macro_buffer_apply_patch, handle_macro_buffer_get, handle_macro_buffer_preview_render,
     handle_macro_buffer_replace_and_preview, handle_macro_buffer_replace_range,

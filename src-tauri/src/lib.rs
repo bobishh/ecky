@@ -663,7 +663,7 @@ pub fn run() {
             let db_path = config_dir.join("history.sqlite");
             let (conn, mut startup_warnings) = init_history_db_with_recovery(&config_dir)
                 .map_err(|err| tauri::Error::Io(std::io::Error::other(err)))?;
-            let read_conn = db::init_db(&db_path).map_err(|err| {
+            let read_conn = db::open_read_db(&db_path).map_err(|err| {
                 tauri::Error::Io(std::io::Error::other(format!(
                     "Failed to open read history database at {}: {}",
                     db_path.display(),
@@ -797,20 +797,6 @@ pub fn run() {
                             continue;
                         }
                         break;
-                    }
-                });
-            }
-
-            {
-                let resolver: Arc<dyn PathResolver + Send + Sync> = Arc::new(app.handle().clone());
-                let capture_state = state.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) =
-                        crate::capture_server::serve(capture_state.clone(), resolver).await
-                    {
-                        let message = format!("[CAPTURE] LAN service stopped: {error}");
-                        eprintln!("{message}");
-                        capture_state.push_log(message);
                     }
                 });
             }

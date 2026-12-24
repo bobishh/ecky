@@ -6,7 +6,25 @@ use tauri::AppHandle;
 use uuid::Uuid;
 
 fn is_supported_image_extension(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "svg")
+    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp")
+}
+
+fn is_supported_upload_asset_extension(ext: &str) -> bool {
+    is_supported_image_extension(ext)
+        || matches!(
+            ext,
+            "stl"
+                | "step"
+                | "stp"
+                | "json"
+                | "mp3"
+                | "wav"
+                | "webm"
+                | "ogg"
+                | "m4a"
+                | "aac"
+                | "flac"
+        )
 }
 
 fn image_format_for_path(path: &Path) -> Option<String> {
@@ -103,18 +121,22 @@ pub async fn upload_asset(
     format: String,
     app: AppHandle,
 ) -> crate::contracts::AppResult<crate::contracts::Asset> {
-    let assets_dir = app_assets_dir(&app);
-    if !assets_dir.exists() {
-        fs::create_dir_all(&assets_dir)
-            .map_err(|err| crate::contracts::AppError::persistence(err.to_string()))?;
+    let extension = format.to_ascii_lowercase();
+    if !is_supported_upload_asset_extension(&extension) {
+        return Err(crate::contracts::AppError::validation(
+            "Unsupported asset format.",
+        ));
     }
 
     let id = Uuid::new_v4().to_string();
-    let file_name = format!("{}.{}", id, format.to_lowercase());
-    let target_path = assets_dir.join(&file_name);
-
-    fs::copy(&source_path, &target_path)
-        .map_err(|err| crate::contracts::AppError::persistence(err.to_string()))?;
+    let file_name = format!("{id}.{extension}");
+    let target_path = tokio::task::spawn_blocking(move || {
+        copy_image_asset(&app, Path::new(&source_path), &file_name, &extension)
+    })
+    .await
+    .map_err(|error| {
+        crate::contracts::AppError::internal(format!("Asset copy task failed: {error}"))
+    })??;
 
     Ok(crate::contracts::Asset {
         id,
@@ -122,6 +144,52 @@ pub async fn upload_asset(
         path: target_path.to_string_lossy().to_string(),
         format,
     })
+}
+
+fn copy_image_asset(
+    app: &dyn crate::models::PathResolver,
+    source: &Path,
+    file_name: &str,
+    extension: &str,
+) -> crate::contracts::AppResult<std::path::PathBuf> {
+    use crate::contracts::AppError;
+    let assets_dir = app_assets_dir(app);
+    let copy = || -> std::io::Result<_> {
+        let source = source.canonicalize()?;
+        if !source.is_file()
+            || !source
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Asset source must be a supported file matching the requested format.",
+            ));
+        }
+        fs::create_dir_all(&assets_dir)?;
+        let app_data = app.app_data_dir().canonicalize()?;
+        let assets_dir = assets_dir.canonicalize()?;
+        if assets_dir != app_data.join("assets") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Asset directory resolves outside app data assets.",
+            ));
+        }
+        let target = assets_dir.join(file_name);
+        let mut input = fs::File::open(source)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        if let Err(error) = std::io::copy(&mut input, &mut output) {
+            drop(output);
+            let _ = fs::remove_file(&target);
+            return Err(error);
+        }
+        Ok(target)
+    };
+    copy().map_err(|error| AppError::persistence(error.to_string()))
 }
 
 #[tauri::command]
@@ -228,6 +296,35 @@ mod tests {
             custom_backends: Vec::new(),
             selected_custom_backend_id: None,
         }
+    }
+
+    #[test]
+    fn upload_asset_rejects_unsafe_extensions_and_mismatched_source() {
+        for extension in [
+            "../png", ".png", "x/webp", "x\\webp", "png.", "toml", "edn", "sh", "exe",
+        ] {
+            assert!(!is_supported_upload_asset_extension(extension));
+        }
+        for extension in ["png", "stl", "step", "stp", "json", "mp3", "wav", "webm"] {
+            assert!(is_supported_upload_asset_extension(extension));
+        }
+        let resolver = TestPathResolver::new();
+        let source = resolver.root.join("private.json");
+        fs::write(&source, b"{}").unwrap();
+        assert!(copy_image_asset(&resolver, &source, "test.png", "png").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_asset_rejects_symlinked_assets_directory() {
+        let resolver = TestPathResolver::new();
+        let outside = resolver.root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let source = outside.join("source.png");
+        fs::write(&source, b"test").unwrap();
+        std::os::unix::fs::symlink(&outside, resolver.assets_dir()).unwrap();
+        assert!(copy_image_asset(&resolver, &source, "copied.png", "png").is_err());
+        assert!(!outside.join("copied.png").exists());
     }
 
     #[test]

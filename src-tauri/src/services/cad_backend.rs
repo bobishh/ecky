@@ -274,10 +274,21 @@ fn probe_external_backend(
         };
     }
 
-    let output = Command::new(trimmed_cmd)
-        .args(args)
-        .arg("--capabilities")
-        .output();
+    let mut command = Command::new(trimmed_cmd);
+    command.args(args).arg("--capabilities");
+    // Capability discovery also has synchronous callers. Give the child its own
+    // runtime so the deadline works even when discovery runs inside Tokio.
+    let output = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(super::subprocess::output_with_timeout(
+                command,
+                std::time::Duration::from_secs(5),
+            ))
+    })
+    .join()
+    .unwrap_or_else(|_| Err(std::io::Error::other("Capability probe worker panicked")));
 
     match output {
         Ok(out) if out.status.success() => {
@@ -481,8 +492,8 @@ pub fn render_via_external_backend(
         )));
     }
 
-    let raw_response = if response_path.is_file() {
-        fs::read_to_string(&response_path).map_err(|err| AppError::persistence(err.to_string()))?
+    let raw_response = if let Some(path) = resolve_output_path(&work_dir, "response.json")? {
+        fs::read_to_string(path).map_err(|err| AppError::persistence(err.to_string()))?
     } else {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     };
@@ -494,14 +505,12 @@ pub fn render_via_external_backend(
             ))
         })?;
 
-    let model_stl = resolve_output_path(&work_dir, &response.model_stl_path);
-    if !model_stl.is_file() {
-        return Err(AppError::render(format!(
+    let model_stl = resolve_output_path(&work_dir, &response.model_stl_path)?.ok_or_else(|| {
+        AppError::render(format!(
             "External backend '{}' did not write model STL at '{}'.",
-            backend.id,
-            model_stl.display()
-        )));
-    }
+            backend.id, response.model_stl_path
+        ))
+    })?;
     let model_stl_str = model_stl.display().to_string();
 
     let model_step = response
@@ -510,7 +519,8 @@ pub fn render_via_external_backend(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| resolve_output_path(&work_dir, value))
-        .filter(|path| path.is_file());
+        .transpose()?
+        .flatten();
 
     let mut viewer_assets = Vec::new();
     let mut parts = Vec::new();
@@ -551,12 +561,12 @@ pub fn render_via_external_backend(
         });
     } else {
         for part in &response.parts {
-            let part_stl = resolve_output_path(&work_dir, &part.stl_path);
-            let stl_path_str = if part_stl.is_file() {
-                part_stl.display().to_string()
-            } else {
-                model_stl_str.clone()
-            };
+            let stl_path_str =
+                if let Some(part_stl) = resolve_output_path(&work_dir, &part.stl_path)? {
+                    part_stl.display().to_string()
+                } else {
+                    model_stl_str.clone()
+                };
             let bounds = read_stl_bounds(Path::new(&stl_path_str));
             if let Some(bounds) = bounds.clone() {
                 part_bounds_map.insert(part.part_id.clone(), bounds);
@@ -717,13 +727,42 @@ pub fn render_via_external_backend(
     })
 }
 
-fn resolve_output_path(work_dir: &Path, raw: &str) -> PathBuf {
-    let candidate = PathBuf::from(raw.trim());
-    if candidate.is_absolute() {
-        candidate
-    } else {
-        work_dir.join(candidate)
+fn resolve_output_path(work_dir: &Path, raw: &str) -> AppResult<Option<PathBuf>> {
+    use std::path::Component;
+    let outside = || AppError::render("External backend output must be inside its work directory.");
+    let root = work_dir
+        .canonicalize()
+        .map_err(|error| AppError::persistence(error.to_string()))?;
+    let path = Path::new(raw.trim());
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(outside());
     }
+    let candidate = if path.is_absolute() {
+        if !path.starts_with(work_dir) && !path.starts_with(&root) {
+            return Err(outside());
+        }
+        path.to_path_buf()
+    } else {
+        if path
+            .components()
+            .any(|component| matches!(component, Component::Prefix(_) | Component::RootDir))
+        {
+            return Err(outside());
+        }
+        root.join(path)
+    };
+    let resolved = match candidate.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(AppError::persistence(error.to_string())),
+    };
+    if resolved == root || !resolved.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(resolved.is_file().then_some(resolved))
 }
 
 fn sanitize_id(raw: &str) -> String {
@@ -857,6 +896,34 @@ mod tests {
         fn resource_path(&self, _path: &str) -> Option<PathBuf> {
             None
         }
+    }
+
+    #[test]
+    fn backend_output_path_stays_inside_canonical_work_dir() {
+        let temp = std::env::temp_dir().join(format!("ecky-backend-path-{}", uuid::Uuid::new_v4()));
+        let work = temp.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("output.stl"), b"mesh").unwrap();
+        let outside = temp.join("outside.stl");
+        fs::write(&outside, b"mesh").unwrap();
+        let inside = work.join("output.stl").canonicalize().unwrap();
+        assert_eq!(
+            resolve_output_path(&work, "output.stl").unwrap(),
+            Some(inside.clone())
+        );
+        assert_eq!(
+            resolve_output_path(&work, inside.to_str().unwrap()).unwrap(),
+            Some(inside)
+        );
+        assert!(resolve_output_path(&work, "missing.stl").unwrap().is_none());
+        assert!(resolve_output_path(&work, "../outside.stl").is_err());
+        assert!(resolve_output_path(&work, outside.to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside, work.join("link.stl")).unwrap();
+            assert!(resolve_output_path(&work, "link.stl").is_err());
+        }
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]

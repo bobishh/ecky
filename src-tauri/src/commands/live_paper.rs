@@ -29,6 +29,7 @@ pub async fn start_live_paper(
     scope_key: String,
     view: crate::contracts::SketchView,
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> AppResult<LivePaperSnapshot> {
     if scope_key.trim().is_empty()
         || scope_key.len() > 4096
@@ -38,6 +39,7 @@ pub async fn start_live_paper(
             "Select a model before starting live paper.",
         ));
     }
+    crate::capture_server::ensure_capture_server_started(&state, &app).await?;
     let base = state
         .capture_server_url
         .lock()

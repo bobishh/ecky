@@ -250,12 +250,42 @@ fn artifact_dir(
     source_kind: ModelSourceKind,
     model_id: &str,
 ) -> AppResult<PathBuf> {
+    validate_model_id(model_id)?;
     Ok(runtime_root(app)?
         .join(source_kind_dir_name(source_kind))
         .join(model_id))
 }
 
+#[test]
+fn model_id_rejects_unsafe_path_components() {
+    for id in [
+        "generated-..",
+        "generated-a/b",
+        "generated-a\\b",
+        "generated-a\0b",
+        "generated-å",
+        "generated-a:b",
+    ] {
+        assert!(source_kind_from_model_id(id).is_err(), "{id:?}");
+    }
+    assert!(source_kind_from_model_id("generated-direct-occt-12ab").is_ok());
+}
+
+pub(crate) fn validate_model_id(model_id: &str) -> AppResult<()> {
+    if model_id.is_empty()
+        || !model_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(AppError::validation(
+            "Model ID contains unsafe path characters.",
+        ));
+    }
+    Ok(())
+}
+
 fn source_kind_from_model_id(model_id: &str) -> AppResult<ModelSourceKind> {
+    validate_model_id(model_id)?;
     if model_id.starts_with("generated-") {
         Ok(ModelSourceKind::Generated)
     } else if model_id.starts_with("imported-fcstd-") {

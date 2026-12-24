@@ -136,16 +136,47 @@ pub struct McpSessionRegistry {
     pending_notifications: Arc<tokio::sync::Mutex<HashMap<String, Vec<serde_json::Value>>>>,
 }
 
+const MAX_MCP_SESSIONS: usize = 512;
+const MCP_SESSION_IDLE_SECS: u64 = 30 * 60;
+const MAX_MCP_PENDING_NOTIFICATIONS: usize = 256;
+
 impl McpSessionRegistry {
     pub fn with_sessions(&self) -> &Arc<tokio::sync::Mutex<HashMap<String, McpSessionState>>> {
         &self.sessions
     }
-    pub async fn insert(&self, session_id: String, session: McpSessionState) {
-        self.sessions.lock().await.insert(session_id, session);
+    pub async fn insert(&self, session_id: String, session: McpSessionState) -> AppResult<()> {
+        let mut sessions = self.sessions.lock().await;
+        if sessions.len() >= MAX_MCP_SESSIONS && !sessions.contains_key(&session_id) {
+            let now = McpSessionState::now_secs();
+            let stale = sessions
+                .iter()
+                .filter(|(_, session)| {
+                    !session.busy
+                        && !session.waiting_on_prompt
+                        && session.current_turn_id.is_none()
+                        && now.saturating_sub(session.updated_at) >= MCP_SESSION_IDLE_SECS
+                })
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in stale {
+                self.clear_projections(&id).await;
+                sessions.remove(&id);
+            }
+            if sessions.len() >= MAX_MCP_SESSIONS {
+                return Err(AppError::validation(
+                    "MCP session limit reached. Close an unused session and retry.",
+                ));
+            }
+        }
+        sessions.insert(session_id, session);
+        Ok(())
     }
 
     pub async fn get(&self, session_id: &str) -> Option<McpSessionState> {
-        self.sessions.lock().await.get(session_id).cloned()
+        let mut sessions = self.sessions.lock().await;
+        let session = sessions.get_mut(session_id)?;
+        session.updated_at = McpSessionState::now_secs();
+        Some(session.clone())
     }
 
     pub async fn update<F>(&self, session_id: &str, mutate: F) -> bool
@@ -174,6 +205,10 @@ impl McpSessionRegistry {
     }
 
     pub async fn mark_resource_read(&self, session_id: &str, uri: String) {
+        let sessions = self.sessions.lock().await;
+        if !sessions.contains_key(session_id) {
+            return;
+        }
         self.read_resources
             .lock()
             .await
@@ -201,6 +236,10 @@ impl McpSessionRegistry {
     }
 
     pub async fn enable_group(&self, session_id: &str, group: &str) -> bool {
+        let sessions = self.sessions.lock().await;
+        if !sessions.contains_key(session_id) {
+            return false;
+        }
         let mut groups = self.enabled_groups.lock().await;
         groups
             .entry(session_id.to_string())
@@ -209,12 +248,16 @@ impl McpSessionRegistry {
     }
 
     pub async fn enqueue_notification(&self, session_id: &str, notification: serde_json::Value) {
-        self.pending_notifications
-            .lock()
-            .await
-            .entry(session_id.to_string())
-            .or_default()
-            .push(notification);
+        let sessions = self.sessions.lock().await;
+        if !sessions.contains_key(session_id) {
+            return;
+        }
+        let mut pending = self.pending_notifications.lock().await;
+        let notifications = pending.entry(session_id.to_string()).or_default();
+        if notifications.len() >= MAX_MCP_PENDING_NOTIFICATIONS {
+            notifications.remove(0);
+        }
+        notifications.push(notification);
     }
 
     pub async fn drain_notifications(&self, session_id: &str) -> Vec<serde_json::Value> {
@@ -226,11 +269,16 @@ impl McpSessionRegistry {
     }
 
     pub async fn remove(&self, session_id: &str) -> Option<McpSessionState> {
-        let removed = self.sessions.lock().await.remove(session_id);
+        let mut sessions = self.sessions.lock().await;
+        self.clear_projections(session_id).await;
+        sessions.remove(session_id)
+    }
+
+    async fn clear_projections(&self, session_id: &str) {
         self.read_resources.lock().await.remove(session_id);
         self.enabled_groups.lock().await.remove(session_id);
         self.pending_notifications.lock().await.remove(session_id);
-        removed
+        crate::mcp::handlers::remove_session_macro_buffer(session_id);
     }
 }
 
@@ -251,7 +299,8 @@ mod mcp_session_registry_tests {
                 "s1".to_string(),
                 McpSessionState::new("client".into(), "host".into()),
             )
-            .await;
+            .await
+            .unwrap();
         assert!(registry.contains("s1").await);
         assert_eq!(registry.get("s1").await.unwrap().client_kind, "client");
         assert!(
@@ -266,6 +315,53 @@ mod mcp_session_registry_tests {
         assert_eq!(registry.list().await.len(), 1);
         assert!(registry.remove("s1").await.is_some());
         assert!(!registry.contains("s1").await);
+    }
+
+    #[tokio::test]
+    async fn mcp_session_limits_prune_stale_sessions_and_bound_notifications() {
+        let registry = McpSessionRegistry {
+            sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            read_resources: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            enabled_groups: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            pending_notifications: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        };
+        for i in 0..MAX_MCP_SESSIONS {
+            registry
+                .insert(
+                    i.to_string(),
+                    McpSessionState::new("test".into(), "host".into()),
+                )
+                .await
+                .unwrap();
+        }
+        for i in 0..=MAX_MCP_PENDING_NOTIFICATIONS {
+            registry
+                .enqueue_notification("0", serde_json::json!(i))
+                .await;
+        }
+        let queue = registry.drain_notifications("0").await;
+        assert_eq!(queue.len(), MAX_MCP_PENDING_NOTIFICATIONS);
+        assert_eq!(queue[0], serde_json::json!(1));
+        registry
+            .enqueue_notification("0", serde_json::json!("stale"))
+            .await;
+        let new_session = McpSessionState::new("test".into(), "host".into());
+        assert!(registry
+            .insert("overflow".into(), new_session.clone())
+            .await
+            .is_err());
+        registry.update("0", |session| session.updated_at = 0).await;
+        registry
+            .insert("overflow".into(), new_session)
+            .await
+            .unwrap();
+        assert!(!registry.contains("0").await);
+        assert!(registry.drain_notifications("0").await.is_empty());
+        registry
+            .enqueue_notification("0", serde_json::json!("late"))
+            .await;
+        assert!(registry.drain_notifications("0").await.is_empty());
+        assert_eq!(registry.list().await.len(), MAX_MCP_SESSIONS);
     }
 
     #[tokio::test]
@@ -522,6 +618,7 @@ pub struct AppState {
     /// Explicit FEM job cancellation flags. Jobs exist only after an explicit
     /// validate/mesh/run request; ordinary geometry preview never inserts one.
     pub fem_cancellations: Arc<tokio::sync::Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub(crate) capture_server_start_lock: Arc<tokio::sync::Mutex<()>>,
     /// Public base URL of the dedicated LAN capture listener.
     pub capture_server_url: Arc<Mutex<Option<String>>>,
     /// HTTP bootstrap URL for installing Ecky's persistent local capture CA.
@@ -696,10 +793,15 @@ impl AppState {
         let ui_thread_id = self
             .last_snapshot
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .and_then(|snapshot| snapshot.thread_id.clone())
-            .or_else(|| self.active_ui_thread_id.lock().unwrap().clone());
+            .or_else(|| {
+                self.active_ui_thread_id
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+            });
         let sessions = self.mcp_session_registry.with_sessions().lock().await;
         ui_thread_id
             .into_iter()
@@ -784,6 +886,7 @@ impl AppState {
             capture_sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             capture_reconstructions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             fem_cancellations: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            capture_server_start_lock: Arc::new(tokio::sync::Mutex::new(())),
             capture_server_url: Arc::new(Mutex::new(None)),
             capture_trust_url: Arc::new(Mutex::new(None)),
             authoring_actor_registry: Arc::new(
@@ -868,14 +971,14 @@ impl AppState {
         let pairing_url = self
             .capture_server_url
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|base| format!("{base}/capture/{pairing_token}"))
             .ok_or_else(|| AppError::internal("LAN capture service is not ready."))?;
         let trust_url = self
             .capture_trust_url
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or_else(|| AppError::internal("LAN capture trust service is not ready."))?;
         let session = CaptureSessionInfo {
@@ -923,14 +1026,14 @@ impl AppState {
         let pairing_url = self
             .capture_server_url
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|base| format!("{base}/capture/{pairing_token}"))
             .ok_or_else(|| AppError::internal("LAN capture service is not ready."))?;
         let trust_url = self
             .capture_trust_url
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or_else(|| AppError::internal("LAN capture trust service is not ready."))?;
         let state = if run.mesh_preview.is_some() {
@@ -1197,7 +1300,7 @@ impl AppState {
     }
 
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
-        *self.app_handle.lock().unwrap() = Some(handle.clone());
+        *self.app_handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle.clone());
         let codex_app_server = self.codex_app_server.clone();
         let agy_provider = self.agy_provider.clone();
         let grok_provider = self.grok_provider.clone();
@@ -1214,7 +1317,7 @@ impl AppState {
             .unwrap_or_default()
             .as_millis() as u64;
         let entry = AppLogEntry { ts_ms, message };
-        let mut logs = self.app_logs.lock().unwrap();
+        let mut logs = self.app_logs.lock().unwrap_or_else(|p| p.into_inner());
         if logs.len() >= 200 {
             logs.pop_front();
         }
@@ -1247,24 +1350,35 @@ impl AppState {
     }
 
     pub fn set_mcp_status(&self, running: bool, last_startup_error: Option<String>) {
-        let mut status = self.mcp_status.lock().unwrap();
+        let mut status = self.mcp_status.lock().unwrap_or_else(|p| p.into_inner());
         status.running = running;
         status.last_startup_error = last_startup_error;
     }
 
     pub fn mcp_status(&self) -> McpServerStatus {
-        self.mcp_status.lock().unwrap().clone()
+        self.mcp_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn emit_agent_terminal_update(&self, snapshot: &AgentTerminalSnapshot) {
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             let _ = handle.emit("agent-terminal-updated", snapshot);
         }
     }
 
     pub fn emit_agent_working_version_created(&self, event: &AgentWorkingVersionEvent) {
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             let _ = handle.emit("agent-working-version-created", event);
         }
@@ -1274,15 +1388,25 @@ impl AppState {
         &self,
         input: AgentActivityEventInput,
     ) -> AgentActivityEvent {
-        self.agent_activity.lock().unwrap().record(input)
+        self.agent_activity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record(input)
     }
 
     pub fn get_agent_activity(&self, after_cursor: Option<u64>) -> AgentActivityCatchUp {
-        self.agent_activity.lock().unwrap().catch_up(after_cursor)
+        self.agent_activity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .catch_up(after_cursor)
     }
 
     pub fn emit_agent_activity_event(&self, event: &AgentActivityEvent) {
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             match crate::transport_budget::require_serialized_budget(
                 "agentActivityEvent",
@@ -1302,7 +1426,11 @@ impl AppState {
         &self,
         event: &crate::contracts::AgentDraftPreviewChangedEvent,
     ) {
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             match crate::transport_budget::require_serialized_budget(
                 "agentDraftPreviewChanged",
@@ -1329,7 +1457,11 @@ impl AppState {
         kind: impl Into<String>,
     ) {
         let event = next_history_changed_event(thread_id, message_id, kind);
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             let _ = handle.emit("history-updated", event);
         }
@@ -1345,7 +1477,7 @@ impl AppState {
         reason: &str,
     ) {
         let pgid = {
-            let mut waits = self.prompt_waits.lock().unwrap();
+            let mut waits = self.prompt_waits.lock().unwrap_or_else(|p| p.into_inner());
             waits.remove(request_id).and_then(|ctrl| ctrl.pgid)
         };
         #[cfg(unix)]
@@ -1366,7 +1498,11 @@ impl AppState {
                 session.waiting_on_prompt = false;
             }
         }
-        let handle = self.app_handle.lock().unwrap().clone();
+        let handle = self
+            .app_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         if let Some(handle) = handle {
             let _ = handle.emit(
                 "agent-prompt-closed",
@@ -1383,7 +1519,7 @@ impl AppState {
     /// Close all pending prompts for a session (e.g. on disconnect or logout).
     pub async fn close_prompts_for_session(&self, session_id: &str, reason: &str) {
         let targets: Vec<(String, Option<String>)> = {
-            let waits = self.prompt_waits.lock().unwrap();
+            let waits = self.prompt_waits.lock().unwrap_or_else(|p| p.into_inner());
             waits
                 .iter()
                 .filter(|(_, ctrl)| ctrl.session_id == session_id)
@@ -1399,7 +1535,7 @@ impl AppState {
     /// Close all pending prompts for an agent label (e.g. when the agent process is stopped).
     pub async fn close_prompts_for_agent_label(&self, agent_label: &str, reason: &str) {
         let targets: Vec<(String, String, Option<String>)> = {
-            let waits = self.prompt_waits.lock().unwrap();
+            let waits = self.prompt_waits.lock().unwrap_or_else(|p| p.into_inner());
             waits
                 .iter()
                 .filter(|(_, ctrl)| ctrl.agent_label == agent_label)
@@ -1658,7 +1794,7 @@ mod tests {
 
         state.record_context_telemetry(&envelope, Some(&usage));
 
-        let logs = state.app_logs.lock().unwrap();
+        let logs = state.app_logs.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(logs.len(), 1, "exactly one profiler line recorded");
         let line = &logs[0].message;
         assert!(line.starts_with("[CONTEXT] "), "tagged as a context line");
@@ -1707,7 +1843,7 @@ mod tests {
         );
         let envelope = assemble_envelope(EnvelopeStage::Classifier, vec![request]).unwrap();
         state.record_context_telemetry(&envelope, None);
-        let line = &state.app_logs.lock().unwrap()[0].message;
+        let line = &state.app_logs.lock().unwrap_or_else(|p| p.into_inner())[0].message;
         let json = line.trim_start_matches("[CONTEXT] ");
         let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
         assert!(parsed.get("usage").is_none() || parsed["usage"].is_null());
@@ -1755,8 +1891,14 @@ mod tests {
     #[tokio::test]
     async fn start_capture_session_creates_retrievable_pairing_session() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-a".into(), Some("message-a".into()))
             .await
@@ -1783,8 +1925,14 @@ mod tests {
     #[tokio::test]
     async fn set_capture_session_state_updates_active_session() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-test".into(), None)
             .await
@@ -1816,8 +1964,14 @@ mod tests {
     #[tokio::test]
     async fn pairing_records_client_capabilities_and_rejects_wrong_protocol() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-test".into(), None)
             .await
@@ -1844,8 +1998,14 @@ mod tests {
     #[tokio::test]
     async fn reconstruction_failure_preserves_session_frames_and_raw_error() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-test".into(), None)
             .await
@@ -1910,8 +2070,14 @@ mod tests {
     #[tokio::test]
     async fn cancel_capture_session_revokes_pairing_token() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-test".into(), None)
             .await
@@ -1932,8 +2098,14 @@ mod tests {
     #[tokio::test]
     async fn expired_capture_sessions_are_cleaned_up() {
         let state = state();
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         let session = state
             .start_capture_session(3600, "thread-test".into(), None)
             .await

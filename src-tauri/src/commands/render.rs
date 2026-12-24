@@ -4,7 +4,7 @@ pub use orca_project::{export_orca_project, OrcaPrintMesh};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, State};
 
@@ -15,7 +15,7 @@ use crate::contracts::{
 };
 use crate::db;
 use crate::freecad;
-use crate::models::AppState;
+use crate::models::{AppState, PathResolver};
 use crate::services::session::write_last_snapshot;
 
 fn export_part_label(part: &ExportPartInput) -> String {
@@ -967,12 +967,14 @@ use crate::services::render::{self as render_service, configured_freecad_cmd};
 #[tauri::command]
 #[specta::specta]
 pub async fn check_freecad(state: State<'_, AppState>, app: AppHandle) -> AppResult<bool> {
-    Ok(crate::runtime_capabilities::collect_runtime_capabilities(
-        configured_freecad_cmd(&state).as_deref(),
-        &app,
-    )
-    .freecad
-    .available)
+    let freecad_cmd = configured_freecad_cmd(&state);
+    tokio::task::spawn_blocking(move || {
+        crate::runtime_capabilities::collect_runtime_capabilities(freecad_cmd.as_deref(), &app)
+            .freecad
+            .available
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("FreeCAD capability check failed: {error}")))
 }
 
 #[tauri::command]
@@ -981,14 +983,22 @@ pub async fn get_runtime_capabilities(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> AppResult<crate::contracts::RuntimeCapabilities> {
-    let custom_backends = state.config.lock().unwrap().custom_backends.clone();
-    Ok(
+    let custom_backends = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .custom_backends
+        .clone();
+    let freecad_cmd = configured_freecad_cmd(&state);
+    tokio::task::spawn_blocking(move || {
         crate::runtime_capabilities::collect_runtime_capabilities_with_custom(
-            configured_freecad_cmd(&state).as_deref(),
+            freecad_cmd.as_deref(),
             &custom_backends,
             &app,
-        ),
-    )
+        )
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("Runtime capability check failed: {error}")))
 }
 
 #[tauri::command]
@@ -1070,7 +1080,13 @@ pub async fn import_freecad_library_part(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> AppResult<ArtifactBundle> {
-    let import_path = crate::freecad_library::import_path_from_request(&request)?;
+    let roots = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .freecad_library_roots
+        .clone();
+    let import_path = crate::freecad_library::import_path_from_request(&request, &roots)?;
     let source_path = import_path
         .to_str()
         .ok_or_else(|| AppError::internal("Invalid FreeCAD library import path."))?;
@@ -1093,7 +1109,7 @@ pub async fn import_freecad_library_part(
     let _guard = state.acquire_geometry_render().await;
 
     if matches!(extension.as_str(), "stl" | "obj" | "3mf") {
-        return crate::freecad_library::import_mesh_from_request(&request, &app);
+        return crate::freecad_library::import_library_mesh(&import_path, &request.item.name, &app);
     }
 
     let result = match extension.as_str() {
@@ -1368,11 +1384,130 @@ pub async fn materialize_production_bundle(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn export_file(source_path: String, target_path: String) -> AppResult<()> {
-    std::fs::copy(&source_path, &target_path).map_err(|err| {
-        crate::contracts::AppError::persistence(format!("Failed to export file: {}", err))
-    })?;
-    Ok(())
+pub async fn export_file(
+    source_path: String,
+    target_path: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> AppResult<()> {
+    let configured_projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
+    let roots = [
+        app.app_data_dir(),
+        app.try_app_config_dir()?,
+        std::env::temp_dir(),
+        crate::project_mirror::projects_root(&app, configured_projects_root.as_deref()),
+    ];
+    tokio::task::spawn_blocking(move || {
+        let source = validate_export_source(Path::new(&source_path), &roots)?;
+        fs::copy(source, target_path)
+            .map_err(|error| AppError::persistence(format!("Failed to export file: {error}")))?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("Export task failed: {error}")))?
+}
+
+fn validate_export_source(source: &Path, roots: &[PathBuf]) -> AppResult<PathBuf> {
+    let canonical = source
+        .canonicalize()
+        .map_err(|error| AppError::validation(format!("Cannot resolve export source: {error}")))?;
+    let is_private = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "config.edn"
+                        | "config.json"
+                        | "history.sqlite"
+                        | "capture-ca-key.pem"
+                        | "codex-pre-tool-hook.json"
+                )
+            })
+    };
+    let extension = canonical
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if is_private(source)
+        || is_private(&canonical)
+        || !canonical.is_file()
+        || !matches!(
+            extension.as_str(),
+            "stl"
+                | "step"
+                | "stp"
+                | "3mf"
+                | "obj"
+                | "glb"
+                | "gltf"
+                | "zip"
+                | "png"
+                | "svg"
+                | "ecky"
+                | "eckypuppet"
+                | "fcmacro"
+                | "json"
+                | "csv"
+                | "pdf"
+        )
+    {
+        return Err(AppError::validation(
+            "Source is not an exportable artifact.",
+        ));
+    }
+    if !roots
+        .iter()
+        .filter(|root| root.is_absolute())
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| root.is_dir() && canonical.starts_with(root))
+    {
+        return Err(AppError::validation(
+            "Export source is outside Ecky's artifact and project folders.",
+        ));
+    }
+    Ok(canonical)
+}
+
+#[test]
+fn export_source_requires_an_allowed_file_within_a_root() {
+    let temp = std::env::temp_dir().join(format!("ecky-export-path-{}", uuid::Uuid::new_v4()));
+    let root = temp.join("artifacts");
+    fs::create_dir_all(&root).unwrap();
+    for path in [
+        root.join("part.STEP"),
+        root.join("config.json"),
+        root.join("codex-pre-tool-hook.json"),
+        root.join("private.txt"),
+        temp.join("outside.stl"),
+    ] {
+        fs::write(path, b"test").unwrap();
+    }
+    assert!(validate_export_source(&root.join("part.STEP"), std::slice::from_ref(&root)).is_ok());
+    for path in [
+        root.join("config.json"),
+        root.join("codex-pre-tool-hook.json"),
+        root.join("private.txt"),
+        root.join("../outside.stl"),
+        root.join("missing.stl"),
+    ] {
+        assert!(
+            validate_export_source(&path, std::slice::from_ref(&root)).is_err(),
+            "{path:?}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.join("outside.stl"), root.join("link.stl")).unwrap();
+        assert!(validate_export_source(&root.join("link.stl"), &[root]).is_err());
+    }
+    fs::remove_dir_all(&temp).unwrap();
 }
 
 #[tauri::command]
@@ -1382,7 +1517,11 @@ pub async fn export_multipart_stl_zip(
     target_path: String,
     model_name: String,
 ) -> AppResult<()> {
-    export_multipart_stl_zip_impl(&parts, &target_path, model_name)
+    tokio::task::spawn_blocking(move || {
+        export_multipart_stl_zip_impl(&parts, &target_path, model_name)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("Multipart STL export task failed: {error}")))?
 }
 
 fn export_3mf_impl(

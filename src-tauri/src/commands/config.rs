@@ -149,7 +149,7 @@ fn resolve_editor_paths(binding: &ThreadSourceBinding) -> (PathBuf, PathBuf) {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_config(state: State<'_, AppState>) -> AppResult<Config> {
-    let config = state.config.lock().unwrap();
+    let config = state.config.lock().unwrap_or_else(|p| p.into_inner());
     Ok(config.clone())
 }
 
@@ -223,7 +223,7 @@ pub async fn get_design_system_prompt(
 ) -> AppResult<String> {
     let _ = provider;
     let (source_language, geometry_backend) = {
-        let config = state.config.lock().unwrap();
+        let config = state.config.lock().unwrap_or_else(|p| p.into_inner());
         (
             config.default_source_language,
             config.default_geometry_backend,
@@ -241,7 +241,7 @@ pub async fn get_design_system_prompt(
 pub async fn get_app_logs(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::contracts::AppLogEntry>> {
-    let logs = state.app_logs.lock().unwrap();
+    let logs = state.app_logs.lock().unwrap_or_else(|p| p.into_inner());
     Ok(logs.iter().cloned().collect())
 }
 
@@ -496,14 +496,22 @@ mod tests {
 
         persist_config_transaction(&root, requested, &state).unwrap();
 
-        let memory = state.config.lock().unwrap().clone();
+        let memory = state
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         assert!(!memory.mcp.auto_agents[0].start_on_demand);
         let disk =
             crate::config_store::load_config(&root, config("fallback"), |config, _| Ok(config))
                 .unwrap()
                 .config;
         assert_eq!(disk, memory);
-        let status = state.config_persistence_status.lock().unwrap().clone();
+        let status = state
+            .config_persistence_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         assert!(!status.cleanup_pending);
         assert!(status
             .warnings
@@ -530,7 +538,10 @@ mod tests {
             crate::config_store::load_config(&root, config("fallback"), |config, _| Ok(config))
                 .unwrap()
                 .config;
-        assert_eq!(reopened, *state.config.lock().unwrap());
+        assert_eq!(
+            reopened,
+            *state.config.lock().unwrap_or_else(|p| p.into_inner())
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -554,12 +565,24 @@ mod tests {
 
         persist_config_transaction(&root, request, &state).unwrap();
 
-        let status = state.config_persistence_status.lock().unwrap().clone();
+        let status = state
+            .config_persistence_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         assert_eq!(
             status.warnings,
             vec!["CONFIG_DEPRECATED_START_ON_DEMAND_DROPPED: mcp.autoAgents[].startOnDemand"]
         );
-        assert!(!state.config.lock().unwrap().mcp.auto_agents[0].start_on_demand);
+        assert!(
+            !state
+                .config
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .mcp
+                .auto_agents[0]
+                .start_on_demand
+        );
         let edn = fs::read_to_string(root.join(crate::config_store::CONFIG_EDN_FILE)).unwrap();
         assert!(!edn.contains("start-on-demand"));
         fs::remove_dir_all(root).unwrap();
@@ -582,7 +605,7 @@ mod tests {
         let error = persist_config_transaction(&root, invalid, &state).unwrap_err();
 
         assert!(!error.to_string().contains("sentinel-secret"));
-        assert_eq!(*state.config.lock().unwrap(), old);
+        assert_eq!(*state.config.lock().unwrap_or_else(|p| p.into_inner()), old);
         let disk =
             crate::config_store::load_config(&root, config("fallback"), |config, _| Ok(config))
                 .unwrap()
@@ -612,7 +635,10 @@ mod tests {
             crate::config_store::load_config(&root, config("fallback"), |config, _| Ok(config))
                 .unwrap()
                 .config;
-        assert_eq!(disk, *state.config.lock().unwrap());
+        assert_eq!(
+            disk,
+            *state.config.lock().unwrap_or_else(|p| p.into_inner())
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -625,7 +651,11 @@ mod tests {
         let outcome = persist_config_transaction(&root, config("new"), &state).unwrap();
 
         assert!(outcome.cleanup_pending);
-        let status = state.config_persistence_status.lock().unwrap().clone();
+        let status = state
+            .config_persistence_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         assert!(status.cleanup_pending);
         assert_eq!(status.warnings, vec!["config.json: cleanup-pending"]);
 
@@ -637,7 +667,11 @@ mod tests {
         .unwrap();
         let retried = persist_config_transaction(&root, config("newer"), &state).unwrap();
         assert!(!retried.cleanup_pending);
-        let recovered = state.config_persistence_status.lock().unwrap().clone();
+        let recovered = state
+            .config_persistence_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         assert!(!recovered.cleanup_pending);
         assert!(recovered.warnings.is_empty());
         assert!(!root.join(crate::config_store::CONFIG_JSON_FILE).exists());
@@ -839,7 +873,12 @@ pub async fn open_or_create_blank_design_thread(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "Untitled design".to_string());
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     let reusable_thread_id = latest_empty_bound_thread_id(&conn)
         .map_err(|err| crate::contracts::AppError::persistence(err.to_string()))?;
@@ -893,7 +932,12 @@ pub async fn get_project_source(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<ProjectSourceDocument> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     ensure_project_source_document(&app, &conn, projects_root.as_deref(), &thread_id)
 }
@@ -908,7 +952,12 @@ pub async fn list_external_shape_sources(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::external_shapes::ExternalShapeSource>> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     let document =
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &thread_id)?;
@@ -935,7 +984,12 @@ pub async fn apply_external_shape_plane_crop(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<crate::external_shapes::ApplyExternalShapePlaneCropResult> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     let document =
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &request.thread_id)?;
@@ -954,7 +1008,12 @@ pub async fn remove_external_shape_plane_crop(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<crate::external_shapes::RemoveExternalShapePlaneCropResult> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     let document =
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &request.thread_id)?;
@@ -976,7 +1035,12 @@ pub async fn preview_external_shape_surface_trim_path(
     crate::surface_trim_external_shapes::require_surface_trim_schema_version(
         request.schema_version,
     )?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     validate_surface_trim_target_message(
         &conn,
@@ -1016,7 +1080,12 @@ pub async fn preview_external_shape_surface_trim_loop(
     crate::surface_trim_external_shapes::require_surface_trim_schema_version(
         request.schema_version,
     )?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     validate_surface_trim_target_message(
         &conn,
@@ -1050,7 +1119,12 @@ pub async fn preview_external_shape_surface_trim_region(
     crate::surface_trim_external_shapes::require_surface_trim_schema_version(
         request.schema_version,
     )?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     validate_surface_trim_target_message(
         &conn,
@@ -1132,7 +1206,12 @@ pub async fn apply_external_shape_surface_trim(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<crate::surface_trim_source::ApplySurfaceTrimResult> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     validate_surface_trim_target_message(
         &conn,
@@ -1156,7 +1235,12 @@ pub async fn remove_external_shape_surface_trim(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<crate::surface_trim_source::RemoveSurfaceTrimResult> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     validate_surface_trim_target_message(
         &conn,
@@ -1207,7 +1291,12 @@ pub async fn save_project_source(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<ProjectSourceDocument> {
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let conn = state.db.lock().await;
     let mut document =
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &thread_id)?;
@@ -1287,7 +1376,12 @@ pub async fn open_project_in_editor(
     let thread_id = thread_id.ok_or_else(|| {
         crate::contracts::AppError::validation("Source file requires a design thread.")
     })?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let document = {
         let conn = state.db.lock().await;
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &thread_id)?
@@ -1321,7 +1415,12 @@ pub async fn reveal_project_folder(
     let thread_id = thread_id.ok_or_else(|| {
         crate::contracts::AppError::validation("Source folder requires a design thread.")
     })?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let document = {
         let conn = state.db.lock().await;
         ensure_project_source_document(&app, &conn, projects_root.as_deref(), &thread_id)?
@@ -1357,7 +1456,12 @@ pub async fn open_imported_cad_source(
     let message_id = message_id.ok_or_else(|| {
         crate::contracts::AppError::validation("CAD source requires an imported message.")
     })?;
-    let projects_root = state.config.lock().unwrap().projects_root.clone();
+    let projects_root = state
+        .config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .projects_root
+        .clone();
     let (document, cad_file) = {
         let conn = state.db.lock().await;
         let document =

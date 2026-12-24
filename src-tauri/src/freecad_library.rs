@@ -39,20 +39,6 @@ pub fn search_freecad_library(
     let mut items = Vec::new();
 
     for root in roots {
-        let root = root.canonicalize().map_err(|err| {
-            AppError::persistence(format!(
-                "Failed to resolve FreeCAD library root '{}': {}",
-                root.display(),
-                err
-            ))
-        })?;
-        if !root.is_dir() {
-            return Err(AppError::validation(format!(
-                "FreeCAD library root '{}' is not a directory.",
-                root.display()
-            )));
-        }
-
         let groups = scan_groups(&root)?;
         for (group_key, group) in groups {
             if !request.include_architecture && is_architecture_path(&group_key) {
@@ -76,14 +62,33 @@ pub fn search_freecad_library(
     Ok(items.into_iter().skip(offset).take(limit).collect())
 }
 
-pub fn import_path_from_request(request: &FreecadLibraryImportRequest) -> AppResult<PathBuf> {
-    let path = PathBuf::from(&request.item.import_path);
-    if !path.exists() {
-        return Err(AppError::not_found(format!(
-            "FreeCAD library part '{}' was not found at '{}'.",
-            request.item.name,
-            path.display()
-        )));
+pub fn import_path_from_request(
+    request: &FreecadLibraryImportRequest,
+    configured_roots: &[String],
+) -> AppResult<PathBuf> {
+    let requested_path = Path::new(&request.item.import_path);
+    if requested_path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(AppError::validation(
+            "FreeCAD library import path contains traversal.",
+        ));
+    }
+    let path = requested_path
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            AppError::not_found(format!(
+                "FreeCAD library part '{}' was not found.",
+                request.item.name
+            ))
+        })?;
+    if !configured_roots.is_empty() && !path_is_in_configured_roots(&path, configured_roots) {
+        return Err(AppError::validation(
+            "FreeCAD library import is outside the configured library folders.",
+        ));
     }
     let ext = extension_key(&path).ok_or_else(|| {
         AppError::validation(format!(
@@ -102,12 +107,12 @@ pub fn import_path_from_request(request: &FreecadLibraryImportRequest) -> AppRes
     Ok(path)
 }
 
-pub fn import_mesh_from_request(
-    request: &FreecadLibraryImportRequest,
+pub(crate) fn import_library_mesh(
+    source_path: &Path,
+    name: &str,
     app: &dyn PathResolver,
 ) -> AppResult<ArtifactBundle> {
-    let source_path = import_path_from_request(request)?;
-    let ext = extension_key(&source_path).ok_or_else(|| {
+    let ext = extension_key(source_path).ok_or_else(|| {
         AppError::validation(format!(
             "FreeCAD library mesh '{}' has no importable extension.",
             source_path.display()
@@ -116,25 +121,25 @@ pub fn import_mesh_from_request(
     if !MESH_IMPORTABLE_EXTENSIONS.contains(&ext.as_str()) {
         return Err(AppError::validation(format!(
             "FreeCAD library part '{}' is a CAD import, not a mesh import.",
-            request.item.name
+            source_path.display()
         )));
     }
 
     let source_bytes =
-        fs::read(&source_path).map_err(|err| AppError::persistence(err.to_string()))?;
+        fs::read(source_path).map_err(|err| AppError::persistence(err.to_string()))?;
     let content_hash = digest_segments([source_bytes.as_slice()]);
-    let label = if request.item.name.trim().is_empty() {
+    let label = if name.trim().is_empty() {
         source_path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .map(humanize_name)
             .unwrap_or_else(|| "Imported Mesh".to_string())
     } else {
-        request.item.name.clone()
+        name.to_string()
     };
     let warning = "Imported mesh models are reference-only; CAD booleans and topology selectors are unavailable.".to_string();
     let (bundle, _) = persist_mesh_runtime(
-        &source_path,
+        source_path,
         &ext,
         &content_hash,
         format!("imported-mesh-{}", short_digest(&content_hash)),
@@ -202,7 +207,7 @@ fn persist_mesh_runtime(
         document: DocumentMetadata {
             document_name: label.clone(),
             document_label: label.clone(),
-            source_path: Some(path_to_string(&source_path)?),
+            source_path: Some(path_to_string(source_path)?),
             object_count: 1,
             warnings: vec![warning.clone()],
         },
@@ -340,24 +345,45 @@ pub fn import_generated_capture_mesh(
     })
 }
 
+fn path_is_in_configured_roots(path: &Path, configured_roots: &[String]) -> bool {
+    configured_roots
+        .iter()
+        .filter(|root| !root.trim().is_empty())
+        .filter_map(|root| Path::new(root.trim()).canonicalize().ok())
+        .any(|root| root.is_dir() && path.starts_with(root))
+}
+
 fn resolve_roots(request_roots: &[String], configured_roots: &[String]) -> AppResult<Vec<PathBuf>> {
+    if configured_roots.is_empty() {
+        return Err(AppError::validation(
+            "No FreeCAD library folder configured. Pick a local FreeCAD-library folder first.",
+        ));
+    }
     let roots = if request_roots.is_empty() {
         configured_roots
     } else {
         request_roots
     };
-    let roots = roots
+    roots
         .iter()
-        .map(|root| root.trim())
-        .filter(|root| !root.is_empty())
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
-    if roots.is_empty() {
-        return Err(AppError::validation(
-            "No FreeCAD library folder configured. Pick a local FreeCAD-library folder first.",
-        ));
-    }
-    Ok(roots)
+        .map(|root| {
+            let path = Path::new(root.trim())
+                .canonicalize()
+                .ok()
+                .filter(|path| path.is_dir())
+                .ok_or_else(|| {
+                    AppError::validation(format!(
+                        "FreeCAD library root '{root}' is not an existing directory."
+                    ))
+                })?;
+            if !request_roots.is_empty() && !path_is_in_configured_roots(&path, configured_roots) {
+                return Err(AppError::validation(
+                    "FreeCAD library search root is outside the configured library folders.",
+                ));
+            }
+            Ok(path)
+        })
+        .collect()
 }
 
 fn scan_groups(root: &Path) -> AppResult<BTreeMap<String, ItemGroup>> {
@@ -382,8 +408,14 @@ fn scan_dir(root: &Path, dir: &Path, groups: &mut BTreeMap<String, ItemGroup>) -
         if file_name.starts_with('.') || file_name == "thumbnails" {
             continue;
         }
-        if path.is_dir() {
+        let file_type = entry
+            .file_type()
+            .map_err(|error| AppError::persistence(error.to_string()))?;
+        if file_type.is_dir() {
             scan_dir(root, &path, groups)?;
+            continue;
+        }
+        if !file_type.is_file() {
             continue;
         }
         let Some(ext) = extension_key(&path) else {
@@ -469,14 +501,12 @@ fn thumbnail_path(root: &Path, paths_by_format: &BTreeMap<String, PathBuf>) -> O
     let fcstd_path = paths_by_format.get("fcstd")?;
     let stem = fcstd_path.file_stem()?.to_str()?;
     let parent_preview = fcstd_path.with_file_name(format!("{stem}.png"));
-    if parent_preview.exists() {
-        return Some(parent_preview.to_string_lossy().to_string());
-    }
-    let candidate = root.join("thumbnails").join(format!("{stem}.png"));
-    if candidate.exists() {
-        return Some(candidate.to_string_lossy().to_string());
-    }
-    None
+    let library_preview = root.join("thumbnails").join(format!("{stem}.png"));
+    [parent_preview, library_preview]
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .find(|path| path.starts_with(root) && path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn tags_for_item(key: &str, formats: &[String]) -> Vec<String> {
@@ -672,6 +702,55 @@ mod tests {
     }
 
     #[test]
+    fn freecad_library_rejects_unauthorized_search_and_import_paths() {
+        let root = temp_root("root-policy");
+        let library = root.join("library");
+        let outside = root.join("library-other");
+        fs::create_dir_all(&library).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(library.join("part.step"), b"step").unwrap();
+        let outside_part = outside.join("private.step");
+        fs::write(&outside_part, b"step").unwrap();
+        let configured = vec![library.display().to_string()];
+        let mut search = FreecadLibrarySearchRequest {
+            query: String::new(),
+            roots: configured.clone(),
+            limit: None,
+            offset: 0,
+            include_architecture: true,
+        };
+        let item = search_freecad_library(&search, &configured)
+            .unwrap()
+            .remove(0);
+        assert!(search_freecad_library(&search, &[]).is_err());
+        let mut import = FreecadLibraryImportRequest {
+            item,
+            thread_id: None,
+            title: None,
+        };
+        assert!(import_path_from_request(&import, &configured).is_ok());
+        search.roots = vec![outside.display().to_string()];
+        assert!(search_freecad_library(&search, &configured).is_err());
+        import.item.import_path = outside_part.display().to_string();
+        assert!(import_path_from_request(&import, &configured).is_err());
+        #[cfg(unix)]
+        {
+            let link = library.join("link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            search.roots = vec![link.display().to_string()];
+            assert!(search_freecad_library(&search, &configured).is_err());
+            search.roots.clear();
+            assert_eq!(
+                search_freecad_library(&search, &configured).unwrap().len(),
+                1
+            );
+            import.item.import_path = link.join("private.step").display().to_string();
+            assert!(import_path_from_request(&import, &configured).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn search_groups_formats_and_prefers_step_import() {
         let root = temp_root("formats");
         let dir = root.join("Mechanical Parts").join("Bearings");
@@ -687,7 +766,7 @@ mod tests {
             offset: 0,
             include_architecture: false,
         };
-        let items = search_freecad_library(&request, &[]).unwrap();
+        let items = search_freecad_library(&request, &request.roots).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].preferred_format, "step");
         assert!(items[0].formats.contains(&"fcstd".to_string()));
@@ -712,9 +791,9 @@ mod tests {
             offset,
             include_architecture: false,
         };
-        let first = search_freecad_library(&request(0), &[]).unwrap();
-        let second = search_freecad_library(&request(50), &[]).unwrap();
-        let third = search_freecad_library(&request(100), &[]).unwrap();
+        let first = search_freecad_library(&request(0), &request(0).roots).unwrap();
+        let second = search_freecad_library(&request(50), &request(50).roots).unwrap();
+        let third = search_freecad_library(&request(100), &request(100).roots).unwrap();
 
         assert_eq!((first.len(), second.len(), third.len()), (50, 50, 25));
         let ids = first
@@ -742,13 +821,20 @@ mod tests {
             offset: 0,
             include_architecture: false,
         };
-        assert!(search_freecad_library(&request, &[]).unwrap().is_empty());
+        assert!(search_freecad_library(&request, &request.roots)
+            .unwrap()
+            .is_empty());
 
         let request = FreecadLibrarySearchRequest {
             include_architecture: true,
             ..request
         };
-        assert_eq!(search_freecad_library(&request, &[]).unwrap().len(), 1);
+        assert_eq!(
+            search_freecad_library(&request, &request.roots)
+                .unwrap()
+                .len(),
+            1
+        );
 
         let _ = fs::remove_dir_all(root);
     }
@@ -769,7 +855,7 @@ mod tests {
             offset: 0,
             include_architecture: false,
         };
-        let items = search_freecad_library(&request, &[]).unwrap();
+        let items = search_freecad_library(&request, &request.roots).unwrap();
         assert_eq!(items.len(), 3);
         assert!(items
             .iter()
@@ -799,13 +885,21 @@ mod tests {
             offset: 0,
             include_architecture: false,
         };
-        let item = search_freecad_library(&request, &[]).unwrap().remove(0);
-        let bundle = import_mesh_from_request(
+        let item = search_freecad_library(&request, &request.roots)
+            .unwrap()
+            .remove(0);
+        let path = import_path_from_request(
             &FreecadLibraryImportRequest {
                 item,
                 thread_id: None,
                 title: None,
             },
+            &request.roots,
+        )
+        .unwrap();
+        let bundle = import_library_mesh(
+            &path,
+            "Fan Guard",
             &TestResolver {
                 root: app_root.clone(),
             },

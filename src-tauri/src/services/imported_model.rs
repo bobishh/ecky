@@ -153,7 +153,13 @@ pub async fn import_model_intent(
                 thread_id: None,
                 title: None,
             };
-            let import_path = crate::freecad_library::import_path_from_request(&request)?;
+            let roots = state
+                .config
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .freecad_library_roots
+                .clone();
+            let import_path = crate::freecad_library::import_path_from_request(&request, &roots)?;
             let source_path = import_path
                 .to_str()
                 .ok_or_else(|| AppError::internal("Invalid FreeCAD library import path."))?;
@@ -172,7 +178,7 @@ pub async fn import_model_intent(
                 )));
             }
             let bundle = if matches!(extension.as_str(), "stl" | "obj" | "3mf") {
-                crate::freecad_library::import_mesh_from_request(&request, app)?
+                crate::freecad_library::import_library_mesh(&import_path, &request.item.name, app)?
             } else {
                 match extension.as_str() {
                     "fcstd" => freecad::import_fcstd(

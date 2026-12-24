@@ -1,5 +1,8 @@
 use serde_json::{json, Value};
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
 const MAX_HOOK_INPUT_BYTES: u64 = 1_048_576;
@@ -24,26 +27,41 @@ pub fn write_runtime_descriptor_at(
     callback_url: &str,
     token: &str,
 ) -> std::io::Result<()> {
-    let parent = path.parent().expect("descriptor path parent");
-    std::fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing descriptor directory"))?;
+    let mut directory = DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    directory.mode(0o700);
+    directory.create(parent)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::symlink_metadata(parent)?;
+        // SAFETY: geteuid reads the current effective user ID.
+        if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Invalid hook descriptor directory",
+            ));
+        }
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
     }
+    let data = serde_json::to_vec(&json!({"endpoint": callback_url, "token": token}))
+        .map_err(std::io::Error::other)?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(&json!({"endpoint": callback_url, "token": token}))
-            .map_err(std::io::Error::other)?,
-    )?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(&data);
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    std::fs::rename(temporary, path)?;
-    Ok(())
+    result
 }
 
 pub fn runtime_descriptor() -> std::io::Result<Value> {
@@ -55,6 +73,22 @@ pub fn runtime_descriptor_at(path: &PathBuf) -> std::io::Result<Value> {
     serde_json::from_slice(&raw).map_err(std::io::Error::other)
 }
 
+fn callback_endpoint(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let token = url.path().strip_prefix("/codex-pre-tool-hook/")?;
+    (url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some(url)
+}
+
 /// Entry point used by the Ecky executable when Codex invokes its registered
 /// PreToolUse command hook. Any parse/network failure emits a deny decision.
 pub fn maybe_run_from_process_args() -> Option<i32> {
@@ -64,17 +98,9 @@ pub fn maybe_run_from_process_args() -> Option<i32> {
     }
     let endpoint = runtime_descriptor()
         .ok()
-        .and_then(|descriptor| {
-            descriptor
-                .get("endpoint")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
+        .and_then(|descriptor| callback_endpoint(descriptor.get("endpoint")?.as_str()?));
     let mut body = Vec::new();
-    let response = if endpoint.starts_with("http://127.0.0.1:")
-        && endpoint.contains("/codex-pre-tool-hook/")
-    {
+    let response = if let Some(endpoint) = endpoint {
         std::io::stdin()
             .take(MAX_HOOK_INPUT_BYTES + 1)
             .read_to_end(&mut body)
@@ -94,6 +120,8 @@ pub fn maybe_run_from_process_args() -> Option<i32> {
                     .ok()?;
                 runtime.block_on(async move {
                     reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
                         .timeout(std::time::Duration::from_secs(3))
                         .build()
                         .ok()?
@@ -169,10 +197,26 @@ mod tests {
     }
 
     #[test]
+    fn codex_pre_tool_hook_callback_requires_a_loopback_endpoint() {
+        for host in ["127.0.0.1:39249", "localhost:39249"] {
+            assert!(
+                callback_endpoint(&format!("http://{host}/codex-pre-tool-hook/token")).is_some()
+            );
+        }
+        for endpoint in [
+            "http://localhost.evil:39249/codex-pre-tool-hook/token",
+            "http://127.0.0.1:39249@evil.test/codex-pre-tool-hook/token",
+            "http://evil.test/?redirect=/codex-pre-tool-hook/token",
+            "http://127.0.0.1:39249/codex-pre-tool-hook/",
+        ] {
+            assert!(callback_endpoint(endpoint).is_none(), "{endpoint}");
+        }
+    }
+
+    #[test]
     fn runtime_descriptor_keeps_url_and_token_out_of_hook_definition() {
         let directory =
             std::env::temp_dir().join(format!("ecky-hook-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("descriptor.json");
         let token = uuid::Uuid::new_v4().to_string();
         let endpoint = format!("http://127.0.0.1:39249/codex-pre-tool-hook/{token}");
@@ -180,6 +224,14 @@ mod tests {
         let descriptor = runtime_descriptor_at(&path).unwrap();
         assert_eq!(descriptor["token"], token);
         assert_eq!(descriptor["endpoint"], endpoint);
+        #[cfg(unix)]
+        {
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                directory.metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 }

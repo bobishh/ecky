@@ -828,6 +828,10 @@ fn load_or_build_graph(
     let mut cache = cache_mutex()
         .lock()
         .map_err(|_| AppError::internal("Failed to access surface trim graph cache."))?;
+    const MAX_SURFACE_TRIM_GRAPHS: usize = 32;
+    if cache.len() >= MAX_SURFACE_TRIM_GRAPHS && !cache.contains_key(source_mesh_content_digest) {
+        cache.clear();
+    }
     cache.insert(source_mesh_content_digest.to_string(), entry.clone());
     Ok(entry)
 }

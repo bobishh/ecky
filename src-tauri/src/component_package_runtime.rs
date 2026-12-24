@@ -35,6 +35,54 @@ pub(crate) struct DerivedComponentSourceContract {
     pub initial_params: DesignParams,
 }
 
+const MAX_PACKAGE_ARCHIVE_ENTRIES: usize = 4096;
+const MAX_PACKAGE_EXPANDED_BYTES: u64 = 128 * 1024 * 1024;
+
+fn check_archive_entry_count(count: usize) -> AppResult<()> {
+    if count > MAX_PACKAGE_ARCHIVE_ENTRIES {
+        return Err(AppError::validation(
+            "Component package contains too many archive entries.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_archive_entry_kind(entry: &zip::read::ZipFile<'_>) -> AppResult<()> {
+    let kind = entry.unix_mode().unwrap_or(0) & 0o170000;
+    let expected = if entry.is_dir() { 0o040000 } else { 0o100000 };
+    if kind != 0 && kind != expected {
+        return Err(AppError::validation(format!(
+            "Component package archive entry '{}' has an unsupported file type. Symlinks and special files are not allowed.",
+            entry.name()
+        )));
+    }
+    Ok(())
+}
+
+fn copy_archive_entry(
+    entry: zip::read::ZipFile<'_>,
+    remaining: &mut u64,
+    output: &mut impl Write,
+) -> AppResult<()> {
+    check_archive_entry_kind(&entry)?;
+    let name = entry.name().to_string();
+    let written = std::io::copy(&mut entry.take(*remaining + 1), output).map_err(|error| {
+        AppError::parse(format!(
+            "Failed to read component package entry '{name}': {error}"
+        ))
+    })?;
+    *remaining = remaining
+        .checked_sub(written)
+        .ok_or_else(|| AppError::validation("Component package archive expands beyond 128 MiB."))?;
+    Ok(())
+}
+
+fn read_archive_entry(entry: zip::read::ZipFile<'_>, remaining: &mut u64) -> AppResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    copy_archive_entry(entry, remaining, &mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn read_component_package_manifest(project_dir: &Path) -> AppResult<ComponentPackage> {
     let path = project_dir.join(COMPONENT_PACKAGE_FILE_NAME);
     let raw = fs::read_to_string(&path).map_err(|err| {
@@ -171,7 +219,10 @@ pub fn read_component_package_from_archive(archive_path: &Path) -> AppResult<Com
             err
         ))
     })?;
-    let package = if let Some(payload) = read_payload_archive_bytes(&mut archive, archive_path)? {
+    let mut remaining = MAX_PACKAGE_EXPANDED_BYTES;
+    let package = if let Some(payload) =
+        read_payload_archive_bytes(&mut archive, archive_path, &mut remaining)?
+    {
         read_component_package_from_payload(&payload, archive_path)?
     } else {
         read_component_package_manifest_entry(&mut archive, archive_path)?
@@ -197,24 +248,20 @@ pub fn read_component_package_header_from_archive(
             err
         ))
     })?;
+    check_archive_entry_count(archive.len())?;
     let header_result = {
         match archive.by_name(COMPONENT_PACKAGE_HEADER_FILE_NAME) {
-            Ok(mut header_file) => {
-                let mut raw = String::new();
-                header_file.read_to_string(&mut raw).map_err(|err| {
-                    AppError::parse(format!(
-                        "Failed to read component package header from archive '{}': {}",
-                        archive_path.display(),
-                        err
-                    ))
-                })?;
-                let header: ComponentPackageHeader = serde_json::from_str(&raw).map_err(|err| {
-                    AppError::parse(format!(
-                        "Failed to parse component package header from archive '{}': {}",
-                        archive_path.display(),
-                        err
-                    ))
-                })?;
+            Ok(header_file) => {
+                let mut remaining = MAX_PACKAGE_EXPANDED_BYTES;
+                let raw = read_archive_entry(header_file, &mut remaining)?;
+                let header: ComponentPackageHeader =
+                    serde_json::from_slice(&raw).map_err(|err| {
+                        AppError::parse(format!(
+                            "Failed to parse component package header from archive '{}': {}",
+                            archive_path.display(),
+                            err
+                        ))
+                    })?;
                 validate_component_package_header(&header)?;
                 Some(header)
             }
@@ -257,8 +304,17 @@ pub fn extract_component_package_archive(
     })?;
 
     let archive_label = archive_path.display().to_string();
-    if let Some(payload) = read_payload_archive_bytes(&mut archive, archive_path)? {
-        extract_archive_entries(&mut archive, &archive_label, target_dir, true)?;
+    let mut envelope_remaining = MAX_PACKAGE_EXPANDED_BYTES;
+    if let Some(payload) =
+        read_payload_archive_bytes(&mut archive, archive_path, &mut envelope_remaining)?
+    {
+        extract_archive_entries(
+            &mut archive,
+            &archive_label,
+            target_dir,
+            true,
+            &mut envelope_remaining,
+        )?;
         let mut payload_archive = ZipArchive::new(Cursor::new(payload)).map_err(|err| {
             AppError::parse(format!(
                 "Failed to parse component package payload from archive '{}': {}",
@@ -266,14 +322,22 @@ pub fn extract_component_package_archive(
                 err
             ))
         })?;
+        let mut payload_remaining = MAX_PACKAGE_EXPANDED_BYTES;
         extract_archive_entries(
             &mut payload_archive,
             &format!("payload in {}", archive_label),
             target_dir,
             false,
+            &mut payload_remaining,
         )?;
     } else {
-        extract_archive_entries(&mut archive, &archive_label, target_dir, false)?;
+        extract_archive_entries(
+            &mut archive,
+            &archive_label,
+            target_dir,
+            false,
+            &mut envelope_remaining,
+        )?;
     }
 
     read_component_package_manifest(target_dir)
@@ -316,7 +380,8 @@ pub fn read_decoded_package_payload(archive_path: &Path) -> AppResult<Vec<u8>> {
             archive_path.display()
         ))
     })?;
-    read_payload_archive_bytes(&mut archive, archive_path)?.ok_or_else(|| {
+    let mut remaining = MAX_PACKAGE_EXPANDED_BYTES;
+    read_payload_archive_bytes(&mut archive, archive_path, &mut remaining)?.ok_or_else(|| {
         AppError::validation(format!(
             "Component package archive '{}' has no '{}' payload envelope; cannot install into the content-addressed store.",
             archive_path.display(),
@@ -849,8 +914,10 @@ fn validate_component_source_refs(project_dir: &Path, package: &ComponentPackage
 fn read_payload_archive_bytes<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     archive_path: &Path,
+    remaining: &mut u64,
 ) -> AppResult<Option<Vec<u8>>> {
-    let mut payload = match archive.by_name(COMPONENT_PACKAGE_PAYLOAD_FILE_NAME) {
+    check_archive_entry_count(archive.len())?;
+    let payload = match archive.by_name(COMPONENT_PACKAGE_PAYLOAD_FILE_NAME) {
         Ok(payload) => payload,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(err) => {
@@ -861,13 +928,9 @@ fn read_payload_archive_bytes<R: Read + Seek>(
             )));
         }
     };
-    let mut encoded = String::new();
-    payload.read_to_string(&mut encoded).map_err(|err| {
-        AppError::parse(format!(
-            "Failed to read component package payload from archive '{}': {}",
-            archive_path.display(),
-            err
-        ))
+    let encoded = read_archive_entry(payload, remaining)?;
+    let encoded = std::str::from_utf8(&encoded).map_err(|error| {
+        AppError::parse(format!("Component package payload is not UTF-8: {error}"))
     })?;
     let decoded = general_purpose::STANDARD
         .decode(encoded.trim())
@@ -899,7 +962,8 @@ fn read_component_package_manifest_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     archive_path: &Path,
 ) -> AppResult<ComponentPackage> {
-    let mut manifest = archive
+    check_archive_entry_count(archive.len())?;
+    let manifest = archive
         .by_name(COMPONENT_PACKAGE_FILE_NAME)
         .map_err(|err| {
             AppError::validation(format!(
@@ -909,15 +973,9 @@ fn read_component_package_manifest_entry<R: Read + Seek>(
                 err
             ))
         })?;
-    let mut raw = String::new();
-    manifest.read_to_string(&mut raw).map_err(|err| {
-        AppError::parse(format!(
-            "Failed to read component package manifest from archive '{}': {}",
-            archive_path.display(),
-            err
-        ))
-    })?;
-    let package: ComponentPackage = serde_json::from_str(&raw).map_err(|err| {
+    let mut remaining = MAX_PACKAGE_EXPANDED_BYTES;
+    let raw = read_archive_entry(manifest, &mut remaining)?;
+    let package: ComponentPackage = serde_json::from_slice(&raw).map_err(|err| {
         AppError::parse(format!(
             "Failed to parse component package manifest from archive '{}': {}",
             archive_path.display(),
@@ -932,57 +990,75 @@ fn extract_archive_entries<R: Read + Seek>(
     archive_label: &str,
     target_dir: &Path,
     skip_payload: bool,
+    remaining: &mut u64,
 ) -> AppResult<()> {
+    check_archive_entry_count(archive.len())?;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|err| {
+        let entry = archive.by_index(index).map_err(|err| {
             AppError::parse(format!(
                 "Failed to read component package archive entry {} from '{}': {}",
                 index, archive_label, err
             ))
         })?;
-        let entry_name = entry.name().to_string();
+        check_archive_entry_kind(&entry)?;
+        let entry_name = entry.name();
+        let relative_path = safe_archive_path(entry_name)?;
         if skip_payload && entry_name == COMPONENT_PACKAGE_PAYLOAD_FILE_NAME {
             continue;
         }
-        let relative_path = safe_archive_path(&entry_name)?;
-        let output_path = target_dir.join(relative_path);
-
         if entry.is_dir() {
-            fs::create_dir_all(&output_path).map_err(|err| {
-                AppError::persistence(format!(
-                    "Failed to create component package directory '{}': {}",
-                    output_path.display(),
-                    err
-                ))
-            })?;
+            ensure_extraction_directory(target_dir, &relative_path)?;
             continue;
         }
 
-        if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                AppError::persistence(format!(
-                    "Failed to create component package directory '{}': {}",
-                    parent.display(),
-                    err
-                ))
+        let parent = relative_path.parent().unwrap_or(Path::new(""));
+        let output_dir = ensure_extraction_directory(target_dir, parent)?;
+        let output_path = target_dir.join(relative_path);
+        let temporary = output_dir.join(format!(".ecky-extract-{}.tmp", uuid::Uuid::new_v4()));
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| {
+                AppError::persistence(format!("Cannot create extracted file: {error}"))
             })?;
+        let result = copy_archive_entry(entry, remaining, &mut output);
+        drop(output);
+        let result = result.and_then(|()| {
+            fs::rename(&temporary, &output_path).map_err(|error| {
+                AppError::persistence(format!(
+                    "Cannot write extracted file '{}': {error}",
+                    output_path.display()
+                ))
+            })
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
         }
-        let mut output = fs::File::create(&output_path).map_err(|err| {
-            AppError::persistence(format!(
-                "Failed to create component package file '{}': {}",
-                output_path.display(),
-                err
-            ))
-        })?;
-        std::io::copy(&mut entry, &mut output).map_err(|err| {
-            AppError::persistence(format!(
-                "Failed to extract component package file '{}': {}",
-                output_path.display(),
-                err
-            ))
-        })?;
+        result?;
     }
     Ok(())
+}
+
+fn ensure_extraction_directory(root: &Path, relative: &Path) -> AppResult<PathBuf> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        path.push(component.as_os_str());
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(AppError::validation(format!(
+                    "Component package destination '{}' is not a regular directory.",
+                    path.display()
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&path).map_err(|error| AppError::persistence(error.to_string()))?;
+            }
+            Err(error) => return Err(AppError::persistence(error.to_string())),
+        }
+    }
+    Ok(path)
 }
 
 fn safe_library_segment(value: &str, label: &str) -> AppResult<String> {
@@ -1001,7 +1077,78 @@ fn safe_library_segment(value: &str, label: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+#[test]
+fn package_archive_budget_counts_actual_bytes_across_entries() {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["one", "two"] {
+        writer
+            .start_file(
+                name,
+                FileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+        writer.write_all(b"abc").unwrap();
+    }
+    let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+    let mut remaining = 5;
+    assert_eq!(
+        read_archive_entry(archive.by_index(0).unwrap(), &mut remaining).unwrap(),
+        b"abc"
+    );
+    assert_eq!(remaining, 2);
+    assert!(read_archive_entry(archive.by_index(1).unwrap(), &mut remaining).is_err());
+    assert!(check_archive_entry_count(MAX_PACKAGE_ARCHIVE_ENTRIES + 1).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extraction_refuses_a_symlinked_destination_subdirectory() {
+    let root = std::env::temp_dir().join(format!("ecky-extract-{}", uuid::Uuid::new_v4()));
+    let target = root.join("target");
+    let outside = root.join("outside");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, target.join("parts")).unwrap();
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("parts/model.ecky", FileOptions::default())
+        .unwrap();
+    writer.write_all(b"model").unwrap();
+    let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+    assert!(extract_archive_entries(&mut archive, "test", &target, false, &mut 1024).is_err());
+    assert!(!outside.join("model.ecky").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn package_archive_rejects_symlinks() {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .add_symlink("part.ecky", "elsewhere.ecky", FileOptions::default())
+        .unwrap();
+    assert!(validate_payload_archive(&writer.finish().unwrap().into_inner()).is_err());
+}
+
+#[test]
+fn archive_paths_reject_traversal_and_platform_prefixes() {
+    for name in [
+        "../part.ecky",
+        "/part.ecky",
+        "parts\\part.ecky",
+        "C:part.ecky",
+        "parts/C:/part.ecky",
+    ] {
+        assert!(safe_archive_path(name).is_err(), "{name:?}");
+    }
+    assert!(safe_archive_path("parts/part.ecky").is_ok());
+}
+
 pub(crate) fn safe_archive_path(entry_name: &str) -> AppResult<PathBuf> {
+    if entry_name.contains(['\\', ':', '\0']) {
+        return Err(AppError::validation(format!(
+            "Component package archive entry '{entry_name}' is not safe to extract."
+        )));
+    }
     let path = Path::new(entry_name);
     let mut output = PathBuf::new();
     for component in path.components() {
@@ -1223,30 +1370,15 @@ pub fn validate_payload_archive(payload: &[u8]) -> AppResult<ValidatedPayload> {
     let mut archive = ZipArchive::new(Cursor::new(payload)).map_err(|err| {
         AppError::parse(format!("Failed to parse package payload archive: {err}"))
     })?;
+    check_archive_entry_count(archive.len())?;
+    let mut remaining = MAX_PACKAGE_EXPANDED_BYTES;
     let mut seen: HashSet<String> = HashSet::new();
     let mut entries: Vec<ValidatedPayloadEntry> = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
-        let mut file = archive.by_index(index).map_err(|err| {
+        let file = archive.by_index(index).map_err(|err| {
             AppError::parse(format!("Failed to read payload entry {index}: {err}"))
         })?;
-        if file.is_dir() {
-            continue;
-        }
-        if let Some(mode) = file.unix_mode() {
-            let kind = mode & 0o170000;
-            if kind == 0o120000 {
-                return Err(AppError::validation(format!(
-                    "Package payload entry '{}' is a symlink; symlinks are not allowed.",
-                    file.name()
-                )));
-            }
-            if kind != 0 && kind != 0o100000 {
-                return Err(AppError::validation(format!(
-                    "Package payload entry '{}' is not a regular file.",
-                    file.name()
-                )));
-            }
-        }
+        check_archive_entry_kind(&file)?;
         // Reject non-UTF-8 archive names: decode from raw bytes.
         let raw_name = file.name_raw();
         let decoded_name = std::str::from_utf8(raw_name).map_err(|_| {
@@ -1256,6 +1388,9 @@ pub fn validate_payload_archive(payload: &[u8]) -> AppResult<ValidatedPayload> {
             ))
         })?;
         let normalized = normalize_payload_path(decoded_name)?;
+        if file.is_dir() {
+            continue;
+        }
         // Reserved integrity sidecar cannot ship inside a payload. Nested
         // files with this basename are ordinary payload content; only the
         // runtime-owned root sidecar is reserved.
@@ -1278,12 +1413,7 @@ pub fn validate_payload_archive(payload: &[u8]) -> AppResult<ValidatedPayload> {
                 normalized
             )));
         }
-        let mut content = Vec::new();
-        file.read_to_end(&mut content).map_err(|err| {
-            AppError::parse(format!(
-                "Failed to read payload entry '{normalized}': {err}"
-            ))
-        })?;
+        let content = read_archive_entry(file, &mut remaining)?;
         entries.push(ValidatedPayloadEntry {
             path: normalized,
             content,
@@ -1326,8 +1456,7 @@ pub fn encode_validated_payload_archive(payload: &ValidatedPayload) -> AppResult
 }
 
 fn normalize_payload_path(entry_name: &str) -> AppResult<String> {
-    let slashed = entry_name.replace('\\', "/");
-    let safe = safe_archive_path(&slashed)?;
+    let safe = safe_archive_path(entry_name)?;
     safe.to_str()
         .map(|path| path.replace('\\', "/"))
         .ok_or_else(|| {
@@ -3366,7 +3495,7 @@ mod package_payload_store_tests {
         let payload = payload_zip(&[
             (COMPONENT_PACKAGE_FILE_NAME, b"{}"),
             ("src/a.txt", b"x"),
-            ("src\\a.txt", b"y"),
+            ("src/./a.txt", b"y"),
         ]);
         let err = validate_payload_archive(&payload).expect_err("duplicate rejected");
         assert!(err.message.contains("duplicate"), "{}", err.message);

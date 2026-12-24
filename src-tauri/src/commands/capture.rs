@@ -25,11 +25,13 @@ pub async fn apply_capture_preview(
 pub async fn start_capture_session(
     target: Option<ExistingCaptureTarget>,
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> AppResult<crate::contracts::CaptureSessionInfo> {
     let target = {
         let db = state.db.lock().await;
         resolve_capture_target(&db, target)?
     };
+    crate::capture_server::ensure_capture_server_started(&state, &app).await?;
     let mut session = state
         .start_capture_session(
             CAPTURE_SESSION_TTL_SECS,
@@ -487,6 +489,7 @@ async fn reopen_run(
     let frames = read_capture_manifest(&app.app_data_dir().join("captures"), &run.id)
         .map(|manifest| manifest.frames)
         .unwrap_or_default();
+    crate::capture_server::ensure_capture_server_started(state, app).await?;
     let session = state
         .reopen_capture_session(&run, frames, CAPTURE_SESSION_TTL_SECS)
         .await?;

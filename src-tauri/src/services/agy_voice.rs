@@ -40,7 +40,7 @@ impl AgyVoice {
     pub(crate) fn snapshot(&self) -> Option<AgyVoiceSnapshot> {
         self.session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|session| session.snapshot.clone())
     }
@@ -48,7 +48,7 @@ impl AgyVoice {
     pub(crate) fn owns_thread(&self, thread_id: &str) -> bool {
         self.session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .is_some_and(|session| session.held && session.snapshot.ecky_thread_id == thread_id)
     }
@@ -57,7 +57,11 @@ impl AgyVoice {
         state: &AppState,
         thread_id: &str,
     ) -> AppResult<(AgyVoiceSnapshot, Option<Uuid>)> {
-        let mut slot = state.agy_voice.session.lock().unwrap();
+        let mut slot = state
+            .agy_voice
+            .session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if let Some(session) = slot.as_mut().filter(|session| session.held) {
             if session.snapshot.ecky_thread_id != thread_id {
                 return Err(AppError::conflict(
@@ -76,7 +80,11 @@ impl AgyVoice {
             .as_ref()
             .and_then(|session| session.snapshot.terminal_id.as_ref())
         {
-            state.agent_terminals.lock().unwrap().remove(previous);
+            state
+                .agent_terminals
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(previous);
         }
         let session = VoiceSession {
             lease,
@@ -97,7 +105,11 @@ impl AgyVoice {
     }
 
     pub(crate) fn stop(state: &AppState, thread_id: &str) -> AppResult<AgyVoiceSnapshot> {
-        let mut slot = state.agy_voice.session.lock().unwrap();
+        let mut slot = state
+            .agy_voice
+            .session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let session = slot
             .as_mut()
             .filter(|session| session.snapshot.ecky_thread_id == thread_id)
@@ -112,7 +124,7 @@ impl AgyVoice {
     pub(crate) fn is_requested(&self, lease: Uuid) -> bool {
         self.session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .is_some_and(|session| session.lease == lease && session.held && session.requested)
     }
@@ -122,7 +134,7 @@ impl AgyVoice {
             .agy_voice
             .session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_mut()
             .filter(|session| session.lease == lease && session.requested)
         {
@@ -135,7 +147,7 @@ impl AgyVoice {
             .agy_voice
             .session
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_mut()
             .filter(|session| session.lease == lease)
         {
@@ -154,7 +166,12 @@ impl AgyVoice {
     }
 
     pub(crate) fn shutdown(&self) {
-        if let Some(session) = self.session.lock().unwrap().as_mut() {
+        if let Some(session) = self
+            .session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
             session.requested = false;
             session.held = false;
             if let Some(killer) = session.killer.as_mut() {
@@ -176,7 +193,12 @@ impl VoiceSession {
 }
 
 fn emit(state: &AppState, snapshot: &AgyVoiceSnapshot) {
-    if let Some(app) = state.app_handle.lock().unwrap().as_ref() {
+    if let Some(app) = state
+        .app_handle
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
         let _ = app.emit("agy-voice-updated", snapshot);
     }
 }
@@ -420,7 +442,11 @@ fn run_pty(
     let pty: AgentTerminalPty = Arc::new(Mutex::new(pair.master));
     let terminal_id = format!("agy-voice:{}", workspace.thread_id);
     let child = {
-        let mut slot = state.agy_voice.session.lock().unwrap();
+        let mut slot = state
+            .agy_voice
+            .session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let Some(session) = slot
             .as_mut()
             .filter(|session| session.lease == lease && session.held && session.requested)
@@ -525,7 +551,7 @@ impl Call {
         }
         self.live = live;
         if let Some(input) = voice_input(session.requested, self.sent, ready && !self.mismatch) {
-            let mut writer = writer.lock().unwrap();
+            let mut writer = writer.lock().unwrap_or_else(|p| p.into_inner());
             writer
                 .write_all(input)
                 .and_then(|_| writer.flush())
@@ -562,7 +588,12 @@ fn supervise_pty(
     loop {
         match rx.recv_timeout(Duration::from_millis(60)) {
             Ok(data) => {
-                if let Ok(size) = terminal.pty.lock().unwrap().get_size() {
+                if let Ok(size) = terminal
+                    .pty
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_size()
+                {
                     term.resize(size.rows, size.cols);
                 }
                 term.process(&data);
@@ -592,7 +623,7 @@ fn supervise_pty(
                     .agy_voice
                     .session
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|p| p.into_inner())
                     .as_mut()
                     .filter(|session| session.lease == lease)
                 {
@@ -607,7 +638,11 @@ fn supervise_pty(
                 false
             }
         };
-        let mut slot = state.agy_voice.session.lock().unwrap();
+        let mut slot = state
+            .agy_voice
+            .session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let Some(session) = slot
             .as_mut()
             .filter(|session| session.lease == lease && session.held)
@@ -644,7 +679,12 @@ fn bind_conversation(state: &AppState, workspace: &VoiceWorkspace, id: &str) -> 
         )?;
         Ok(())
     })?;
-    if let Some(app) = state.app_handle.lock().unwrap().as_ref() {
+    if let Some(app) = state
+        .app_handle
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
         let _ = app.emit(
             "agy-provider-updated",
             serde_json::json!({
@@ -753,16 +793,26 @@ assert read(4) == b"exit"
             wait_for(Phase::Idle);
             let terminal_id = format!("agy-voice:{thread_id}");
             let writer = {
-                let terminals = state.agent_terminals.lock().unwrap();
+                let terminals = state
+                    .agent_terminals
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
                 let runtime = &terminals[&terminal_id];
                 assert!(runtime.snapshot.active);
                 assert!(runtime.snapshot.vt_stream.contains("Work continued"));
                 runtime.writer.clone()
             };
-            writer.lock().unwrap().write_all(b"exit").unwrap();
+            writer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .write_all(b"exit")
+                .unwrap();
             worker.join().unwrap().unwrap();
             assert!(
-                !state.agent_terminals.lock().unwrap()[&terminal_id]
+                !state
+                    .agent_terminals
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())[&terminal_id]
                     .snapshot
                     .active
             );

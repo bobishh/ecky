@@ -49,6 +49,7 @@ pub mod sketch_constraint_validation;
 pub mod sketch_preview_draft;
 pub mod sketch_preview_submission;
 pub mod structural_verification;
+pub(crate) mod subprocess;
 pub mod target;
 pub mod thread_creation;
 pub mod version_runtime_repair;

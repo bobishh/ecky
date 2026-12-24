@@ -153,7 +153,7 @@ pub(super) fn apply_macro_buffer_replacements(
 fn get_session_macro_buffer(ctx: &AgentContext) -> AppResult<SessionMacroBuffer> {
     macro_buffers()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .get(&ctx.session_id)
         .cloned()
         .ok_or_else(|| {
@@ -163,11 +163,23 @@ fn get_session_macro_buffer(ctx: &AgentContext) -> AppResult<SessionMacroBuffer>
         })
 }
 
-fn set_session_macro_buffer(ctx: &AgentContext, buffer: SessionMacroBuffer) {
+const MAX_MACRO_BUFFERS: usize = 512;
+
+pub(crate) fn remove_session_macro_buffer(session_id: &str) {
     macro_buffers()
         .lock()
-        .unwrap()
-        .insert(ctx.session_id.clone(), buffer);
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(session_id);
+}
+
+fn set_session_macro_buffer(ctx: &AgentContext, buffer: SessionMacroBuffer) {
+    let mut buffers = macro_buffers().lock().unwrap_or_else(|p| p.into_inner());
+    if buffers.len() >= MAX_MACRO_BUFFERS && !buffers.contains_key(&ctx.session_id) {
+        if let Some(session_id) = buffers.keys().next().cloned() {
+            buffers.remove(&session_id);
+        }
+    }
+    buffers.insert(ctx.session_id.clone(), buffer);
 }
 
 pub async fn handle_macro_buffer_get(

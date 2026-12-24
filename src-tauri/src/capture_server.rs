@@ -20,8 +20,10 @@ use rcgen::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -148,7 +150,15 @@ fn capture_ca(certificate_root: &FsPath) -> io::Result<CaptureCa> {
     let key_path = certificate_root.join("capture-ca-key.pem");
     if cert_path.exists() && key_path.exists() {
         let cert_pem = std::fs::read_to_string(cert_path)?;
-        let key_pem = std::fs::read_to_string(key_path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW);
+        let mut key_file = options.open(&key_path)?;
+        #[cfg(unix)]
+        key_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let mut key_pem = String::new();
+        key_file.read_to_string(&mut key_pem)?;
         let key = KeyPair::from_pem(&key_pem).map_err(rcgen_io)?;
         let params = CertificateParams::from_ca_cert_pem(&cert_pem).map_err(rcgen_io)?;
         let certificate = params.self_signed(&key).map_err(rcgen_io)?;
@@ -169,8 +179,16 @@ fn capture_ca(certificate_root: &FsPath) -> io::Result<CaptureCa> {
     params.distinguished_name = name;
     let key_pair = KeyPair::generate().map_err(rcgen_io)?;
     let certificate = params.self_signed(&key_pair).map_err(rcgen_io)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut key_file = options.open(&key_path)?;
+    #[cfg(unix)]
+    key_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    key_file.set_len(0)?;
+    key_file.write_all(key_pair.serialize_pem().as_bytes())?;
     std::fs::write(&cert_path, certificate.pem())?;
-    std::fs::write(&key_path, key_pair.serialize_pem())?;
     Ok(CaptureCa {
         pem: certificate.pem(),
         der: certificate.der().to_vec(),
@@ -752,13 +770,49 @@ pub fn router(state: AppState, root: PathBuf) -> Router {
         .merge(crate::live_paper_rtc::router())
 }
 
-pub async fn serve(state: AppState, app: Arc<dyn PathResolver + Send + Sync>) -> io::Result<()> {
+pub(crate) async fn ensure_capture_server_started(
+    state: &AppState,
+    app: &dyn PathResolver,
+) -> AppResult<()> {
+    if !cfg!(feature = "module-capture") {
+        return Err(AppError::validation(
+            "Capture is unavailable in this build.",
+        ));
+    }
+    let state = state.clone();
+    let data_dir = app.app_data_dir();
+    // The first request can disconnect while the certificate worker is still writing.
+    tokio::spawn(async move {
+        let _startup = state.capture_server_start_lock.lock().await;
+        if state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            return Ok(());
+        }
+        start_capture_server(state.clone(), data_dir)
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("Failed to start LAN capture service: {error}"))
+            })
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("Capture startup task failed: {error}")))?
+}
+
+async fn start_capture_server(state: AppState, data_dir: PathBuf) -> io::Result<()> {
     crate::live_paper_rtc::initialize_crypto_provider();
     let ip = local_lan_ip();
-    let certificate_root = app.app_data_dir().join("capture-certificates");
-    let ca = capture_ca(&certificate_root)?;
-    let ca_der = ca.der.clone();
-    let (certificate_pem, key_pem) = capture_leaf(&ca, ip)?;
+    let certificate_root = data_dir.join("capture-certificates");
+    let (ca_der, certificate_pem, key_pem) = tokio::task::spawn_blocking(move || {
+        let ca = capture_ca(&certificate_root)?;
+        let (certificate_pem, key_pem) = capture_leaf(&ca, ip)?;
+        Ok::<_, io::Error>((ca.der, certificate_pem, key_pem))
+    })
+    .await
+    .map_err(io::Error::other)??;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem(certificate_pem, key_pem)
         .await
         .map_err(io::Error::other)?;
@@ -770,9 +824,8 @@ pub async fn serve(state: AppState, app: Arc<dyn PathResolver + Send + Sync>) ->
     let trust_port = trust_listener.local_addr()?.port();
     let base_url = format!("https://{ip}:{tls_port}");
     let trust_url = format!("http://{ip}:{trust_port}/trust");
-    *state.capture_server_url.lock().unwrap() = Some(base_url.clone());
-    *state.capture_trust_url.lock().unwrap() = Some(trust_url.clone());
-    state.push_log(format!("[CAPTURE] Listening on {base_url}"));
+    let root = data_dir.join("captures");
+    tokio::fs::create_dir_all(&root).await?;
     let mdns = mdns_sd::ServiceDaemon::new().map_err(io::Error::other)?;
     let service_type = "_ecky-capture._tcp.local.";
     let properties = [("protocol", "1"), ("trust", trust_url.as_str())];
@@ -786,8 +839,6 @@ pub async fn serve(state: AppState, app: Arc<dyn PathResolver + Send + Sync>) ->
     )
     .map_err(io::Error::other)?;
     mdns.register(service).map_err(io::Error::other)?;
-    let root = app.app_data_dir().join("captures");
-    tokio::fs::create_dir_all(&root).await?;
     let trust_router = Router::new()
         .route("/trust", get(trust_page))
         .route("/trust/qr.svg", get(trust_qr))
@@ -798,17 +849,38 @@ pub async fn serve(state: AppState, app: Arc<dyn PathResolver + Send + Sync>) ->
             app: state.clone(),
             trust_url: trust_url.clone(),
         });
-    let capture_server = axum_server::from_tcp_rustls(tls_listener, tls)
-        .serve(router(state.clone(), root).into_make_service());
-    let trust_server = axum::serve(trust_listener, trust_router);
-    let result = tokio::select! {
-        result = capture_server => result.map_err(io::Error::other),
-        result = trust_server => result.map_err(io::Error::other),
-    };
-    *state.capture_server_url.lock().unwrap() = None;
-    *state.capture_trust_url.lock().unwrap() = None;
-    let _ = mdns.shutdown();
-    result
+    *state
+        .capture_trust_url
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(trust_url);
+    *state
+        .capture_server_url
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(base_url.clone());
+    state.push_log(format!("[CAPTURE] Listening on {base_url}"));
+    tokio::spawn(async move {
+        let capture_server = axum_server::from_tcp_rustls(tls_listener, tls)
+            .serve(router(state.clone(), root).into_make_service());
+        let trust_server = axum::serve(trust_listener, trust_router);
+        let result = tokio::select! {
+            result = capture_server => result.map_err(io::Error::other),
+            result = trust_server => result.map_err(io::Error::other),
+        };
+        let _startup = state.capture_server_start_lock.lock().await;
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let _ = mdns.shutdown();
+        if let Err(error) = result {
+            state.push_log(format!("[CAPTURE] LAN service stopped: {error}"));
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -822,6 +894,21 @@ mod tests {
     use image::{DynamicImage, ImageFormat, RgbImage};
     use std::io::Cursor;
     use tower::ServiceExt;
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_ca_key_is_private_on_creation_and_reload() {
+        let directory =
+            std::env::temp_dir().join(format!("ecky-capture-key-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("capture-ca-key.pem");
+        let original = capture_ca(&directory).unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let reloaded = capture_ca(&directory).unwrap();
+        assert_eq!(original.der, reloaded.der);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     fn test_state() -> AppState {
         let config = Config {
@@ -854,8 +941,14 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::capture_runs::ensure_schema(&conn).expect("capture schema");
         let state = AppState::new(config, None, conn);
-        *state.capture_server_url.lock().unwrap() = Some("http://192.0.2.1:44000".into());
-        *state.capture_trust_url.lock().unwrap() = Some("http://192.0.2.1:44001/trust".into());
+        *state
+            .capture_server_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44000".into());
+        *state
+            .capture_trust_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some("http://192.0.2.1:44001/trust".into());
         state
     }
 
@@ -875,6 +968,44 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
         bytes.into_inner()
+    }
+
+    #[cfg(feature = "module-capture")]
+    #[tokio::test]
+    async fn capture_server_start_reuses_existing_listeners() {
+        struct TestPaths(PathBuf);
+
+        impl PathResolver for TestPaths {
+            fn app_config_dir(&self) -> PathBuf {
+                self.0.clone()
+            }
+            fn app_data_dir(&self) -> PathBuf {
+                self.0.clone()
+            }
+            fn resource_path(&self, _path: &str) -> Option<PathBuf> {
+                None
+            }
+        }
+
+        let paths = TestPaths(
+            std::env::temp_dir().join(format!("ecky-capture-unused-{}", uuid::Uuid::new_v4())),
+        );
+        let state = test_state();
+        let (one, two) = tokio::join!(
+            ensure_capture_server_started(&state, &paths),
+            ensure_capture_server_started(&state, &paths),
+        );
+        one.unwrap();
+        two.unwrap();
+        assert!(!paths.0.exists());
+        assert_eq!(
+            state
+                .capture_server_url
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_deref(),
+            Some("http://192.0.2.1:44000")
+        );
     }
 
     #[tokio::test]

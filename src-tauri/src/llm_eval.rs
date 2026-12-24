@@ -1538,11 +1538,10 @@ fn sanitize_text_unbounded(value: &str) -> String {
     static SECRET_ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
     let regex = SECRET_ASSIGNMENT.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(api[_-]?key|token|authorization|password|secret|cookie|credential)\b(\s*[:=]\s*)([^\s,;]+)",
+            r#"(?i)\b(api[_-]?key|token|authorization|password|secret|cookie|credential)\b(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)"#,
         )
         .expect("static secret regex")
     });
-    let assigned = regex.replace_all(value, "$1$2[REDACTED]").into_owned();
     static BEARER: OnceLock<Regex> = OnceLock::new();
     let bearer = BEARER.get_or_init(|| {
         Regex::new(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/-]+=*").expect("static bearer regex")
@@ -1550,8 +1549,9 @@ fn sanitize_text_unbounded(value: &str) -> String {
     static API_TOKEN: OnceLock<Regex> = OnceLock::new();
     let api_token = API_TOKEN
         .get_or_init(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}\b").expect("static API token regex"));
-    let bearer = bearer.replace_all(&assigned, "$1[REDACTED]");
-    api_token.replace_all(&bearer, "[REDACTED]").into_owned()
+    let bearer = bearer.replace_all(value, "$1[REDACTED]");
+    let assigned = regex.replace_all(&bearer, "$1$2[REDACTED]");
+    api_token.replace_all(&assigned, "[REDACTED]").into_owned()
 }
 
 /// Remove common credential assignments and bearer/API tokens before a bounded

@@ -1059,7 +1059,13 @@ mod import_decode {
         Ok((vertices, triangles))
     }
 
+    const MAX_3MF_XML_BYTES: u64 = 64 * 1024 * 1024;
+
     pub(super) fn read_3mf_model_xml(path: &Path) -> AppResult<String> {
+        read_3mf_model_xml_with_limit(path, MAX_3MF_XML_BYTES)
+    }
+
+    fn read_3mf_model_xml_with_limit(path: &Path, max_bytes: u64) -> AppResult<String> {
         let file = std::fs::File::open(path).map_err(|err| {
             AppError::validation(format!("Failed to open 3MF '{}': {err}", path.display()))
         })?;
@@ -1070,7 +1076,7 @@ mod import_decode {
             ))
         })?;
         for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|err| {
+            let entry = archive.by_index(index).map_err(|err| {
                 AppError::validation(format!(
                     "3MF '{}' could not read package entry: {err}",
                     path.display()
@@ -1078,12 +1084,21 @@ mod import_decode {
             })?;
             if entry.name() == "3D/3dmodel.model" {
                 let mut model = String::new();
-                entry.read_to_string(&mut model).map_err(|err| {
-                    AppError::validation(format!(
-                        "3MF '{}' model is invalid: {err}",
+                entry
+                    .take(max_bytes + 1)
+                    .read_to_string(&mut model)
+                    .map_err(|err| {
+                        AppError::validation(format!(
+                            "3MF '{}' model is invalid: {err}",
+                            path.display()
+                        ))
+                    })?;
+                if model.len() as u64 > max_bytes {
+                    return Err(AppError::validation(format!(
+                        "3MF '{}' model exceeds the XML size limit.",
                         path.display()
-                    ))
-                })?;
+                    )));
+                }
                 return Ok(model);
             }
         }
@@ -1091,6 +1106,25 @@ mod import_decode {
             "3MF '{}' is missing the 3D/3dmodel.model part.",
             path.display()
         )))
+    }
+
+    #[test]
+    fn mesh_asset_3mf_xml_rejects_over_limit_entry() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("ecky-3mf-size-{}.3mf", uuid::Uuid::new_v4()));
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        archive
+            .start_file(
+                "3D/3dmodel.model",
+                zip::write::FileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        archive.write_all(b"<model/>").unwrap();
+        archive.finish().unwrap();
+        assert!(read_3mf_model_xml_with_limit(&path, 7).is_err());
+        assert_eq!(read_3mf_model_xml_with_limit(&path, 8).unwrap(), "<model/>");
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// Parse the 3MF core `<mesh>` blocks into one aggregated indexed mesh. Authored
@@ -1101,12 +1135,23 @@ mod import_decode {
         model_xml: &str,
         path: &Path,
     ) -> AppResult<(Vec<[f64; 3]>, Vec<[u32; 3]>)> {
-        let mesh_block_re = regex::Regex::new(r"(?s)<mesh\b.*?</mesh>").expect("static mesh regex");
-        let vertex_tag_re = regex::Regex::new(r"<vertex\b[^>]*>").expect("static vertex regex");
-        let triangle_tag_re =
-            regex::Regex::new(r"<triangle\b[^>]*>").expect("static triangle regex");
-        let attribute_re =
-            regex::Regex::new(r#"(\w+)\s*=\s*["']([^"']*)["']"#).expect("static attribute regex");
+        use std::sync::OnceLock;
+
+        static MESH_BLOCK: OnceLock<regex::Regex> = OnceLock::new();
+        static VERTEX_TAG: OnceLock<regex::Regex> = OnceLock::new();
+        static TRIANGLE_TAG: OnceLock<regex::Regex> = OnceLock::new();
+        static ATTRIBUTE: OnceLock<regex::Regex> = OnceLock::new();
+        let mesh_block_re = MESH_BLOCK.get_or_init(|| {
+            regex::Regex::new(r"(?s)<mesh\b.*?</mesh>").expect("static mesh regex")
+        });
+        let vertex_tag_re = VERTEX_TAG
+            .get_or_init(|| regex::Regex::new(r"<vertex\b[^>]*>").expect("static vertex regex"));
+        let triangle_tag_re = TRIANGLE_TAG.get_or_init(|| {
+            regex::Regex::new(r"<triangle\b[^>]*>").expect("static triangle regex")
+        });
+        let attribute_re = ATTRIBUTE.get_or_init(|| {
+            regex::Regex::new(r#"(\w+)\s*=\s*["']([^"']*)["']"#).expect("static attribute regex")
+        });
 
         let mut vertices: Vec<[f64; 3]> = Vec::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
@@ -1115,14 +1160,14 @@ mod import_decode {
             let block = mesh_block.as_str();
             let vertex_base = vertices.len();
             for tag in vertex_tag_re.find_iter(block) {
-                let attributes = capture_xml_attributes(tag.as_str(), &attribute_re);
+                let attributes = capture_xml_attributes(tag.as_str(), attribute_re);
                 let x = require_3mf_scalar(&attributes, "x", path)?;
                 let y = require_3mf_scalar(&attributes, "y", path)?;
                 let z = require_3mf_scalar(&attributes, "z", path)?;
                 vertices.push([x, y, z]);
             }
             for tag in triangle_tag_re.find_iter(block) {
-                let attributes = capture_xml_attributes(tag.as_str(), &attribute_re);
+                let attributes = capture_xml_attributes(tag.as_str(), attribute_re);
                 let v1 = require_3mf_index(&attributes, "v1", vertex_base, path)?;
                 let v2 = require_3mf_index(&attributes, "v2", vertex_base, path)?;
                 let v3 = require_3mf_index(&attributes, "v3", vertex_base, path)?;
