@@ -3,15 +3,17 @@ import test from 'node:test';
 
 import { appendTranscriptToPrompt, encodePcm16Wav, supportsPromptVoiceInput } from './pushToTalk';
 
-test('voice capture cannot route managed-provider or MCP dialogue to separate STT', () => {
+test('local dictation accepts provider prompts without enabling standalone NVIDIA, MCP or agent replies', () => {
   assert.equal(supportsPromptVoiceInput({ mode: 'generate' }), true);
   assert.equal(supportsPromptVoiceInput({ mode: 'mcp-idle' }), false);
   assert.equal(supportsPromptVoiceInput({ mode: 'agent-reply', requestId: 'request', agentLabel: 'Codex' }), false);
-  for (const providerId of ['codex', 'agy']) {
-    assert.equal(supportsPromptVoiceInput({
+  for (const providerId of ['codex', 'agy', 'grok']) {
+    const provider = {
       mode: 'provider', providerId, externalConversationId: null,
       label: providerId, supportsSteer: false, supportsStop: true,
-    }), false);
+    } as const;
+    assert.equal(supportsPromptVoiceInput(provider, 'local'), true);
+    assert.equal(supportsPromptVoiceInput(provider, 'nvidia'), false);
   }
 });
 
@@ -37,4 +39,35 @@ test('appendTranscriptToPrompt preserves existing prompt spacing', () => {
   assert.equal(appendTranscriptToPrompt('', ' make a bracket '), 'make a bracket');
   assert.equal(appendTranscriptToPrompt('make a', 'bracket'), 'make a bracket');
   assert.equal(appendTranscriptToPrompt('make a\n', 'bracket'), 'make a\nbracket');
+});
+
+test('Given canceled permission When stream arrives Then stop tracks before opening audio context', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  let grant!: (stream: unknown) => void;
+  let contextCreated = false;
+  let stopped = false;
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { AudioContext: class { constructor() { contextCreated = true; } } },
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } },
+    });
+    const { createPromptAudioRecorder } = await import('./pushToTalk');
+    const recorder = createPromptAudioRecorder();
+    const starting = recorder.start();
+    recorder.cancel();
+    grant({ getTracks: () => [{ stop: () => { stopped = true; } }] });
+    await starting;
+    assert.equal(stopped, true);
+    assert.equal(contextCreated, false);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });

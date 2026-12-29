@@ -1,7 +1,10 @@
 import type { DialogueState } from '../composables/dialogueState';
+import type { SttEngine } from '../tauri/contracts';
 
-export function supportsPromptVoiceInput(dialogueState: DialogueState): boolean {
-  return dialogueState.mode === 'generate';
+export const MAX_RECORDING_SECONDS = 30;
+
+export function supportsPromptVoiceInput(dialogueState: DialogueState, engine: SttEngine = 'local'): boolean {
+  return dialogueState.mode === 'generate' || (dialogueState.mode === 'provider' && engine === 'local');
 }
 
 export interface PromptAudioCapture {
@@ -101,6 +104,7 @@ class BrowserPcmWavRecorder implements PromptAudioRecorder {
   private stream: MediaStream | null = null;
   private sampleRate = 16_000;
   private started = false;
+  private canceled = false;
 
   async start(): Promise<void> {
     const win = pushToTalkWindow();
@@ -112,24 +116,32 @@ class BrowserPcmWavRecorder implements PromptAudioRecorder {
       throw new Error('Microphone recording failed: mediaDevices.getUserMedia is unavailable.');
     }
 
-    this.cancel();
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
       },
     });
+    if (this.canceled) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    this.stream = stream;
     this.context = new AudioContextCtor();
     this.sampleRate = this.context.sampleRate;
     if (this.context.state === 'suspended') {
       await this.context.resume();
+      if (this.canceled) return;
     }
     this.source = this.context.createMediaStreamSource(this.stream);
     this.processor = this.context.createScriptProcessor(4096, 1, 1);
+    let remaining = this.sampleRate * MAX_RECORDING_SECONDS;
     this.processor.onaudioprocess = (event) => {
-      const input = event.inputBuffer.getChannelData(0);
+      if (!remaining || this.canceled) return;
+      const input = event.inputBuffer.getChannelData(0).subarray(0, remaining);
       this.chunks.push(new Float32Array(input));
+      remaining -= input.length;
     };
     this.source.connect(this.processor);
     this.processor.connect(this.context.destination);
@@ -153,11 +165,13 @@ class BrowserPcmWavRecorder implements PromptAudioRecorder {
   }
 
   cancel(): void {
+    this.canceled = true;
     void this.cleanup();
   }
 
   private async cleanup() {
     this.started = false;
+    if (this.processor) this.processor.onaudioprocess = null;
     try {
       this.processor?.disconnect();
     } catch {

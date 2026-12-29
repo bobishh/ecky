@@ -1,6 +1,124 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('Configuration Panel', () => {
+  test('Given legacy voice settings When a pack download fails Then retry, offline language switching and removal stay available', async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.addInitScript(() => {
+      const config = {
+        engines: [], selectedEngineId: '', connectionType: 'api_key', hasSeenOnboarding: true,
+        voice: { sttLanguageCode: 'en-US' },
+      };
+      const capabilities = {
+        mesh: { available: true, detail: 'bundled', path: null },
+        recommendedAuthoringContext: { engineKind: 'ecky', sourceLanguage: 'ecky', geometryBackend: 'mesh' },
+      };
+      let installed = false;
+      const downloads: string[] = [];
+      (window as any).__DOWNLOADS__ = downloads;
+      window.__TAURI_INTERNALS__ = window.__TAURI_INTERNALS__ || {};
+      window.__TAURI_INTERNALS__.transformCallback = () => 1;
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === 'get_boot_projection') return { config, history: [], workspace: null, selectedPartId: null };
+        if (cmd === 'get_boot_runtime_projection') return { config, capabilities };
+        if (cmd === 'get_agent_activity') return { events: [], latestCursor: 0 };
+        if (cmd === 'open_external_url') {
+          (window as any).__OPENED_LICENSE__ = args.url;
+          return null;
+        }
+        if (cmd === 'save_config_projection') {
+          (window as any).__SAVED_VOICE__ = structuredClone(args?.config.voice);
+          return { config: args?.config, capabilities };
+        }
+        if (cmd === 'get_dictation_pack' || cmd === 'install_dictation_pack' || cmd === 'remove_dictation_pack') {
+          if (cmd === 'install_dictation_pack') {
+            downloads.push(args?.languageCode);
+            if (downloads.length === 1) throw { code: 'persistence', message: 'Download interrupted. Try again.' };
+            installed = true;
+          }
+          if (cmd === 'remove_dictation_pack') installed = false;
+          const language = args?.languageCode === 'ru-Latn' ? null : args?.languageCode.split('-')[0];
+          if (args?.languageCode === 'en-GB') {
+            await new Promise<void>(resolve => { (window as any).__DELAYED_STATUS__ = resolve; });
+          }
+          return { installed, downloadBytes: 35_337_796, language, model: 'TinyASR' };
+        }
+        if (cmd === 'plugin:event|listen') return 1;
+        if (['get_history', 'get_active_agent_sessions', 'get_agent_terminal_snapshots', 'get_app_logs', 'list_models'].includes(cmd)) return [];
+        return null;
+      };
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const settings = page.locator('[data-window-id="settings"]');
+    await settings.getByRole('button', { name: 'APP', exact: true }).click();
+    const engine = settings.getByLabel('Dictation engine');
+    const language = settings.getByLabel('STT LANGUAGE CODE');
+    const pack = settings.getByRole('region', { name: 'Offline speech pack' });
+    await expect(engine).toHaveValue('local');
+    await expect(language).toHaveValue('en-US');
+    await expect(pack).toContainText('35.3 MB');
+    await expect(pack).toContainText('Not installed');
+    for (const name of ['TinyASR license', 'Silero VAD license']) {
+      const link = pack.getByRole('link', { name });
+      const href = await link.getAttribute('href');
+      await link.click();
+      expect(await page.evaluate(() => (window as any).__OPENED_LICENSE__)).toBe(href);
+    }
+    expect(await page.evaluate(() => (window as any).__DOWNLOADS__)).toEqual([]);
+    await pack.getByRole('button', { name: 'Download pack' }).click();
+    await expect(pack).toContainText('Download interrupted');
+    await pack.getByRole('button', { name: 'Retry download' }).click();
+    await expect(pack).toContainText('Installed');
+    await page.context().setOffline(true);
+    await language.fill('ru-RU');
+    await expect(pack).toContainText('Installed');
+    expect(await page.evaluate(() => (window as any).__DOWNLOADS__)).toEqual(['en-US', 'en-US']);
+    await pack.getByRole('button', { name: 'Remove pack' }).click();
+    await expect(pack).toContainText('Not installed');
+    await language.fill('en-GB');
+    await expect.poll(() => page.evaluate(() => typeof (window as any).__DELAYED_STATUS__)).toBe('function');
+    await language.fill('ru-Latn');
+    await expect(pack).toContainText('Unsupported');
+    await page.evaluate(() => (window as any).__DELAYED_STATUS__());
+    await expect(pack.getByRole('button', { name: 'Download pack' })).toBeDisabled();
+    await engine.selectOption('nvidia');
+    await expect(settings).toContainText('sends audio to NVIDIA');
+    await settings.getByRole('button', { name: 'SAVE REGISTRY' }).click();
+    await expect(settings).toContainText('Registry saved successfully.');
+    expect(await page.evaluate(() => (window as any).__SAVED_VOICE__)).toEqual({
+      sttLanguageCode: 'ru-Latn', sttEngine: 'nvidia',
+    });
+    await settings.getByRole('button', { name: 'AGENTS', exact: true }).click();
+    await settings.getByRole('button', { name: 'PROVIDER', exact: true }).click();
+    await settings.getByRole('button', { name: 'APP', exact: true }).click();
+    await expect(settings).toContainText('Select Local to dictate in provider prompts');
+    await expect(engine.locator('option[value="nvidia"]')).toBeDisabled();
+    await engine.selectOption('local');
+    await expect(pack).toContainText('Unsupported');
+  });
+
+  test('Given a sound recording awaiting permission When access is denied Then Settings releases the microphone', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: () => new Promise((_resolve, reject) => {
+          (window as any).__DENY_MIC__ = () => reject(new Error('Permission denied'));
+        }) },
+      });
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const settings = page.locator('[data-window-id="settings"]');
+    await settings.getByRole('button', { name: 'APP', exact: true }).click();
+    const inputs = settings.getByRole('button', { name: 'LOAD INPUTS' });
+    await settings.getByRole('button', { name: /RECORD/ }).first().click();
+    await expect(inputs).toBeDisabled();
+    await page.evaluate(() => (window as any).__DENY_MIC__());
+    await expect(inputs).toBeEnabled();
+    await expect(settings).toContainText('Permission denied');
+  });
+
   test('Given legacy config When geometry cache and FEM settings are changed Then both policies are persisted', async ({ page }) => {
     test.setTimeout(60_000);
     await page.addInitScript(() => {

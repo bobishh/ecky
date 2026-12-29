@@ -1,4 +1,9 @@
+mod audio;
+mod pack;
+
+use crate::contracts::{DictationPack, SttEngine};
 use std::path::PathBuf;
+use tokio::sync::watch;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
@@ -138,32 +143,6 @@ fn selected_nvidia_speech_engine(config: &Config) -> AppResult<NvidiaSpeechEngin
     })
 }
 
-fn validate_audio_input(input: &TranscribePromptAudioInput) -> AppResult<()> {
-    if input.base64_data.trim().is_empty() {
-        return Err(AppError::validation("Voice input was empty."));
-    }
-    if !input.mime_type.starts_with("audio/") {
-        return Err(AppError::validation(format!(
-            "Voice input must be audio, got {}.",
-            input.mime_type
-        )));
-    }
-    Ok(())
-}
-
-fn temp_audio_path(mime_type: &str) -> PathBuf {
-    let ext = if mime_type.contains("wav") {
-        "wav"
-    } else if mime_type.contains("ogg") {
-        "ogg"
-    } else if mime_type.contains("opus") {
-        "opus"
-    } else {
-        "audio"
-    };
-    std::env::temp_dir().join(format!("ecky-voice-{}.{}", Uuid::new_v4(), ext))
-}
-
 fn python_adapter_source() -> &'static str {
     r#"
 import json
@@ -230,7 +209,7 @@ except Exception as exc:
 "#
 }
 
-fn parse_python_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
+fn parse_python_failure(stderr: &[u8], stdout: &[u8], key: &str) -> AppError {
     let raw_stderr = String::from_utf8_lossy(stderr).trim().to_string();
     let raw_stdout = String::from_utf8_lossy(stdout).trim().to_string();
     let raw = if raw_stderr.is_empty() {
@@ -249,18 +228,16 @@ fn parse_python_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
             .filter(|part| !part.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
+        let message = crate::llm::redact_provider_error(&message, key);
+        let details = crate::llm::redact_provider_error(&details, key);
         if details.is_empty() {
             AppError::provider(message)
         } else {
             AppError::with_details(AppErrorCode::Provider, message, details)
         }
-    } else if raw.is_empty() {
-        AppError::provider("NVIDIA Speech transcription failed without provider detail.")
     } else {
-        AppError::with_details(
-            AppErrorCode::Provider,
-            "NVIDIA Speech transcription failed.",
-            raw,
+        AppError::provider(
+            "NVIDIA Speech transcription failed. Check the speech runtime and connection.",
         )
     }
 }
@@ -269,6 +246,7 @@ async fn transcribe_with_nvidia_speech(
     engine: NvidiaSpeechEngine,
     runtime: NvidiaSpeechRuntime,
     audio_path: PathBuf,
+    attempt_id: String,
 ) -> AppResult<PromptTranscription> {
     let output = Command::new(&runtime.python_cmd)
         .arg("-c")
@@ -277,7 +255,8 @@ async fn transcribe_with_nvidia_speech(
         .arg(&runtime.server)
         .arg(&runtime.function_id)
         .arg(&runtime.language_code)
-        .env("NVIDIA_API_KEY", engine.api_key)
+        .env("NVIDIA_API_KEY", &engine.api_key)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|err| {
@@ -292,17 +271,16 @@ async fn transcribe_with_nvidia_speech(
         })?;
 
     if !output.status.success() {
-        return Err(parse_python_failure(&output.stderr, &output.stdout));
+        return Err(parse_python_failure(
+            &output.stderr,
+            &output.stdout,
+            &engine.api_key,
+        ));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = serde_json::from_str::<PythonSpeechResult>(stdout.trim()).map_err(|err| {
-        AppError::with_details(
-            AppErrorCode::Provider,
-            "NVIDIA Speech adapter returned invalid JSON.",
-            format!("{}\n{}", err, stdout.trim()),
-        )
-    })?;
+    let parsed = serde_json::from_str::<PythonSpeechResult>(stdout.trim())
+        .map_err(|_| AppError::provider("NVIDIA Speech adapter returned invalid JSON."))?;
     let text = parsed.text.unwrap_or_default().trim().to_string();
     if text.is_empty() {
         return Err(AppError::provider(
@@ -311,9 +289,175 @@ async fn transcribe_with_nvidia_speech(
     }
 
     Ok(PromptTranscription {
+        attempt_id,
         text,
         provider: NVIDIA_SPEECH_PROVIDER.to_string(),
         model: runtime.model,
+    })
+}
+
+#[derive(Default)]
+pub struct Dictation {
+    pack_change: tokio::sync::Mutex<()>,
+    active: std::sync::Mutex<Option<(String, watch::Sender<bool>)>>,
+}
+
+impl Dictation {
+    fn begin(&self, id: &str) -> AppResult<watch::Receiver<bool>> {
+        Uuid::parse_str(id).map_err(|_| AppError::validation("Invalid dictation attempt."))?;
+        let mut active = self.active.lock().map_err(|_| worker_error())?;
+        if active
+            .as_ref()
+            .is_some_and(|(_, tx)| !tx.is_closed() && !*tx.borrow())
+        {
+            return Err(AppError::conflict(
+                "Dictation is still running. Wait or cancel it.",
+            ));
+        }
+        let (tx, rx) = watch::channel(false);
+        *active = Some((id.to_owned(), tx));
+        Ok(rx)
+    }
+
+    fn cancel(&self, id: &str) -> AppResult<()> {
+        let active = self.active.lock().map_err(|_| worker_error())?;
+        if let Some((current, tx)) = active.as_ref() {
+            if current == id {
+                tx.send_replace(true);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn worker_error() -> AppError {
+    AppError::internal("Dictation failed. Retry or reinstall the speech pack in Settings.")
+}
+
+fn cancelled() -> AppError {
+    AppError::conflict("Dictation cancelled.")
+}
+
+fn pack_root(app: &dyn PathResolver) -> PathBuf {
+    app.app_data_dir().join("dictation")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_dictation_pack(app: AppHandle, language_code: String) -> AppResult<DictationPack> {
+    let root = pack_root(&app);
+    tokio::task::spawn_blocking(move || pack::status(&root, &language_code))
+        .await
+        .map_err(|_| worker_error())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn install_dictation_pack(
+    app: AppHandle,
+    speech: State<'_, Dictation>,
+    language_code: String,
+) -> AppResult<DictationPack> {
+    let _change = speech.pack_change.lock().await;
+    pack::install(&pack_root(&app), &language_code).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_dictation_pack(
+    app: AppHandle,
+    speech: State<'_, Dictation>,
+    language_code: String,
+) -> AppResult<DictationPack> {
+    let _change = speech.pack_change.lock().await;
+    let root = pack_root(&app);
+    tokio::task::spawn_blocking(move || pack::remove(&root, &language_code))
+        .await
+        .map_err(|_| worker_error())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_prompt_transcription(
+    speech: State<'_, Dictation>,
+    attempt_id: String,
+) -> AppResult<()> {
+    speech.cancel(&attempt_id)
+}
+
+enum Route {
+    Local,
+    Nvidia(NvidiaSpeechEngine),
+}
+
+// Match the choice shown before recording against the saved preference.
+// A settings race must never turn an offline attempt into an upload.
+fn route(config: &Config, requested: SttEngine) -> AppResult<Route> {
+    if requested != config.voice.stt_engine {
+        return Err(AppError::conflict(
+            "Dictation settings changed. Record again.",
+        ));
+    }
+    match requested {
+        SttEngine::Local => Ok(Route::Local),
+        SttEngine::Nvidia => selected_nvidia_speech_engine(config).map(Route::Nvidia),
+    }
+}
+
+fn decode_base64(input: &TranscribePromptAudioInput) -> AppResult<Vec<u8>> {
+    STANDARD
+        .decode(&input.base64_data)
+        .map_err(|_| AppError::validation("Invalid recording. Hold Dictate and try again."))
+}
+
+fn transcribe_local(
+    root: &std::path::Path,
+    input: TranscribePromptAudioInput,
+    cancel: watch::Receiver<bool>,
+) -> AppResult<PromptTranscription> {
+    let check = || {
+        if *cancel.borrow() {
+            Err(cancelled())
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let lang = input
+        .language_code
+        .as_deref()
+        .and_then(pack::language)
+        .ok_or_else(|| AppError::validation("Choose English, Russian or Ukrainian in Settings."))?;
+    let pcm = audio::decode(&decode_base64(&input)?)?;
+    drop(input.base64_data);
+    check()?;
+    let mut models = pack::load(root)?;
+    check()?;
+    models.set_threads(4);
+    let mut decoder = tinyasr::Transcription::new(&models, lang, tinyasr::DEFAULT_BEAM)
+        .map_err(|_| worker_error())?;
+    decoder.push(&pcm);
+    drop(pcm);
+    decoder.finish();
+    let mut text = String::new();
+    for words in decoder {
+        check()?;
+        for word in words {
+            if !word.join && !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&word.text);
+        }
+    }
+    check()?;
+    if text.trim().is_empty() {
+        return Err(audio::no_speech());
+    }
+    Ok(PromptTranscription {
+        attempt_id: input.attempt_id,
+        text,
+        provider: "tinyasr".into(),
+        model: pack::MODEL.into(),
     })
 }
 
@@ -322,27 +466,49 @@ async fn transcribe_with_nvidia_speech(
 pub async fn transcribe_prompt_audio(
     input: TranscribePromptAudioInput,
     state: State<'_, AppState>,
+    speech: State<'_, Dictation>,
     app: AppHandle,
 ) -> AppResult<PromptTranscription> {
-    validate_audio_input(&input)?;
-    let engine = {
-        let config = state.config.lock().unwrap();
-        selected_nvidia_speech_engine(&config)?
+    if input.mime_type != "audio/wav"
+        || input.base64_data.is_empty()
+        || input.base64_data.len() > audio::MAX_BASE64
+    {
+        return Err(AppError::validation(
+            "Record up to 30 seconds of WAV audio.",
+        ));
+    }
+    let route = {
+        let config = state.config.lock().map_err(|_| worker_error())?;
+        route(&config, input.engine)?
     };
-    let runtime = NvidiaSpeechRuntime::from_input(&input, &app)?;
-    let audio_path = temp_audio_path(&input.mime_type);
-    let audio = STANDARD
-        .decode(input.base64_data.as_bytes())
-        .map_err(|err| {
-            AppError::validation(format!("Voice audio base64 decode failed: {}", err))
-        })?;
-
-    tokio::fs::write(&audio_path, audio)
-        .await
-        .map_err(|err| AppError::persistence(err.to_string()))?;
-    let result = transcribe_with_nvidia_speech(engine, runtime, audio_path.clone()).await;
-    let _ = tokio::fs::remove_file(audio_path).await;
-    result
+    let mut cancel = speech.begin(&input.attempt_id)?;
+    match route {
+        Route::Local => {
+            let root = pack_root(&app);
+            tokio::task::spawn_blocking(move || transcribe_local(&root, input, cancel))
+                .await
+                .map_err(|_| worker_error())?
+        }
+        Route::Nvidia(engine) => {
+            let runtime = NvidiaSpeechRuntime::from_input(&input, &app)?;
+            let audio = decode_base64(&input)?;
+            let file = tempfile::Builder::new()
+                .prefix("ecky-voice-")
+                .suffix(".wav")
+                .tempfile()
+                .map_err(|_| {
+                    AppError::persistence("Could not create a temporary NVIDIA recording.")
+                })?;
+            tokio::fs::write(file.path(), audio).await.map_err(|_| {
+                AppError::persistence("Could not write the temporary NVIDIA recording.")
+            })?;
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => Err(cancelled()),
+                result = transcribe_with_nvidia_speech(engine, runtime, file.path().to_owned(), input.attempt_id) => result,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -492,6 +658,7 @@ mod tests {
         let err = parse_python_failure(
             br#"{"error":"NVIDIA Speech provider error.","details":"401 Unauthorized: invalid API key","code":"StatusCode.UNAUTHENTICATED"}"#,
             b"",
+            "secret",
         );
 
         assert!(err.message.contains("provider error"));
@@ -504,5 +671,70 @@ mod tests {
 
         assert!(source.contains("bundled speech runtime"));
         assert!(!source.contains("pip install"));
+    }
+
+    #[test]
+    fn local_route_needs_no_key_and_never_selects_a_remote_engine() {
+        for connection in [None, Some("provider:codex"), Some("provider:agy")] {
+            for engines in [vec![], vec![engine("nim", "NVIDIA", "", "secret", true)]] {
+                let mut cfg = config(engines, "nim");
+                cfg.connection_type = connection.map(str::to_owned);
+                assert!(matches!(route(&cfg, SttEngine::Local), Ok(Route::Local)));
+                assert!(route(&cfg, SttEngine::Nvidia).is_err());
+                cfg.voice.stt_engine = SttEngine::Nvidia;
+                assert!(route(&cfg, SttEngine::Local).is_err());
+                assert_eq!(
+                    route(&cfg, SttEngine::Nvidia).is_ok(),
+                    connection.is_none() && !cfg.engines.is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_only_invalidates_its_own_attempt() {
+        let speech = Dictation::default();
+        let id = Uuid::new_v4().to_string();
+        let first = speech.begin(&id).unwrap();
+        assert!(speech.begin(&id).is_err());
+        speech.cancel(&id).unwrap();
+        assert!(*first.borrow());
+        let next = speech.begin(&Uuid::new_v4().to_string()).unwrap();
+        speech.cancel(&id).unwrap();
+        assert!(!*next.borrow());
+    }
+
+    #[test]
+    fn voice_engine_survives_edn_save_and_reload() {
+        let mut cfg = config(vec![], "default");
+        cfg.voice.stt_engine = SttEngine::Nvidia;
+        let saved = crate::contracts::encode_config(&cfg).unwrap();
+        assert_eq!(
+            crate::contracts::decode_config(&saved).unwrap().voice,
+            cfg.voice
+        );
+    }
+
+    #[test]
+    fn errors_hide_provider_credentials_and_unstructured_output() {
+        let failure = parse_python_failure(
+            br#"{"error":"Provider error","details":"Keep 401 but redact secret"}"#,
+            b"",
+            "secret",
+        );
+        assert!(!failure.details.as_ref().unwrap().contains("secret"));
+        assert!(failure.details.unwrap().contains("401"));
+        assert!(parse_python_failure(b"", b"private transcript", "secret")
+            .details
+            .is_none());
+    }
+
+    #[test]
+    fn given_no_cloud_opt_in_when_loading_voice_preferences_then_use_local() {
+        let voice: crate::contracts::VoiceConfig =
+            serde_json::from_str(r#"{"sttLanguageCode":"ru-RU"}"#).unwrap();
+        let value = serde_json::to_value(voice).unwrap();
+        assert_eq!(value["sttEngine"], "local");
+        assert_eq!(value["sttLanguageCode"], "ru-RU");
     }
 }

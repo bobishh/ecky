@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Ecky uses your microphone for voice conversations with your selected provider.</string>
+  <string>Ecky uses your microphone to dictate prompts locally or send audio to the speech or live voice provider you choose.</string>
 </dict>
 </plist>

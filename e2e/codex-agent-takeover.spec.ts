@@ -168,6 +168,7 @@ async function installProviderMocks(page: Page, mode: ProviderMockMode, initiall
     };
     window.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: Record<string, unknown>) => {
       w.__CODEX_CALLS__.push({ cmd, args });
+      if (cmd === 'get_dictation_pack') return { language: 'en', installed: true, downloadBytes: 100, model: 'tinyasr' };
       if (cmd === 'start_codex_voice') {
         if (w.__VOICE_ERROR__) throw { code: 'provider', message: w.__VOICE_ERROR__ };
         if (!w.__CODEX_BINDING__) {
@@ -421,11 +422,16 @@ test('Given Agy voice is requested When its PTY appears Then the terminal handle
   const launcher = page.getByRole('button', { name: 'Agent terminal', exact: true });
   const start = page.getByRole('button', { name: 'Start Agy voice conversation', exact: true });
   await page.evaluate(() => (window as any).__PUBLISH_AGY_VOICE__('some-other-thread', 'connected', null));
-  await expect(start).toBeVisible();
+  await expect(start).toBeDisabled();
+  const dictate = page.getByRole('button', { name: /dictate locally/i });
+  await expect(dictate).toBeDisabled();
+  await page.evaluate(() => (window as any).__PUBLISH_AGY_VOICE__('some-other-thread', 'closed', null));
+  await expect(dictate).toBeEnabled();
   await expect(terminal).toBeHidden();
   await expect(launcher).toHaveCount(0);
 
   await start.click();
+  await expect(dictate).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Cancel Agy voice startup', exact: true })).toBeVisible();
   await expect(terminal).toBeHidden();
   await page.evaluate(() => {
@@ -448,6 +454,7 @@ test('Given Agy voice is requested When its PTY appears Then the terminal handle
 
   await terminal.getByRole('button', { name: 'Hang up Agy voice', exact: true }).click();
   await expect(terminal).toContainText('IDLE');
+  await expect(dictate).toBeEnabled();
   await expect(terminal).toContainText('LIVE PTY');
   await terminal.locator('.window-close').click();
   await expect(terminal).toBeHidden();
@@ -1892,11 +1899,13 @@ test('Given Codex Provider When voice starts Then microphone and spoken replies 
   await page.getByRole('button', { name: 'Start Codex voice conversation' }).click();
   await expect(page.getByRole('button', { name: 'Stop Codex voice conversation' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__VOICE_MEDIA__)).toContain('play-reply');
+  await expect(page.getByRole('button', { name: /dictate locally/i })).toBeDisabled();
   const calls = await page.evaluate(() => (window as any).__CODEX_CALLS__);
   expect(calls.find((call: any) => call.cmd === 'start_codex_voice').args.input).toMatchObject({ eckyThreadId: eckyThread.id, sdp: 'offer-sdp' });
   expect(calls.some((call: any) => call.cmd === 'transcribe_prompt_audio')).toBe(false);
   await page.getByRole('button', { name: 'Stop Codex voice conversation' }).click();
   await expect(page.getByRole('button', { name: 'Start Codex voice conversation' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /dictate locally/i })).toBeEnabled();
   await expect.poll(() => page.evaluate(() => (window as any).__VOICE_MEDIA__)).toContain('microphone-stop');
   await expect.poll(() => page.evaluate(() => (window as any).__CODEX_CALLS__.filter((call: any) => call.cmd === 'stop_codex_voice').length)).toBe(1);
 });
@@ -1918,6 +1927,7 @@ test('Given Codex voice negotiation is pending When provider changes Then microp
   await page.evaluate(() => { (window as any).__VOICE_PENDING__ = true; });
   await page.getByRole('button', { name: 'Start Codex voice conversation' }).click();
   await expect(page.locator('.voice-status')).toContainText('CONNECTING');
+  await expect(page.getByRole('button', { name: /dictate locally/i })).toBeDisabled();
   await expect.poll(() => page.evaluate(() => typeof (window as any).__VOICE_RESOLVE__)).toBe('function');
   await page.getByRole('button', { name: 'Settings' }).click();
   const settings = page.locator('[data-window-id="settings"]');

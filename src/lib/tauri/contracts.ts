@@ -1679,6 +1679,38 @@ async saveRecordedAudio(base64Data: string, name: string) : Promise<Result<Asset
     else return { status: "error", error: e  as any };
 }
 },
+async getDictationPack(languageCode: string) : Promise<Result<DictationPack, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_dictation_pack", { languageCode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async installDictationPack(languageCode: string) : Promise<Result<DictationPack, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("install_dictation_pack", { languageCode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removeDictationPack(languageCode: string) : Promise<Result<DictationPack, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_dictation_pack", { languageCode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelPromptTranscription(attemptId: string) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_prompt_transcription", { attemptId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async transcribePromptAudio(input: TranscribePromptAudioInput) : Promise<Result<PromptTranscription, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("transcribe_prompt_audio", { input }) };
@@ -2246,6 +2278,7 @@ export type DesignOutput = { title?: string; versionName?: string; response?: st
 export type DesignThreadCreationMode = "blank" | "macro"
 export type DiagnosticContext = { partKey?: string | null; opName?: string | null; startLine?: number | null; endLine?: number | null; resolvedParams: DiagnosticParamValue[] }
 export type DiagnosticParamValue = { key: string; value: ParamValue }
+export type DictationPack = { installed: boolean; downloadBytes: number; model: string; language: string | null }
 export type DisplacementSpec = { imageParam: string; projection: ProjectionType; depthMm: number; invert?: boolean }
 export type DocumentMetadata = { documentName: string; documentLabel: string; sourcePath?: string | null; objectCount?: number; warnings?: string[] }
 export type DrawingImageFormat = "png" | "jpeg" | "webp"
@@ -2570,7 +2603,7 @@ export type ProjectSyncState =
  */
 "conflict"
 export type ProjectionType = "planar" | "auto" | "cylindrical" | "spherical"
-export type PromptTranscription = { text: string; provider: string; model: string }
+export type PromptTranscription = { attemptId: string; text: string; provider: string; model: string }
 export type ProposalStatusEdit = { proposalId: string; status: EnrichmentStatus }
 export type ProviderCapabilities = { steer: boolean; stop: boolean }
 export type ProviderEventKind = "assistant" | "activity"
@@ -2673,6 +2706,7 @@ export type StructuralIssue = { code: string; message: string;
 partId?: string | null; numericPayload?: number | null; diagnosticContext?: DiagnosticContext | null }
 export type StructuralMetrics = { partCount: number; modelStlSizeBytes?: number | null; modelStlTriangleCount?: number | null; modelStlComponentCount?: number | null; modelStlNonManifoldEdgeCount?: number | null; modelStlOverhangTriangleCount?: number | null; modelStlOverhangRatio?: number | null; totalVolume?: number | null; totalArea?: number | null; bbox?: ManifestBounds | null }
 export type StructuralVerificationResult = { passed: boolean; summary: string; issues: StructuralIssue[]; authoredVerifyChecks?: AuthoredVerifyCheck[]; metrics: StructuralMetrics; verifierStatus: VerifierStatus; verifierSource?: VerifierSource | null }
+export type SttEngine = "local" | "nvidia"
 export type SubmitAgentPromptReplyInput = { requestId: string; threadId: string; promptText: string; attachments?: Attachment[] }
 export type SubmitAgentPromptReplyResult = { outcome: "resolved" } | { outcome: "queued"; threadId: string; messageId: string }
 export type SurfaceTrimBoundaryPoint = { sourcePosition: [number, number, number]; sharedEdge: [number, number] | null }
@@ -2707,7 +2741,7 @@ export type ThreadTimelineRow = { id: string; parentMessageId?: string | null; r
 export type ThreadTimelineVersionSummary = { title: string | null; versionName: string | null; modelId: string | null; hasOutput: boolean; hasRuntime: boolean; hasManifest: boolean }
 export type ThreadWindowLayout = { schemaVersion?: number; rememberLayout?: boolean; windows: Partial<{ [key in string]: ThreadWindowState }> }
 export type ThreadWindowState = { visible: boolean; minimized?: boolean; x: number; y: number; width: number; height: number; z: number }
-export type TranscribePromptAudioInput = { base64Data: string; mimeType: string; languageCode?: string | null }
+export type TranscribePromptAudioInput = { attemptId: string; engine: SttEngine; base64Data: string; mimeType: string; languageCode?: string | null }
 export type TransitionCampaignRunInput = { runId: string; action: CampaignRunTransitionAction }
 export type TransitionCampaignRunResult = { run: CampaignRun; step: CampaignStepPayload; check?: CampaignTransitionCheck | null }
 export type UiField = { type: "range"; key: string; label?: string; min?: number | null; max?: number | null; step?: number | null; minFrom?: string | null; maxFrom?: string | null; frozen?: boolean } | { type: "number"; key: string; label?: string; min?: number | null; max?: number | null; step?: number | null; minFrom?: string | null; maxFrom?: string | null; frozen?: boolean } | { type: "select"; key: string; label?: string; options?: SelectOption[]; frozen?: boolean } | { type: "checkbox"; key: string; label?: string; frozen?: boolean } | { type: "image"; key: string; label?: string; frozen?: boolean }
@@ -2750,7 +2784,7 @@ export type VisionCapability =
 export type VisualIssue = { category: VisualIssueCategory; description: string; partLabel?: string | null }
 export type VisualIssueCategory = "missing_part" | "floating_part" | "connector_broken" | "reference_mismatch" | "topology_broken" | "other"
 export type VisualVerificationResult = { passed: boolean; summary: string; issues: VisualIssue[]; usage?: UsageSummary | null }
-export type VoiceConfig = { sttLanguageCode?: string }
+export type VoiceConfig = { sttEngine?: SttEngine; sttLanguageCode?: string }
 export type WebContentRecoveryState = { terminationCount: number; automaticReloadUsed: boolean; blocked: boolean; rawError: string | null; occurredAt: number | null }
 /**
  * Coherent first-load projection for one design thread. Timeline rows stay

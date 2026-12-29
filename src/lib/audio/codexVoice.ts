@@ -1,3 +1,4 @@
+import { microphone } from './microphone';
 import { listen } from '@tauri-apps/api/event';
 import { formatBackendError, startCodexVoice, stopCodexVoice } from '../tauri/client';
 import type { CodexVoiceConnection, CodexVoiceStartInput, CodexVoiceStopInput } from '../tauri/contracts';
@@ -32,6 +33,7 @@ const nativePorts: CodexVoicePorts = {
 /** Audio transport only. Rust owns provider session, dialogue and CAD lifecycle. */
 export class CodexVoiceMedia {
   private closed = false;
+  private ownsMicrophone = false;
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
   private audio: HTMLAudioElement | null = null;
@@ -50,6 +52,11 @@ export class CodexVoiceMedia {
   }
 
   async connect(): Promise<void> {
+    if (!microphone.claim('codex')) {
+      this.project('error', 'Microphone in use. Finish the current recording before starting Voice.');
+      return;
+    }
+    this.ownsMicrophone = true;
     this.project('connecting');
     try {
       const stream = await this.ports.microphone();
@@ -118,6 +125,8 @@ export class CodexVoiceMedia {
     this.closed = true;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
+    if (this.ownsMicrophone) microphone.release('codex');
+    this.ownsMicrophone = false;
     this.peer?.close();
     this.peer = null;
     if (this.audio) { this.audio.pause(); this.audio.srcObject = null; this.audio = null; }

@@ -745,6 +745,7 @@ pub fn run() {
             }));
             state.set_app_handle(app.handle().clone());
             app.manage(state.clone());
+            app.manage(crate::commands::speech::Dictation::default());
             crate::services::geometry_cache::start(state.clone(), app.handle().clone());
             if let Err(error) = crate::services::library_panel::start_component_library_indexing(
                 Arc::new(app.handle().clone()),

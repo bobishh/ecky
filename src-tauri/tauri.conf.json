@@ -37,6 +37,7 @@
     "active": true,
     "targets": "all",
     "resources": {
+      "notices/dictation": "notices/dictation",
       "../server/freecad_runner.py": "server/freecad_runner.py",
       "../model-runtime/cad_sdk.py": "model-runtime/cad_sdk.py",
       "../model-runtime/cad_framework_contract.md": "model-runtime/cad_framework_contract.md",

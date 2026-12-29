@@ -1,0 +1,13 @@
+Ecky uses the TinyASR Rust library and offers its English, Russian and Ukrainian
+model (models/en-ru-uk.tzf.gz) and voice activity data (models/silero_vad.onnx.gz)
+as an optional download. Ecky unpacks the files without modifying their weights.
+
+TinyASR and model files are distributed under Apache-2.0.
+See TinyASR-LICENSE.txt and the upstream source at
+https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+
+TinyASR credits YODAS v3 (ESPnet, CC BY 3.0) as the primary training corpus.
+For dataset attribution, see https://huggingface.co/datasets/espnet/yodas3
+
+Silero VAD is distributed under MIT by the Silero Team.
+See Silero-VAD-LICENSE.txt and https://github.com/snakers4/silero-vad

@@ -90,6 +90,32 @@ The CLI can package production STL parts with the same setup.
 ecky print-3mf print.orca.json board.3mf board=board.stl
 ```
 
+## Dictate a prompt offline
+
+In **Settings → App**, select **Local · TinyASR**, choose a speech language
+and click **Download pack**. One 35.3 MB download covers English (`en-US`),
+Russian (`ru-RU`) and Ukrainian (`uk-UA`). Choose **Save registry** to keep
+your preferences. Switching among these languages works offline. Choose
+**Remove pack** in the same panel to free the space. If verification fails,
+retry the download. You can keep typing while the pack is unavailable.
+
+In an editable Dialogue prompt, hold **Dictate** until the microphone is
+ready, speak for up to 30 seconds and release. Press Escape to cancel.
+Ecky appends the transcript to the draft. Check dimensions, units, counts
+and thread sizes before sending. Each recording uses one language, so
+mixed-language CAD terms can be misheard.
+
+Local dictation is the default. It needs no provider key. Audio stays in
+memory and the text follows the usual local draft storage rules. Sending
+the prompt is a separate action and can share the edited text with your
+selected provider. **Voice** starts a separate live conversation and
+holds the microphone until the call ends.
+
+You can explicitly select **Remote · NVIDIA Speech** in API mode. It needs
+an enabled NVIDIA NIM engine with a key and uses a temporary recording
+to send audio to NVIDIA. A local failure never switches to remote speech.
+See the [TinyASR and Silero VAD notices](src-tauri/notices/dictation/NOTICE.txt).
+
 ## Talk to Antigravity
 
 Select **Agy (Antigravity)** in Settings and choose **Voice** in Dialogue.

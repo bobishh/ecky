@@ -803,7 +803,7 @@ fn gemini_model_rank(model_id: &str) -> usize {
     }
 }
 
-fn redact_provider_error(value: &str, api_key: &str) -> String {
+pub(crate) fn redact_provider_error(value: &str, api_key: &str) -> String {
     let value = if api_key.is_empty() {
         std::borrow::Cow::Borrowed(value)
     } else {

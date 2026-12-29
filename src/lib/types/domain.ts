@@ -320,7 +320,7 @@ export interface McpConfig {
   autoAgents: AutoAgent[];
 }
 
-export interface VoiceConfig {
+export interface VoiceConfig extends Contract.VoiceConfig {
   sttLanguageCode: string;
 }
 
@@ -1305,12 +1305,16 @@ export function normalizeDeletedMessage(
   };
 }
 
+export function normalizeVoiceConfig(voice?: Contract.VoiceConfig): VoiceConfig {
+  return {
+    sttEngine: voice?.sttEngine === "nvidia" ? "nvidia" : "local",
+    sttLanguageCode: voice?.sttLanguageCode?.trim() || "en-US",
+  };
+}
+
 export function normalizeConfig(
   config: Contract.Config | AppConfig,
 ): AppConfig {
-  const rawVoice = (config as AppConfig).voice;
-  const sttLanguageCode =
-    `${rawVoice?.sttLanguageCode ?? "en-US"}`.trim() || "en-US";
   return {
     engines: Array.isArray(config.engines) ? [...config.engines] : [],
     selectedEngineId: config.selectedEngineId ?? "",
@@ -1341,9 +1345,7 @@ export function normalizeConfig(
           dingId: null,
           muted: false,
         },
-    voice: {
-      sttLanguageCode,
-    },
+    voice: normalizeVoiceConfig(config.voice),
     mcp: config.mcp
       ? {
           port: config.mcp.port ?? null,

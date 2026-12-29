@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { normalizeVoiceConfig } from '../types/domain';
 import type { AppConfig, RuntimeCapabilities, Thread } from '../types/domain';
 
 // Session Context
@@ -20,9 +21,7 @@ export const config = writable<AppConfig>({
     dingId: null,
     muted: false,
   },
-  voice: {
-    sttLanguageCode: 'en-US',
-  },
+  voice: normalizeVoiceConfig(),
   mcp: {
     port: null,
     maxSessions: null,

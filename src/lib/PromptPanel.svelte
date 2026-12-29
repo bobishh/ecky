@@ -10,8 +10,10 @@
   import AsyncActionButton from './components/AsyncActionButton.svelte';
   import ProviderMarkdown from './ProviderMarkdown.svelte';
   import Viewer from './Viewer.svelte';
-  import { appendTranscriptToPrompt, createPromptAudioRecorder, supportsPromptVoiceInput, type PromptAudioRecorder } from './audio/pushToTalk';
-  import { formatBackendError, getThreadMessageVersion, releaseVersionPreview, transcribePromptAudio } from './tauri/client';
+  import PromptDictation from './audio/PromptDictation.svelte';
+  import { microphone } from './audio/microphone';
+  import { appendTranscriptToPrompt, supportsPromptVoiceInput } from './audio/pushToTalk';
+  import { formatBackendError, getThreadMessageVersion, releaseVersionPreview } from './tauri/client';
   import { resolveVersionLoupeRuntime } from './versionLoupeRuntime';
   import type {
     Attachment,
@@ -33,7 +35,7 @@
   } from './threadTimeline';
   import { modelEngineLabel } from './modelEngineLabel';
   import type { DialogueState } from './composables/dialogueState';
-  import type { AgyProviderSnapshot, CodexQueuedPrompt, CodexTakeoverSnapshot, GrokProviderSnapshot } from './tauri/contracts';
+  import type { AgyProviderSnapshot, SttEngine, CodexQueuedPrompt, CodexTakeoverSnapshot, GrokProviderSnapshot } from './tauri/contracts';
   import type { AuthoredVerifyChip } from './controllers/structuralVerification';
   import { buildVersionAuthoredVerifyChipMap } from './versionAuthoredVerifyCards';
   import {
@@ -107,6 +109,9 @@
     activeThreadId = null,
     sendWorkspaceCapture = false,
     workspaceCaptureHint = null,
+    sttEngine = 'local',
+    apiEngineId,
+    visible = true,
     sttLanguageCode = 'en-US',
     onToggleWorkspaceCapture,
     activeVersionId = $bindable(null),
@@ -152,6 +157,9 @@
     activeThreadId?: string | null;
     sendWorkspaceCapture?: boolean;
     workspaceCaptureHint?: string | null;
+    sttEngine?: SttEngine;
+    apiEngineId?: string;
+    visible?: boolean;
     sttLanguageCode?: string;
     onToggleWorkspaceCapture?: (enabled: boolean) => void;
     activeVersionId?: string | null;
@@ -167,7 +175,6 @@
   const PROMPT_DRAFTS_STORAGE_KEY = 'ecky:prompt-drafts:v1';
   const NEW_THREAD_DRAFT_KEY = '__new__';
   const PROMPT_DRAFT_DEBOUNCE_MS = 400;
-  type VoiceState = 'idle' | 'listening' | 'transcribing' | 'error';
 
   let prompt = $state('');
   let attachments = $state<Attachment[]>([]);
@@ -199,9 +206,7 @@
   let draftScopeKey = $state<string | null>(null);
   let draftPersistTimer: number | null = null;
   let pendingDraftWrite = $state<{ scopeKey: string; prompt: string } | null>(null);
-  let voiceRecorder = $state<PromptAudioRecorder | null>(null);
-  let voiceState = $state<VoiceState>('idle');
-  let voiceStatus = $state('');
+  let dictation = $state.raw<ReturnType<typeof PromptDictation>>();
   let promptInputEl = $state<HTMLTextAreaElement | null>(null);
   let codexControlBusy = $state(false);
   let codexControlAction = $state<'history' | 'steer' | 'stop' | null>(null);
@@ -215,8 +220,10 @@
   let codexVoiceStatus = $state('');
   let codexVoiceScope: string | null = null;
   const codexVoiceAvailable = $derived(dialogueState.mode === 'provider' && dialogueState.providerId === 'codex');
-  const voiceBusy = $derived(voiceState === 'listening' || voiceState === 'transcribing');
-  const voiceInputAvailable = $derived(supportsPromptVoiceInput(dialogueState));
+  const dictationScope = $derived(JSON.stringify([
+    activeThreadId, dialogueState.mode, sttEngine, sttLanguageCode,
+    dialogueState.mode === 'provider' ? [dialogueState.providerId, dialogueState.externalConversationId] : apiEngineId,
+  ]));
   const hasImageAttachments = $derived(attachments.some((attachment) => attachment.type === 'image'));
   const promptPlaceholder = $derived(
     dialogueState.mode === 'provider' && codexTakeover?.runtime.activeTurnId
@@ -281,6 +288,8 @@
     if (!onSteerCodexTakeover || codexControlBusy || (!prompt.trim() && attachments.length === 0)) return;
     codexControlBusy = true;
     codexControlAction = 'steer';
+    dictation?.cancel();
+    flushPendingPromptDraft();
     const currentPrompt = prompt;
     const currentAttachments = [...attachments];
     const scopeKey = currentDraftScopeKey(activeThreadId);
@@ -404,6 +413,7 @@
 
   function handlePromptInput(e: Event) {
     prompt = (e.currentTarget as HTMLTextAreaElement).value;
+    if (!prompt.trim()) dictation?.cancel();
     schedulePromptDraftPersist(currentDraftScopeKey(activeThreadId), prompt);
   }
 
@@ -430,7 +440,7 @@
   }
 
   $effect(() => {
-    if (codexVoiceAvailable && activeThreadId === codexVoiceScope) return;
+    if (codexVoiceAvailable && activeThreadId === codexVoiceScope && $microphone !== 'agy') return;
     const media = codexVoice;
     codexVoice = null;
     codexVoiceState = 'idle';
@@ -439,99 +449,13 @@
   });
 
   onDestroy(() => {
-    cancelVoiceInput();
+    flushPendingPromptDraft();
     if (codexVoice) void codexVoice.close().catch(() => {});
   });
 
-  async function startVoiceInput() {
-    if (!voiceInputAvailable || voiceBusy || isGenerating || isSubmitting) return;
-    const recorder = createPromptAudioRecorder();
-    voiceRecorder = recorder;
-    voiceState = 'listening';
-    voiceStatus = 'LISTENING';
-    try {
-      await recorder.start();
-      if (!voiceInputAvailable) recorder.cancel();
-    } catch (error) {
-      if (!voiceInputAvailable) return;
-      voiceRecorder = null;
-      voiceState = 'error';
-      voiceStatus = formatBackendError(error);
-    }
-  }
-
-  async function finishVoiceInput() {
-    if (!voiceInputAvailable) {
-      cancelVoiceInput();
-      return;
-    }
-    if (voiceState !== 'listening' || !voiceRecorder) return;
-    const recorder = voiceRecorder;
-    voiceRecorder = null;
-    voiceState = 'transcribing';
-    voiceStatus = 'TRANSCRIBING';
-    try {
-      const capture = await recorder.stop();
-      if (!voiceInputAvailable) {
-        voiceState = 'idle';
-        voiceStatus = '';
-        return;
-      }
-      const transcript = await transcribePromptAudio({
-        base64Data: capture.base64Data,
-        mimeType: capture.mimeType,
-        languageCode: sttLanguageCode.trim() || 'en-US',
-      });
-      prompt = appendTranscriptToPrompt(prompt, transcript.text);
-      schedulePromptDraftPersist(currentDraftScopeKey(activeThreadId), prompt);
-      voiceState = 'idle';
-      voiceStatus = '';
-    } catch (error) {
-      voiceState = 'error';
-      voiceStatus = formatBackendError(error);
-    }
-  }
-
-  function cancelVoiceInput() {
-    if (voiceState === 'listening') {
-      voiceRecorder?.cancel();
-    }
-    voiceRecorder = null;
-    if (voiceState === 'listening') {
-      voiceState = 'idle';
-      voiceStatus = '';
-    }
-  }
-
-  $effect(() => {
-    if (!voiceInputAvailable) cancelVoiceInput();
-  });
-
-  function handleVoicePointerDown(event: PointerEvent) {
-    event.preventDefault();
-    (event.currentTarget as HTMLButtonElement).setPointerCapture?.(event.pointerId);
-    void startVoiceInput();
-  }
-
-  function handleVoicePointerUp(event: PointerEvent) {
-    event.preventDefault();
-    const button = event.currentTarget as HTMLButtonElement;
-    if (button.hasPointerCapture?.(event.pointerId)) {
-      button.releasePointerCapture(event.pointerId);
-    }
-    void finishVoiceInput();
-  }
-
-  function handleVoiceKeydown(event: KeyboardEvent) {
-    if ((event.key !== ' ' && event.key !== 'Enter') || event.repeat) return;
-    event.preventDefault();
-    void startVoiceInput();
-  }
-
-  function handleVoiceKeyup(event: KeyboardEvent) {
-    if (event.key !== ' ' && event.key !== 'Enter') return;
-    event.preventDefault();
-    void finishVoiceInput();
+  function appendDictation(text: string) {
+    prompt = appendTranscriptToPrompt(prompt, text);
+    schedulePromptDraftPersist(currentDraftScopeKey(activeThreadId), prompt);
   }
 
   function isVersionMessage(message: Message): boolean {
@@ -641,7 +565,6 @@
 
     return () => {
       destroyed = true;
-      flushPendingPromptDraft();
       unlisten?.();
     };
   });
@@ -683,6 +606,7 @@
 
   async function submit() {
     if (!isGenerating && !isSubmitting && (prompt.trim() || attachments.length > 0)) {
+      dictation?.cancel();
       const currentSubmission = ++submissionSerial;
       isSubmitting = true;
       const currentPrompt = prompt;
@@ -1604,19 +1528,28 @@
       spellcheck="false"
     ></textarea>
     <div class="prompt-actions">
-      <div class="prompt-actions__left">
-        {#if dialogueState.mode !== 'generate'}
-          <label class="workspace-capture-toggle">
-            <input
-              type="checkbox"
-              checked={sendWorkspaceCapture}
-              onchange={(event) =>
-                onToggleWorkspaceCapture?.((event.currentTarget as HTMLInputElement).checked)}
-            />
-            <span>SEND VIEWPORT IMAGE</span>
-          </label>
-        {/if}
-      </div>
+      {#if visible && supportsPromptVoiceInput(dialogueState, sttEngine)}
+        {#key dictationScope}
+          <PromptDictation
+            bind:this={dictation}
+            engine={sttEngine}
+            languageCode={sttLanguageCode.trim() || 'en-US'}
+            disabled={isGenerating || isSubmitting}
+            onTranscript={appendDictation}
+          />
+        {/key}
+      {/if}
+      {#if dialogueState.mode !== 'generate'}
+        <label class="workspace-capture-toggle">
+          <input
+            type="checkbox"
+            checked={sendWorkspaceCapture}
+            onchange={(event) =>
+              onToggleWorkspaceCapture?.((event.currentTarget as HTMLInputElement).checked)}
+          />
+          <span>SEND VIEWPORT IMAGE</span>
+        </label>
+      {/if}
       <div class="prompt-actions__right">
         {#if dialogueState.mode === 'provider' && codexTakeover?.runtime.activeTurnId}
           {#if dialogueState.supportsSteer}
@@ -1643,7 +1576,7 @@
             class:voice-btn--busy={codexVoiceState === 'connecting'}
             aria-label={codexVoice ? 'Stop Codex voice conversation' : 'Start Codex voice conversation'}
             title={activeThreadId ? 'Talk with Codex and hear its replies' : 'Open an Ecky thread to talk with Codex'}
-            disabled={!activeThreadId}
+            disabled={!activeThreadId || (!codexVoice && Boolean($microphone))}
             onclick={toggleCodexVoice}
           >{codexVoice ? '⏹ END VOICE' : '🎙 VOICE'}</button>
         {:else if agyVoiceControl}
@@ -1657,28 +1590,6 @@
             disabled={agyVoiceControl.disabled}
             onclick={agyVoiceControl.onclick}
           >{agyVoiceControl.text}</button>
-        {:else if voiceInputAvailable}
-          <button
-            class="btn btn-xs btn-ghost voice-btn"
-            class:voice-btn--active={voiceState === 'listening'}
-            class:voice-btn--busy={voiceState === 'transcribing'}
-            aria-label="Start voice input"
-            title="Hold to record voice input"
-            disabled={isGenerating || isSubmitting || voiceState === 'transcribing'}
-            onpointerdown={handleVoicePointerDown}
-            onpointerup={handleVoicePointerUp}
-            onpointercancel={cancelVoiceInput}
-            onkeydown={handleVoiceKeydown}
-            onkeyup={handleVoiceKeyup}
-          >
-            {#if voiceState === 'listening'}
-              ⏹ LISTENING
-            {:else if voiceState === 'transcribing'}
-              … TRANSCRIBING
-            {:else}
-              🎙 VOICE
-            {/if}
-          </button>
         {/if}
         <button class="btn btn-xs btn-ghost" onclick={addAttachment} title={dialogueState.mode === 'generate' && imageAttachmentUnavailableReason ? `${imageAttachmentUnavailableReason} — image refs will be dropped` : 'Attach images or reference CAD files'}>
           📎 ATTACH REFERENCE
@@ -1707,9 +1618,6 @@
     </div>
     {#if codexVoiceAvailable && codexVoiceStatus}
       <div class="voice-status" class:voice-status--error={codexVoiceState === 'error'}>{codexVoiceStatus}</div>
-    {/if}
-    {#if voiceInputAvailable && voiceStatus}
-      <div class="voice-status" class:voice-status--error={voiceState === 'error'}>{voiceStatus}</div>
     {/if}
     {#if workspaceCaptureHint}
       <div class="workspace-capture-hint">{workspaceCaptureHint}</div>
@@ -2751,7 +2659,7 @@
   }
 
   .input-area {
-    flex-shrink: 0;
+    flex: 0 1 auto;
     border-top: 1px solid var(--bg-300);
     padding: 6px 8px 8px;
     background: var(--bg-100);
@@ -2759,11 +2667,13 @@
     flex-direction: column;
     gap: 6px;
     min-height: 0;
-    overflow: hidden;
+    overflow: auto;
     position: sticky;
     bottom: 0;
     z-index: 1;
   }
+
+  .input-area > * { flex-shrink: 0; }
 
   .input-area--codex {
     position: static;
@@ -2803,20 +2713,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: nowrap;
+    gap: 6px 12px;
+    flex-wrap: wrap;
     min-height: 34px;
   }
 
-  .prompt-actions__left,
   .prompt-actions__right {
     display: flex;
     align-items: center;
-    gap: 10px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     min-width: 0;
-  }
-
-  .prompt-actions__right {
     margin-left: auto;
   }
 
@@ -2844,7 +2752,7 @@
     font-size: var(--ui-font-caption);
     line-height: 1.35;
     max-height: 42px;
-    overflow: hidden;
+    overflow: auto;
     text-overflow: ellipsis;
     white-space: pre-wrap;
   }

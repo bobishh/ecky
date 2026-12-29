@@ -141,6 +141,7 @@
     usesMcpConnection,
 } from './lib/agents/state';
   import { resolveRelayPresence } from './lib/agents/relayPresence';
+  import { microphone } from './lib/audio/microphone';
   import { deriveDialogueState, type DialogueState } from './lib/composables/dialogueState';
   import { applyProviderDialogueAction, codexProviderUpdateTarget, createProviderDialogueState, isProviderResultCurrent, mergeProviderPage, mergeProviderSnapshot, projectProviderDialogue, type CodexProviderUpdateEvent, type ProviderDialogueSnapshot } from './lib/providerDialogueSync';
   import { installWorkbenchLinkRouting } from './lib/workbenchLinks';
@@ -1154,7 +1155,7 @@ import {
       title: activeAgyVoice?.detail ?? 'Talk with Agy in its terminal',
       active: activeAgyVoice?.phase === 'connected',
       busy: agyVoiceConnecting || agyVoiceInvoking,
-      disabled: !canOpen && agyVoiceInvoking,
+      disabled: !canOpen && (agyVoiceInvoking || (!cancelVoice && Boolean($microphone))),
       onclick: canOpen ? openCurrentTerminal : () => void invokeAgyVoice(cancelVoice ? 'stop' : 'start'),
     };
   });
@@ -1169,6 +1170,7 @@ import {
   function projectAgyVoice(next: AgyVoiceSnapshot | null) {
     agyVoiceRevision += 1;
     agyVoiceSnapshot = next;
+    microphone.projectAgy(next);
   }
 
   function openCurrentTerminal() {
@@ -1179,6 +1181,7 @@ import {
   async function invokeAgyVoice(action: 'start' | 'stop') {
     const threadId = agyVoiceScope;
     if (!threadId || agyVoiceCommandThreadId) return;
+    if (action === 'start' && !microphone.claim('agy')) return;
     const revision = agyVoiceRevision;
     agyVoiceCommandThreadId = threadId;
     agyVoiceCommandError = null;
@@ -1198,6 +1201,7 @@ import {
       if (agyVoiceScope === threadId) agyVoiceCommandError = { threadId, detail: formatBackendError(error) };
     } finally {
       agyVoiceCommandThreadId = null;
+      microphone.projectAgy(agyVoiceSnapshot);
     }
   }
   const activeThread = $derived($history.find((t) => t.id === $activeThreadId));
@@ -6992,6 +6996,9 @@ ${detail}`,
           activeThreadId: $activeThreadId,
           sendWorkspaceCapture: sendWorkspaceCaptureForActiveThread,
           workspaceCaptureHint,
+          visible: dialogueWindowState.visible,
+          apiEngineId: $config.selectedEngineId,
+          sttEngine: $config.voice?.sttEngine ?? 'local',
           sttLanguageCode: $config.voice?.sttLanguageCode ?? 'en-US',
           onToggleWorkspaceCapture: setWorkspaceCaptureForActiveThread,
           onShowCode: (m) => {

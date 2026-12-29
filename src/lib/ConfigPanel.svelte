@@ -3,6 +3,8 @@
   import Dropdown from './Dropdown.svelte';
   import VertexGenie from './VertexGenie.svelte';
   import SourceRootField from './components/SourceRootField.svelte';
+  import DictationPack from './components/DictationPack.svelte';
+  import { microphone } from './audio/microphone';
   import { open } from '@tauri-apps/plugin-dialog';
   import { safeSaveDialog } from './safeSaveDialog';
   import { derivePrimaryAgentId, normalizeMcpMode } from './agents/state';
@@ -21,6 +23,7 @@
     uploadAsset,
     type AppLogEntry,
   } from './tauri/client';
+  import { normalizeVoiceConfig } from './types/domain';
   import type {
     AppConfig,
     AutoAgent,
@@ -229,7 +232,7 @@
   let isRecording = $state(false);
   let recordingTarget = $state<RecordingTarget | null>(null);
   let mediaRecorder: MediaRecorder | null = null;
-  let recordingStarting = false;
+  let micAttempt = 0;
   let destroyed = false;
   let recordingTimer = $state(0);
   let timerInterval: ReturnType<typeof setInterval> | null = null;
@@ -478,13 +481,11 @@
     config.microwave ?? { humId: null, dingId: null, muted: false },
   );
 
-  function getVoiceConfig(): AppConfig['voice'] {
-    if (!config.voice || !config.voice.sttLanguageCode?.trim()) {
-      config.voice = { sttLanguageCode: 'en-US' };
-    }
-    return config.voice;
+  const voice = $derived(normalizeVoiceConfig(config.voice));
+
+  function updateVoice(changes: Partial<AppConfig['voice']>) {
+    config = { ...config, voice: { ...voice, ...changes } };
   }
-  const voice = $derived(config.voice ?? { sttLanguageCode: 'en-US' });
 
   if (typeof config.freecadCmd !== 'string') {
     config.freecadCmd = '';
@@ -728,11 +729,7 @@
 
   onDestroy(() => {
     destroyed = true;
-    if (mediaRecorder) {
-      mediaRecorder.ondataavailable = null;
-      mediaRecorder.onstop = null;
-    }
-    stopRecording();
+    discardRecording();
     if (buildCopiedTimer) clearTimeout(buildCopiedTimer);
   });
 
@@ -740,8 +737,7 @@
     isSaving = true;
     message = 'Saving registry...';
     try {
-      const voiceConfig = getVoiceConfig();
-      voiceConfig.sttLanguageCode = voiceConfig.sttLanguageCode.trim() || 'en-US';
+      updateVoice(voice);
       config.femCompute.maximumWallTimeMinutes = Math.min(1440, Math.max(1, config.femCompute.maximumWallTimeMinutes || 30));
       config.femCompute.maximumMemoryMiB = Math.min(1_048_576, Math.max(256, config.femCompute.maximumMemoryMiB || 8192));
       config.femCompute.threadCount = Math.min(256, Math.max(0, config.femCompute.threadCount || 0));
@@ -835,7 +831,7 @@
     activeSection = 'engines';
   }
 
-  async function refreshMicInputs(requestPermission = true) {
+  async function loadMicInputs() {
     if (!navigator?.mediaDevices) {
       micLoadState = 'error';
       micStatusMessage = 'Media devices are unavailable in this webview.';
@@ -844,21 +840,25 @@
       return;
     }
 
+    if (!microphone.claim('settings')) return;
+    const attempt = ++micAttempt;
     micLoadState = 'loading';
     micStatusMessage = '';
 
-    if (requestPermission) {
-      try {
-        const temp = await navigator.mediaDevices.getUserMedia({ audio: true });
-        temp.getTracks().forEach(track => track.stop());
-      } catch (e: unknown) {
-        micLoadState = 'error';
-        micStatusMessage = `Microphone access failed: ${formatBackendError(e)}`;
-        micOptions = [];
-        selectedMicId = '';
-        return;
-      }
+    try {
+      const temp = await navigator.mediaDevices.getUserMedia({ audio: true });
+      temp.getTracks().forEach(track => track.stop());
+    } catch (e: unknown) {
+      if (attempt !== micAttempt) return;
+      micLoadState = 'error';
+      micStatusMessage = `Microphone access failed: ${formatBackendError(e)}`;
+      micOptions = [];
+      selectedMicId = '';
+      return;
+    } finally {
+      if (attempt === micAttempt) microphone.release('settings');
     }
+    if (attempt !== micAttempt) return;
 
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
@@ -880,10 +880,6 @@
       selectedMicId = '';
       console.warn('Failed to enumerate microphones:', e);
     }
-  }
-
-  async function loadMicInputs() {
-    await refreshMicInputs(true);
   }
 
   async function uploadMicrowaveAudio(target: RecordingTarget) {
@@ -917,15 +913,15 @@
   }
 
   async function startRecording(target: RecordingTarget) {
-    if (recordingStarting || mediaRecorder) return;
-    recordingStarting = true;
+    if (!microphone.claim('settings')) return;
+    const attempt = ++micAttempt;
     let stream: MediaStream | undefined;
     try {
       const constraints: MediaStreamConstraints = selectedMicId
         ? { audio: { deviceId: { exact: selectedMicId } } }
         : { audio: true };
       stream = await navigator.mediaDevices.getUserMedia(constraints);
-      if (destroyed) {
+      if (attempt !== micAttempt || $microphone !== 'settings') {
         stream.getTracks().forEach(track => track.stop());
         return;
       }
@@ -975,11 +971,11 @@
         recordingTimer++;
       }, 1000);
     } catch (e: unknown) {
-      mediaRecorder = null;
       stream?.getTracks().forEach(track => track.stop());
-      if (!destroyed) message = `Microphone error: ${formatBackendError(e)}`;
-    } finally {
-      recordingStarting = false;
+      if (attempt !== micAttempt) return;
+      mediaRecorder = null;
+      microphone.release('settings');
+      message = `Microphone error: ${formatBackendError(e)}`;
     }
   }
 
@@ -991,6 +987,7 @@
         if (recorder.state !== 'inactive') recorder.stop();
       } finally {
         recorder.stream.getTracks().forEach(track => track.stop());
+        microphone.release('settings');
       }
     }
     isRecording = false;
@@ -999,6 +996,21 @@
       timerInterval = null;
     }
   }
+
+  function discardRecording() {
+    micAttempt++;
+    if (micLoadState === 'loading') micLoadState = 'idle';
+    if (mediaRecorder) {
+      mediaRecorder.ondataavailable = null;
+      mediaRecorder.onstop = null;
+    }
+    stopRecording();
+    microphone.release('settings');
+  }
+
+  $effect(() => {
+    if (!visible || visibleSection !== 'app' || $microphone === 'agy') discardRecording();
+  });
 
   function removeEngine(id: string) {
     config.engines = config.engines.filter(e => e.id !== id);
@@ -1365,7 +1377,7 @@
               <button
                 class="btn btn-xs btn-ghost"
                 onclick={loadMicInputs}
-                disabled={isRecording || micLoadState === 'loading'}
+                disabled={!!$microphone || micLoadState === 'loading'}
               >
                 {micLoadState === 'idle' ? 'LOAD INPUTS' : '↻ RESCAN'}
               </button>
@@ -1389,15 +1401,50 @@
         </div>
 
         <div class="field">
+          <label for="stt-engine">DICTATION ENGINE</label>
+          <select
+            id="stt-engine"
+            class="input-mono"
+            value={voice.sttEngine}
+            onchange={(event) => updateVoice({ sttEngine: event.currentTarget.value === 'nvidia' ? 'nvidia' : 'local' })}
+          >
+            <option value="local">Local · TinyASR</option>
+            <option value="nvidia" disabled={connectionType !== 'api_key'}>Remote · NVIDIA Speech (API mode only)</option>
+          </select>
+          <div class="field-help">
+            {#if voice.sttEngine === 'nvidia'}
+              {#if connectionType === 'api_key'}
+                Dictation sends audio to NVIDIA. Enable an NVIDIA NIM engine with an API key.
+              {:else}
+                NVIDIA Speech requires API mode. Select Local to dictate in provider prompts.
+              {/if}
+            {:else}
+              Audio stays on this device. Check dimensions in the draft before sending it.
+            {/if}
+          </div>
+        </div>
+
+        <div class="field">
           <label for="stt-language-code">STT LANGUAGE CODE</label>
           <input
             id="stt-language-code"
             type="text"
             class="input-mono"
             spellcheck="false"
-            bind:value={voice.sttLanguageCode}
+            list="dictation-languages"
+            placeholder="en-US"
+            value={config.voice?.sttLanguageCode ?? voice.sttLanguageCode}
+            oninput={(event) => updateVoice({ sttLanguageCode: event.currentTarget.value })}
           />
-          <div class="field-help">BCP-47 code passed to speech backend. Default: en-US.</div>
+          <datalist id="dictation-languages">
+            <option value="en-US">English</option>
+            <option value="ru-RU">Russian</option>
+            <option value="uk-UA">Ukrainian</option>
+          </datalist>
+          <div class="field-help">Enter one BCP-47 code. Save registry to apply your dictation preferences.</div>
+          {#if voice.sttEngine !== 'nvidia'}
+            <DictationPack languageCode={voice.sttLanguageCode} />
+          {/if}
         </div>
 
         <div class="field">
@@ -1427,7 +1474,7 @@
               {#if isRecording && recordingTarget === 'hum'}
                 <button class="btn btn-xs btn-danger pulse" onclick={stopRecording}>⏹ STOP ({recordingTimer}s)</button>
               {:else}
-                <button class="btn btn-xs" onclick={() => startRecording('hum')} disabled={isRecording}>🎤 RECORD</button>
+                <button class="btn btn-xs" onclick={() => startRecording('hum')} disabled={!!$microphone}>🎤 RECORD</button>
               {/if}
               <button class="btn btn-xs btn-ghost" onclick={() => uploadMicrowaveAudio('hum')} disabled={isRecording}>📁 UPLOAD</button>
               {#if microwave.humId}
@@ -1450,7 +1497,7 @@
               {#if isRecording && recordingTarget === 'ding'}
                 <button class="btn btn-xs btn-danger pulse" onclick={stopRecording}>⏹ STOP ({recordingTimer}s)</button>
               {:else}
-                <button class="btn btn-xs" onclick={() => startRecording('ding')} disabled={isRecording}>🎤 RECORD</button>
+                <button class="btn btn-xs" onclick={() => startRecording('ding')} disabled={!!$microphone}>🎤 RECORD</button>
               {/if}
               <button class="btn btn-xs btn-ghost" onclick={() => uploadMicrowaveAudio('ding')} disabled={isRecording}>📁 UPLOAD</button>
               {#if microwave.dingId}

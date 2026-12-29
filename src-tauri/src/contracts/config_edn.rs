@@ -5,7 +5,7 @@ use super::{
     AppError, AppResult, Asset, AutoAgent, Config, CustomCadBackend, Engine, EngineKind,
     ExperimentalModulesConfig, FemComputeConfig, FemComputeQuality, GeometryBackend,
     JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig, ProviderModels, SourceLanguage,
-    VoiceConfig,
+    SttEngine, VoiceConfig,
 };
 use crate::steel_data::{validate_steel_data, SteelDataValue};
 use std::collections::{HashMap, HashSet};
@@ -137,10 +137,19 @@ pub fn encode_config(config: &Config) -> AppResult<SteelDataValue> {
         ),
         (
             "voice",
-            map(vec![(
-                "stt-language-code",
-                SteelDataValue::String(config.voice.stt_language_code.clone()),
-            )]),
+            map(vec![
+                (
+                    "stt-engine",
+                    key(match config.voice.stt_engine {
+                        SttEngine::Local => "local",
+                        SttEngine::Nvidia => "nvidia",
+                    }),
+                ),
+                (
+                    "stt-language-code",
+                    SteelDataValue::String(config.voice.stt_language_code.clone()),
+                ),
+            ]),
         ),
         ("mcp", encode_mcp(&config.mcp)?),
         ("fem-compute", encode_fem_compute(&config.fem_compute)),
@@ -816,8 +825,16 @@ fn decode_optional_microwave(v: &SteelDataValue) -> AppResult<Option<MicrowaveCo
     }))
 }
 fn decode_voice(v: &SteelDataValue) -> AppResult<VoiceConfig> {
-    let f = Fields::new(v, "voice", &["stt-language-code"])?;
+    let f = Fields::new(v, "voice", &["stt-engine", "stt-language-code"])?;
     Ok(VoiceConfig {
+        stt_engine: match f.optional("stt-engine") {
+            None => SttEngine::default(),
+            Some(v) => match keyword(v, "voice.stt-engine")? {
+                "local" => SttEngine::Local,
+                "nvidia" => SttEngine::Nvidia,
+                _ => return Err(err("voice.stt-engine", "unsupported keyword")),
+            },
+        },
         stt_language_code: f
             .optional("stt-language-code")
             .map(|v| string(v, "stt-language-code"))

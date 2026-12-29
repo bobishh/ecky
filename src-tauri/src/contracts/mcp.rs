@@ -63,7 +63,18 @@ pub struct AgentTerminalInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct DictationPack {
+    pub installed: bool,
+    pub download_bytes: u64,
+    pub model: String,
+    pub language: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscribePromptAudioInput {
+    pub attempt_id: String,
+    pub engine: super::SttEngine,
     pub base64_data: String,
     pub mime_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +84,7 @@ pub struct TranscribePromptAudioInput {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTranscription {
+    pub attempt_id: String,
     pub text: String,
     pub provider: String,
     pub model: String,

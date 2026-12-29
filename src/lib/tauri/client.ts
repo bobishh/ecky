@@ -158,6 +158,7 @@ import type {
   FreecadLibraryItem,
   PostProcessingSpec,
   PromptTranscription,
+  DictationPack,
   QueueAgentPromptInput,
   RasterTraceRequest,
   RasterTraceResponse,
@@ -1765,6 +1766,22 @@ export async function uploadAsset(input: {
 
 export async function saveRecordedAudio(input: { base64Data: string; name: string }) {
   return invokeCommand(commands.saveRecordedAudio(input.base64Data, input.name));
+}
+
+export async function getDictationPack(languageCode: string): Promise<DictationPack> {
+  return invokeCommand(commands.getDictationPack(languageCode));
+}
+
+export async function installDictationPack(languageCode: string): Promise<DictationPack> {
+  return invokeCommand(commands.installDictationPack(languageCode));
+}
+
+export async function removeDictationPack(languageCode: string): Promise<DictationPack> {
+  return invokeCommand(commands.removeDictationPack(languageCode));
+}
+
+export async function cancelPromptTranscription(attemptId: string): Promise<void> {
+  await invokeCommand(commands.cancelPromptTranscription(attemptId));
 }
 
 export async function transcribePromptAudio(input: TranscribePromptAudioInput): Promise<PromptTranscription> {
