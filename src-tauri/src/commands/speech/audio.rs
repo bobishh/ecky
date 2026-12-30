@@ -1,58 +1,58 @@
-use crate::contracts::{AppError, AppResult};
+use crate::contracts::{AppError, AppResult, DictationBlock};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-const MAX_SECONDS: usize = 30;
-const MAX_RATE: usize = 96_000;
-const HEADER: usize = 44;
-pub(super) const MAX_BASE64: usize = (HEADER + 2 * MAX_SECONDS * MAX_RATE).div_ceil(3) * 4;
+const MAX_BYTES: usize = 8192 * 2;
 
-// Accept precisely the mono PCM16 layout produced by encodePcm16Wav.
-pub(super) fn decode(wav: &[u8]) -> AppResult<Vec<f32>> {
-    let invalid =
-        || AppError::validation("Record up to 30 seconds of mono PCM16 WAV audio at 8–96 kHz.");
-    let header = wav.get(..HEADER).ok_or_else(invalid)?;
-    let field =
-        |offset: usize| u32::from_le_bytes(std::array::from_fn(|i| header[offset + i])) as usize;
-    let rate = field(24);
-    let data = &wav[HEADER..];
-    let samples = data.len() / 2;
-    if &header[..4] != b"RIFF"
-        || field(4) != wav.len() - 8
-        || &header[8..24] != b"WAVEfmt \x10\0\0\0\x01\0\x01\0"
-        || !(8_000..=MAX_RATE).contains(&rate)
-        || field(28) != rate * 2
-        || &header[32..40] != b"\x02\0\x10\0data"
-        || field(40) != data.len()
-        || data.len() % 2 != 0
-        || samples > rate * MAX_SECONDS
-    {
-        return Err(invalid());
-    }
-    if samples < rate / 10 || data.iter().all(|byte| *byte == 0) {
-        return Err(no_speech());
-    }
+// Integrate output intervals in integer phase units across IPC boundaries.
+// Only the unfinished fraction of one output sample survives each call.
+#[derive(Default)]
+pub(super) struct Resampler {
+    rate: u32,
+    remaining: u32,
+    sum: f32,
+}
 
-    // Integrate each output interval, weighting fractional input samples at
-    // either end. Integer phase keeps 44.1 kHz captures aligned to the end.
-    let target = tinyasr::SAMPLE_RATE as usize;
-    let mut pcm = Vec::with_capacity(samples * target / rate);
-    let mut remaining = rate;
-    let mut sum = 0.0;
-    for &pair in data.as_chunks::<2>().0 {
-        let sample = i16::from_le_bytes(pair) as f32 / 32768.0;
-        let mut width = target;
-        while width > 0 {
-            let weight = width.min(remaining);
-            sum += sample * weight as f32;
-            remaining -= weight;
-            width -= weight;
-            if remaining == 0 {
-                pcm.push(sum / rate as f32);
-                sum = 0.0;
-                remaining = rate;
+impl Resampler {
+    pub(super) fn push(&mut self, block: DictationBlock) -> AppResult<Vec<f32>> {
+        let invalid = || AppError::validation("Expected a mono PCM16 block at a stable 8–96 kHz.");
+        let rate = block.sample_rate;
+        if !(8_000..=96_000).contains(&rate)
+            || (self.rate != 0 && self.rate != rate)
+            || block.base64_data.len() > MAX_BYTES.div_ceil(3) * 4
+        {
+            return Err(invalid());
+        }
+        let data = STANDARD.decode(block.base64_data).map_err(|_| invalid())?;
+        if data.is_empty() || data.len() > MAX_BYTES || data.len() % 2 != 0 {
+            return Err(invalid());
+        }
+        if self.rate == 0 {
+            self.rate = rate;
+            self.remaining = rate;
+        }
+        let mut pcm =
+            Vec::with_capacity(data.len() / 2 * tinyasr::SAMPLE_RATE as usize / rate as usize + 1);
+        for &pair in data.as_chunks::<2>().0 {
+            let sample = i16::from_le_bytes(pair) as f32 / 32768.0;
+            let mut width = tinyasr::SAMPLE_RATE;
+            while width > 0 {
+                let weight = width.min(self.remaining);
+                self.sum += sample * weight as f32;
+                self.remaining -= weight;
+                width -= weight;
+                if self.remaining == 0 {
+                    pcm.push(self.sum / rate as f32);
+                    self.sum = 0.0;
+                    self.remaining = rate;
+                }
             }
         }
+        Ok(pcm)
     }
-    Ok(pcm)
+
+    pub(super) fn finish(self) -> Option<f32> {
+        (self.remaining != self.rate).then(|| self.sum / (self.rate - self.remaining) as f32)
+    }
 }
 
 pub(super) fn no_speech() -> AppError {
@@ -60,51 +60,70 @@ pub(super) fn no_speech() -> AppError {
         "No speech detected. Check your microphone and hold Dictate while speaking.",
     )
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn wav(rate: u32, samples: u32) -> Vec<u8> {
-        let mut wav =
-            b"RIFF....WAVEfmt \x10\0\0\0\x01\0\x01\0........\x02\0\x10\0data....".to_vec();
-        wav[4..8].copy_from_slice(&(36 + samples * 2).to_le_bytes());
-        wav[24..28].copy_from_slice(&rate.to_le_bytes());
-        wav[28..32].copy_from_slice(&(rate * 2).to_le_bytes());
-        wav[40..44].copy_from_slice(&(samples * 2).to_le_bytes());
-        for i in 0..samples {
-            let sample = if i % 80 < 40 { 8192_i16 } else { -8192 };
-            wav.extend_from_slice(&sample.to_le_bytes());
+    fn block(rate: u32, data: &[u8]) -> DictationBlock {
+        DictationBlock {
+            sample_rate: rate,
+            sequence: 0,
+            attempt_id: String::new(),
+            base64_data: STANDARD.encode(data),
         }
-        wav
     }
 
     #[test]
-    fn browser_pcm_is_resampled_to_one_second_of_normalized_mono_audio() {
-        for rate in [16_000, 22_050, 44_100, 48_000, 96_000] {
-            let pcm = decode(&wav(rate, rate)).unwrap();
-            assert_eq!(pcm.len(), 16_000);
-            assert!(pcm.iter().all(|x| x.abs() <= 0.25));
+    fn split_blocks_preserve_phase_and_flush_the_last_fraction() {
+        for rate in [8_000, 16_000, 22_050, 44_100, 48_000, 96_000] {
+            let bytes = (0..rate)
+                .flat_map(|i| if i % 80 < 40 { 8192_i16 } else { -8192 }.to_le_bytes())
+                .collect::<Vec<_>>();
+            let stream = |chunk| {
+                let mut resampler = Resampler::default();
+                let pcm = bytes
+                    .chunks(chunk)
+                    .flat_map(|part| resampler.push(block(rate, part)).unwrap())
+                    .collect::<Vec<_>>();
+                assert!(resampler.finish().is_none());
+                pcm
+            };
+            let pcm = stream(8192);
+            assert_eq!(pcm.len(), 16000);
+            assert_eq!(pcm, stream(302));
             assert!(pcm.contains(&0.25) && pcm.contains(&-0.25));
         }
+        let mut resampler = Resampler::default();
+        assert!(resampler.push(block(48000, &[0, 32])).unwrap().is_empty());
+        assert_eq!(resampler.finish(), Some(0.25));
     }
 
     #[test]
-    fn malformed_silent_and_overlong_recordings_are_rejected() {
-        let mut silent = wav(16_000, 1600);
-        silent[44..].fill(0);
-        let mut stereo = wav(48_000, 4800);
-        stereo[22] = 2;
-        let mut truncated = wav(48_000, 4800);
-        truncated.pop();
+    fn a_65_second_utterance_is_not_cut_off() {
+        let mut stream = Resampler::default();
+        let samples: usize = (0..650)
+            .map(|_| stream.push(block(44100, &[1; 8820])).unwrap().len())
+            .sum();
+        assert_eq!(samples, 65 * 16000);
+    }
+
+    #[test]
+    fn reject_malformed_oversized_or_changed_rate_blocks() {
+        let mut stream = Resampler::default();
+        stream.push(block(16000, &[0; MAX_BYTES])).unwrap();
         for bad in [
-            Vec::new(),
-            silent,
-            stereo,
-            truncated,
-            wav(0, 4),
-            wav(16000, 480001),
+            block(48000, &[0; 4]),
+            block(0, &[0; 2]),
+            block(16000, &[]),
+            block(16000, &[0]),
+            block(16000, &[0; MAX_BYTES + 2]),
+            DictationBlock {
+                base64_data: "!".into(),
+                ..block(16000, &[])
+            },
         ] {
-            assert!(decode(&bad).is_err());
+            assert!(stream.push(bad).is_err());
         }
     }
 }

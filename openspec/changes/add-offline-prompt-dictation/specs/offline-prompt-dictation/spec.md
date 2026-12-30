@@ -18,6 +18,29 @@ Ecky SHALL show the selected language, download size and installation state befo
 
 Ecky SHALL allow local dictation in editable Generate and provider prompts without credentials or network access once the pack is installed. It SHALL keep audio in memory and release it after completion or cancellation.
 
+#### Scenario: Continue beyond a minute
+- **GIVEN** local dictation in an editable prompt
+- **WHEN** the designer speaks for 65 seconds
+- **THEN** words appear before release and continue changing past 30 and 60 seconds
+- **AND** confirmed words appear once and every correction replaces the unstable suffix
+
+#### Scenario: Release while audio is pending
+- **WHEN** the designer releases Dictate with queued samples
+- **THEN** Ecky drains them in order and finishes the same session exactly once
+- **AND** submission stays disabled until the corrected text is appended as one undoable edit with selection preserved
+- **AND** nothing is submitted automatically
+
+#### Scenario: Release audio resources
+- **WHEN** recognition succeeds, fails, overloads, loses its context or is cancelled
+- **THEN** capture stops and queued audio and session memory are released without retaining recordings in files, storage, logs or retry queues
+- **AND** the installed pack and typed text remain available
+- **AND** an overloaded attempt reports an error instead of returning truncated speech
+
+#### Scenario: Choose remote speech
+- **GIVEN** explicit NVIDIA selection in API mode
+- **WHEN** transcription completes, fails or is cancelled
+- **THEN** no temporary WAV remains and a new attempt can start
+
 #### Scenario: Correct a dimension before sending
 - **GIVEN** a draft containing "Bracket" and an installed pack with the network disabled
 - **WHEN** the designer holds the microphone, says "make two holes 6.5 millimeters wide" and releases it

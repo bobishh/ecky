@@ -158,6 +158,8 @@ import type {
   FreecadLibraryItem,
   PostProcessingSpec,
   PromptTranscription,
+  DictationBlock,
+  DictationUpdate,
   DictationPack,
   QueueAgentPromptInput,
   RasterTraceRequest,
@@ -1778,6 +1780,18 @@ export async function installDictationPack(languageCode: string): Promise<Dictat
 
 export async function removeDictationPack(languageCode: string): Promise<DictationPack> {
   return invokeCommand(commands.removeDictationPack(languageCode));
+}
+
+export async function startPromptDictation(attemptId: string, languageCode: string): Promise<void> {
+  await invokeCommand(commands.startPromptDictation(attemptId, languageCode));
+}
+
+export async function pushPromptDictation(input: DictationBlock): Promise<DictationUpdate> {
+  return invokeCommand(commands.pushPromptDictation(input));
+}
+
+export async function finishPromptDictation(attemptId: string, sequence: number): Promise<PromptTranscription> {
+  return invokeCommand(commands.finishPromptDictation(attemptId, sequence));
 }
 
 export async function cancelPromptTranscription(attemptId: string): Promise<void> {

@@ -123,6 +123,7 @@ mod macos {
         let raw_error = "WKWebView web content process terminated".to_string();
         let (action, snapshot) = record_termination(raw_error.clone());
         if let Some(app) = APP_HANDLE.get() {
+            app.state::<crate::commands::speech::Dictation>().shutdown();
             let _ = app.emit("web-content-terminated", &snapshot);
             if let Some(state) = app.try_state::<crate::models::AppState>() {
                 state.push_log(format!("[WEB_CONTENT] {raw_error}"));

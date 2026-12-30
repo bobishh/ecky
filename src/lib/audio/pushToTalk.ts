@@ -1,7 +1,8 @@
 import type { DialogueState } from '../composables/dialogueState';
 import type { SttEngine } from '../tauri/contracts';
 
-export const MAX_RECORDING_SECONDS = 30;
+const NVIDIA_WAV_LIMIT = 64 * 1024 * 1024;
+const WAV_HEADER = 44;
 
 export function supportsPromptVoiceInput(dialogueState: DialogueState, engine: SttEngine = 'local'): boolean {
   return dialogueState.mode === 'generate' || (dialogueState.mode === 'provider' && engine === 'local');
@@ -12,15 +13,23 @@ export interface PromptAudioCapture {
   mimeType: string;
 }
 
-export interface PromptAudioRecorder {
+export interface PromptAudioRecorder<Result = PromptAudioCapture> {
   start(): Promise<void>;
-  stop(): Promise<PromptAudioCapture>;
+  stop(): Promise<Result>;
+  cancel(): void;
+}
+
+type Samples = (samples: Float32Array, sampleRate: number) => void;
+
+interface PcmInput {
+  start(onSamples: Samples, onError: (error: unknown) => void): Promise<void>;
+  stop(): Promise<unknown>;
   cancel(): void;
 }
 
 type PushToTalkWindow = Window &
   typeof globalThis & {
-    __ECKY_TEST_AUDIO_RECORDER__?: PromptAudioRecorder;
+    __ECKY_TEST_AUDIO_RECORDER__?: PromptAudioRecorder & PcmInput;
     webkitAudioContext?: typeof AudioContext;
   };
 
@@ -29,25 +38,24 @@ function pushToTalkWindow(): PushToTalkWindow | null {
   return window as PushToTalkWindow;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
+export function bytesToBase64(bytes: Uint8Array): string {
+  let encoded = '';
+  // Multiple of three keeps padding in the last block only.
+  const chunkSize = 0x6000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
+    encoded += btoa(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return encoded;
 }
 
-function mergeFloatChunks(chunks: Float32Array[]): Float32Array {
-  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const merged = new Float32Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.length;
+export function encodePcm16(samples: Float32Array): Uint8Array {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const sample = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(2 * i, sample * (sample < 0 ? 0x8000 : 0x7fff), true);
   }
-  return merged;
+  return bytes;
 }
 
 function writeAscii(view: DataView, offset: number, value: string) {
@@ -56,11 +64,10 @@ function writeAscii(view: DataView, offset: number, value: string) {
   }
 }
 
-export function encodePcm16Wav(samples: Float32Array, sampleRate: number): Uint8Array {
+export function encodePcm16Wav(chunks: Uint8Array[], sampleRate: number): Uint8Array {
   const bytesPerSample = 2;
-  const headerBytes = 44;
-  const dataBytes = samples.length * bytesPerSample;
-  const buffer = new ArrayBuffer(headerBytes + dataBytes);
+  const dataBytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const buffer = new ArrayBuffer(WAV_HEADER + dataBytes);
   const view = new DataView(buffer);
 
   writeAscii(view, 0, 'RIFF');
@@ -77,15 +84,13 @@ export function encodePcm16Wav(samples: Float32Array, sampleRate: number): Uint8
   writeAscii(view, 36, 'data');
   view.setUint32(40, dataBytes, true);
 
-  let offset = headerBytes;
-  for (const sample of samples) {
-    const clamped = Math.max(-1, Math.min(1, sample));
-    const scaled = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    view.setInt16(offset, Math.trunc(scaled), true);
-    offset += bytesPerSample;
+  const wav = new Uint8Array(buffer);
+  let offset = WAV_HEADER;
+  for (const chunk of chunks) {
+    wav.set(chunk, offset);
+    offset += chunk.length;
   }
-
-  return new Uint8Array(buffer);
+  return wav;
 }
 
 export function appendTranscriptToPrompt(currentPrompt: string, transcript: string): string {
@@ -96,17 +101,24 @@ export function appendTranscriptToPrompt(currentPrompt: string, transcript: stri
   return `${currentPrompt} ${cleanTranscript}`;
 }
 
-class BrowserPcmWavRecorder implements PromptAudioRecorder {
-  private chunks: Float32Array[] = [];
+class BrowserPcmInput implements PcmInput {
   private context: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private stream: MediaStream | null = null;
-  private sampleRate = 16_000;
   private started = false;
   private canceled = false;
 
-  async start(): Promise<void> {
+  async start(onSamples: Samples, onError: (error: unknown) => void): Promise<void> {
+    try {
+      await this.connect(onSamples, onError);
+    } catch (error) {
+      this.cancel();
+      throw error;
+    }
+  }
+
+  private async connect(onSamples: Samples, onError: (error: unknown) => void) {
     const win = pushToTalkWindow();
     const AudioContextCtor = win?.AudioContext ?? win?.webkitAudioContext;
     if (!AudioContextCtor) {
@@ -128,40 +140,37 @@ class BrowserPcmWavRecorder implements PromptAudioRecorder {
       return;
     }
     this.stream = stream;
+    const interrupted = () => {
+      if (this.stream === stream) onError(new Error('Recording interrupted. Check your microphone and try again.'));
+    };
+    for (const track of stream.getTracks()) track.onended = interrupted;
     this.context = new AudioContextCtor();
-    this.sampleRate = this.context.sampleRate;
+    const sampleRate = this.context.sampleRate;
     if (this.context.state === 'suspended') {
       await this.context.resume();
       if (this.canceled) return;
     }
+    this.context.onstatechange = () => {
+      if (this.context?.state !== 'running') interrupted();
+    };
     this.source = this.context.createMediaStreamSource(this.stream);
     this.processor = this.context.createScriptProcessor(4096, 1, 1);
-    let remaining = this.sampleRate * MAX_RECORDING_SECONDS;
     this.processor.onaudioprocess = (event) => {
-      if (!remaining || this.canceled) return;
-      const input = event.inputBuffer.getChannelData(0).subarray(0, remaining);
-      this.chunks.push(new Float32Array(input));
-      remaining -= input.length;
+      if (this.stream !== stream) return;
+      try {
+        onSamples(event.inputBuffer.getChannelData(0), sampleRate);
+      } catch (error) {
+        onError(error);
+      }
     };
     this.source.connect(this.processor);
     this.processor.connect(this.context.destination);
     this.started = true;
   }
 
-  async stop(): Promise<PromptAudioCapture> {
-    if (!this.started) {
-      throw new Error('Microphone recording failed: no active recording.');
-    }
-    const samples = mergeFloatChunks(this.chunks);
-    const sampleRate = this.sampleRate;
+  async stop(): Promise<void> {
+    if (!this.started) throw new Error('Microphone recording failed: no active recording.');
     await this.cleanup();
-    if (!samples.length) {
-      throw new Error('Microphone recording failed: no audio captured.');
-    }
-    return {
-      base64Data: bytesToBase64(encodePcm16Wav(samples, sampleRate)),
-      mimeType: 'audio/wav',
-    };
   }
 
   cancel(): void {
@@ -183,20 +192,61 @@ class BrowserPcmWavRecorder implements PromptAudioRecorder {
       // Browser node may already be disconnected.
     }
     for (const track of this.stream?.getTracks() ?? []) {
+      track.onended = null;
       track.stop();
     }
     const context = this.context;
+    if (context) context.onstatechange = null;
     this.context = null;
     this.processor = null;
     this.source = null;
     this.stream = null;
-    this.chunks = [];
     if (context && context.state !== 'closed') {
       await context.close().catch(() => undefined);
     }
   }
 }
 
-export function createPromptAudioRecorder(): PromptAudioRecorder {
-  return pushToTalkWindow()?.__ECKY_TEST_AUDIO_RECORDER__ ?? new BrowserPcmWavRecorder();
+export function createPcmInput(): PcmInput {
+  return pushToTalkWindow()?.__ECKY_TEST_AUDIO_RECORDER__ ?? new BrowserPcmInput();
+}
+
+// Only the explicitly selected NVIDIA adapter accepts a complete WAV.
+export function createPromptAudioRecorder(onError: (error: unknown) => void): PromptAudioRecorder {
+  const mock = pushToTalkWindow()?.__ECKY_TEST_AUDIO_RECORDER__;
+  if (mock) return mock;
+  const input = new BrowserPcmInput();
+  const chunks: Uint8Array[] = [];
+  let sampleRate = 0;
+  let size = WAV_HEADER;
+  function cancel() {
+    input.cancel();
+    chunks.length = 0;
+  }
+  function fail(error: unknown) {
+    cancel();
+    onError(error);
+  }
+  return {
+    cancel,
+    start: () => input.start((samples, rate) => {
+      size += samples.length * 2;
+      if (size > NVIDIA_WAV_LIMIT) {
+        fail(new Error('Recording exceeds the NVIDIA Speech 64 MiB limit. Use local dictation or split your recording.'));
+        return;
+      }
+      sampleRate = rate;
+      chunks.push(encodePcm16(samples));
+    }, fail),
+    async stop() {
+      try {
+        await input.stop();
+        if (!chunks.length) throw new Error('Microphone recording failed: no audio captured.');
+        const wav = encodePcm16Wav(chunks, sampleRate);
+        return { base64Data: bytesToBase64(wav), mimeType: 'audio/wav' };
+      } finally {
+        chunks.length = 0;
+      }
+    },
+  };
 }

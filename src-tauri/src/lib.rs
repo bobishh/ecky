@@ -640,6 +640,15 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                if let Some(speech) = webview.try_state::<crate::commands::speech::Dictation>() {
+                    speech.shutdown();
+                }
+            }
+        })
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -909,6 +918,9 @@ pub fn run() {
             return;
         }
         let state = app_handle.state::<AppState>();
+        app_handle
+            .state::<crate::commands::speech::Dictation>()
+            .shutdown();
         state.agy_voice.shutdown();
         tauri::async_runtime::block_on(async {
             state.agy_provider.shutdown_all().await;

@@ -207,6 +207,9 @@
   let draftPersistTimer: number | null = null;
   let pendingDraftWrite = $state<{ scopeKey: string; prompt: string } | null>(null);
   let dictation = $state.raw<ReturnType<typeof PromptDictation>>();
+  const dictating = $derived(dictation?.pending() ?? false);
+  let dictationPreview = $state.raw<{ committed: string; provisional: string } | null>(null);
+  let previewEl = $state<HTMLOutputElement>();
   let promptInputEl = $state<HTMLTextAreaElement | null>(null);
   let codexControlBusy = $state(false);
   let codexControlAction = $state<'history' | 'steer' | 'stop' | null>(null);
@@ -285,10 +288,9 @@
   }
 
   async function steerCodex() {
-    if (!onSteerCodexTakeover || codexControlBusy || (!prompt.trim() && attachments.length === 0)) return;
+    if (dictating || !onSteerCodexTakeover || codexControlBusy || (!prompt.trim() && attachments.length === 0)) return;
     codexControlBusy = true;
     codexControlAction = 'steer';
-    dictation?.cancel();
     flushPendingPromptDraft();
     const currentPrompt = prompt;
     const currentAttachments = [...attachments];
@@ -453,9 +455,29 @@
     if (codexVoice) void codexVoice.close().catch(() => {});
   });
 
+  $effect(() => {
+    if (dictationPreview && previewEl) previewEl.scrollTop = previewEl.scrollHeight;
+  });
+
   function appendDictation(text: string) {
-    prompt = appendTranscriptToPrompt(prompt, text);
-    schedulePromptDraftPersist(currentDraftScopeKey(activeThreadId), prompt);
+    const input = promptInputEl;
+    if (!input?.isConnected) return;
+    const { value, selectionStart, selectionEnd, selectionDirection, scrollTop } = input;
+    const next = appendTranscriptToPrompt(value, text);
+    const end = value.trim() ? value.length : 0;
+
+    // A single native edit keeps the textarea's undo history and emits the
+    // same input event as typing. Preserve any ongoing edit away from the end.
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(end, value.length);
+    if (!document.execCommand('insertText', false, next.slice(end))) {
+      input.setRangeText(next.slice(end), end, value.length, 'end');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (selectionStart < value.length) {
+      input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      input.scrollTop = scrollTop;
+    }
   }
 
   function isVersionMessage(message: Message): boolean {
@@ -605,8 +627,7 @@
   let submissionSerial = 0;
 
   async function submit() {
-    if (!isGenerating && !isSubmitting && (prompt.trim() || attachments.length > 0)) {
-      dictation?.cancel();
+    if (!dictating && !isGenerating && !isSubmitting && (prompt.trim() || attachments.length > 0)) {
       const currentSubmission = ++submissionSerial;
       isSubmitting = true;
       const currentPrompt = prompt;
@@ -1518,20 +1539,30 @@
       </div>
     {/if}
 
-    <textarea
-      bind:this={promptInputEl}
-      class="input-mono prompt-input"
-      value={prompt}
-      oninput={handlePromptInput}
-      onkeydown={handleKeydown}
-      placeholder={promptPlaceholder}
-      spellcheck="false"
-    ></textarea>
+    <div class="prompt-editor">
+      <textarea
+        bind:this={promptInputEl}
+        class="input-mono prompt-input"
+        value={prompt}
+        oninput={handlePromptInput}
+        onkeydown={handleKeydown}
+        placeholder={promptPlaceholder}
+        spellcheck="false"
+      ></textarea>
+      {#if dictationPreview && (dictationPreview.committed || dictationPreview.provisional)}
+        <output
+          bind:this={previewEl}
+          class="live-dictation"
+          aria-label="Live dictation"
+        >{dictationPreview.committed}<span>{dictationPreview.provisional}</span></output>
+      {/if}
+    </div>
     <div class="prompt-actions">
       {#if visible && supportsPromptVoiceInput(dialogueState, sttEngine)}
         {#key dictationScope}
           <PromptDictation
             bind:this={dictation}
+            bind:preview={dictationPreview}
             engine={sttEngine}
             languageCode={sttLanguageCode.trim() || 'en-US'}
             disabled={isGenerating || isSubmitting}
@@ -1556,7 +1587,7 @@
             <button
               class="btn provider-control provider-control--steer"
               type="button"
-              disabled={codexControlBusy || isSubmitting || (!prompt.trim() && attachments.length === 0)}
+              disabled={dictating || codexControlBusy || isSubmitting || (!prompt.trim() && attachments.length === 0)}
               onclick={steerCodex}
             >{codexControlAction === 'steer' ? 'STEERING…' : 'STEER'}</button>
           {/if}
@@ -1596,7 +1627,7 @@
         </button>
         <button
           class="btn btn-primary"
-          disabled={isGenerating || isSubmitting || Boolean(submitUnavailableReason) || (!prompt.trim() && attachments.length === 0)}
+          disabled={dictating || isGenerating || isSubmitting || Boolean(submitUnavailableReason) || (!prompt.trim() && attachments.length === 0)}
           onclick={submit}
           title={submitUnavailableReason ?? undefined}
         >
@@ -2691,7 +2722,35 @@
     min-height: 28px;
   }
 
+  .prompt-editor {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .live-dictation {
+    flex: 1 1 50%;
+    min-width: 0;
+    contain: size;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 6px 8px;
+    border-left: 2px solid var(--secondary);
+    background: var(--bg-200);
+    color: var(--text);
+    font: 0.8rem/1.35 var(--font-mono);
+  }
+
+  .live-dictation span {
+    color: var(--secondary);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+
   .prompt-input {
+    flex: 1 1 50%;
+    min-width: 0;
     width: 100%;
     min-height: 52px;
     max-height: 80px;

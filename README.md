@@ -100,20 +100,28 @@ your preferences. Switching among these languages works offline. Choose
 retry the download. You can keep typing while the pack is unavailable.
 
 In an editable Dialogue prompt, hold **Dictate** until the microphone is
-ready, speak for up to 30 seconds and release. Press Escape to cancel.
-Ecky appends the transcript to the draft. Check dimensions, units, counts
-and thread sizes before sending. Each recording uses one language, so
-mixed-language CAD terms can be misheard.
+ready and speak. Words appear beside your draft as you talk. Underlined
+words can change as TinyASR hears more context. You can keep typing.
+There is no local time limit. Press Escape to discard the dictation.
+
+Release **Dictate** to finish. Ecky processes the last samples, then appends
+the corrected text in one edit. Sending stays disabled until this finishes.
+Use Undo to remove the insertion. Check dimensions, units, counts and thread
+sizes before sending. Each recording uses one language, so mixed-language
+CAD terms can be misheard.
 
 Local dictation is the default. It needs no provider key. Audio stays in
-memory and the text follows the usual local draft storage rules. Sending
+bounded memory buffers. Ecky releases audio on completion, interruption,
+error or cancellation. Only the final edit enters ordinary draft storage. Sending
 the prompt is a separate action and can share the edited text with your
 selected provider. **Voice** starts a separate live conversation and
 holds the microphone until the call ends.
 
 You can explicitly select **Remote · NVIDIA Speech** in API mode. It needs
-an enabled NVIDIA NIM engine with a key and uses a temporary recording
-to send audio to NVIDIA. A local failure never switches to remote speech.
+an enabled NVIDIA NIM engine with a key. Releasing the button sends the
+recording to NVIDIA. This mode buffers a WAV in memory up to the 64 MiB
+transport limit and passes it through a pipe without a temporary file.
+A local failure never switches to remote speech.
 See the [TinyASR and Silero VAD notices](src-tauri/notices/dictation/NOTICE.txt).
 
 ## Talk to Antigravity

@@ -1,23 +1,24 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { cancelPromptTranscription, formatBackendError, transcribePromptAudio } from '../tauri/client';
-  import type { SttEngine } from '../tauri/contracts';
+  import type { PromptTranscription, SttEngine } from '../tauri/contracts';
   import { watchDictationPack } from './dictationPack';
   import { microphone } from './microphone';
-  import { createPromptAudioRecorder, MAX_RECORDING_SECONDS, type PromptAudioRecorder } from './pushToTalk';
+  import { createLiveDictation } from './liveDictation';
+  import { createPromptAudioRecorder, type PromptAudioRecorder } from './pushToTalk';
 
-  let { engine, languageCode, disabled, onTranscript }: {
+  let { engine, languageCode, disabled, preview = $bindable(), onTranscript }: {
     engine: SttEngine;
     languageCode: string;
     disabled: boolean;
+    preview: { committed: string; provisional: string } | null;
     onTranscript: (text: string) => void;
   } = $props();
 
   type Attempt = {
     id: string;
-    recorder: PromptAudioRecorder;
-    timer?: number;
-    submitted: boolean;
+    recorder: PromptAudioRecorder | PromptAudioRecorder<PromptTranscription>;
+    remoteSubmitted: boolean;
     gesture: string | number;
   };
   let active: Attempt | null = null;
@@ -28,8 +29,8 @@
   const micBusy = $derived($microphone !== null && $microphone !== 'dictation');
   const unavailable = $derived(disabled || micBusy || (local && Boolean(packHint)));
   const help = $derived(local
-    ? packHint || `Hold to dictate locally · ${languageCode} · ${MAX_RECORDING_SECONDS} s max`
-    : `Hold to send audio to NVIDIA · ${languageCode} · ${MAX_RECORDING_SECONDS} s max`);
+    ? packHint || `Hold to dictate locally · ${languageCode}`
+    : `Hold to send audio to NVIDIA · ${languageCode}`);
 
   $effect(() => {
     if (!local) return;
@@ -42,6 +43,10 @@
     }, (cause) => { packHint = formatBackendError(cause); });
   });
 
+  export function pending() {
+    return phase !== 'idle';
+  }
+
   // The parent keys this control by draft and provider. Invalidate synchronously
   // before any recorder, permission or backend callbacks can publish a result.
   export function cancel() {
@@ -49,10 +54,10 @@
     if (!attempt) return;
     active = null;
     phase = 'idle';
-    window.clearTimeout(attempt.timer);
+    preview = null;
     attempt.recorder.cancel();
     microphone.release('dictation');
-    if (attempt.submitted) void cancelPromptTranscription(attempt.id).catch(() => {});
+    if (attempt.remoteSubmitted) void cancelPromptTranscription(attempt.id).catch(() => {});
   }
 
   onDestroy(cancel);
@@ -60,28 +65,42 @@
     if (unavailable) cancel();
   });
 
+  function fail(id: string, cause: unknown) {
+    if (active?.id !== id) return;
+    cancel();
+    error = cause instanceof DOMException && cause.name === 'NotAllowedError'
+      ? 'Allow microphone access for Ecky in privacy settings, then try again.'
+      : formatBackendError(cause);
+  }
+
   async function start(gesture: string | number) {
     if (unavailable || active) return;
-    const attempt: Attempt = { id: crypto.randomUUID(), recorder: createPromptAudioRecorder(), submitted: false, gesture };
+    const id = crypto.randomUUID();
     if (!microphone.claim('dictation')) return;
+    const onError = (cause: unknown) => fail(id, cause);
+    const recorder = local
+      ? createLiveDictation({
+          attemptId: id,
+          languageCode,
+          onError,
+          onUpdate(update) {
+            if (active?.id !== id) return;
+            preview = {
+              committed: (preview?.committed ?? '') + update.committed,
+              provisional: update.provisional,
+            };
+          },
+        })
+      : createPromptAudioRecorder(onError);
+    const attempt: Attempt = { id, recorder, remoteSubmitted: false, gesture };
     active = attempt;
     phase = 'permission';
     error = '';
     try {
-      await attempt.recorder.start();
-      if (active !== attempt) return;
-      phase = 'listening';
-      attempt.timer = window.setTimeout(() => {
-        if (active !== attempt) return;
-        cancel();
-        error = `Recording stopped. Try a shorter prompt (under ${MAX_RECORDING_SECONDS} seconds).`;
-      }, MAX_RECORDING_SECONDS * 1000);
+      await recorder.start();
+      if (active === attempt) phase = 'listening';
     } catch (cause) {
-      if (active !== attempt) return;
-      cancel();
-      error = cause instanceof DOMException && cause.name === 'NotAllowedError'
-        ? 'Allow microphone access for Ecky in privacy settings, then try again.'
-        : formatBackendError(cause);
+      fail(id, cause);
     }
   }
 
@@ -94,14 +113,20 @@
       return;
     }
     if (unavailable) return cancel();
-    window.clearTimeout(attempt.timer);
     phase = 'transcribing';
     try {
-      const capture = await attempt.recorder.stop();
-      if (active !== attempt) return;
+      const pending = attempt.recorder.stop();
       microphone.release('dictation');
-      attempt.submitted = true;
-      const result = await transcribePromptAudio({ ...capture, engine, languageCode, attemptId: attempt.id });
+      const capture = await pending;
+      if (active !== attempt || unavailable) return;
+      let result: PromptTranscription;
+      if ('base64Data' in capture) {
+        if (engine !== 'nvidia') throw new Error('Unexpected local audio response. Please try again.');
+        attempt.remoteSubmitted = true;
+        result = await transcribePromptAudio({ ...capture, engine, languageCode, attemptId: attempt.id });
+      } else {
+        result = capture;
+      }
       if (active !== attempt || unavailable) return;
       if (result.attemptId !== attempt.id || !result.text.trim()) {
         error = 'No matching speech received. Hold Dictate and try again.';
@@ -109,13 +134,11 @@
       }
       onTranscript(result.text);
     } catch (cause) {
-      if (active !== attempt) return;
-      attempt.recorder.cancel();
-      microphone.release('dictation');
-      error = formatBackendError(cause);
+      if (active === attempt) error = formatBackendError(cause);
     } finally {
       if (active === attempt) {
         active = null;
+        preview = null;
         phase = 'idle';
       }
     }
@@ -154,7 +177,7 @@
   >{local ? 'DICTATE' : 'DICTATE · NVIDIA'}</button>
   <span class="dictation-status" class:error={Boolean(error)} role="status">
     {#if phase === 'permission'}WAITING FOR MICROPHONE…
-    {:else if phase === 'listening'}LISTENING · Release to transcribe
+    {:else if phase === 'listening'}LISTENING · {local ? 'Release to append' : 'Release to transcribe'}
     {:else if phase === 'transcribing'}TRANSCRIBING…
     {:else if micBusy}Microphone in use
     {:else}{error || help}{/if}

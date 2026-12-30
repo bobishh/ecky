@@ -72,6 +72,25 @@ pub struct DictationPack {
 
 #[derive(Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct DictationBlock {
+    pub attempt_id: String,
+    pub sequence: u64,
+    pub sample_rate: u32,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationUpdate {
+    pub attempt_id: String,
+    /// Only newly frozen words, including any separating space.
+    pub committed: String,
+    /// Full mutable suffix, replacing the previous one.
+    pub provisional: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscribePromptAudioInput {
     pub attempt_id: String,
     pub engine: super::SttEngine,

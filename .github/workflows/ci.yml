@@ -118,6 +118,9 @@ jobs:
           cargo test -p ecky_cad --test render_source_compiler_boundary given_installed_mesh_component --all-features
           cargo test -p ecky_cad --bin ecky --features cli
 
+      - name: Test prompt dictation
+        run: cd src-tauri && cargo test -p ecky_cad --lib commands::speech:: --all-features
+
       - name: Run Live Paper RTC and Recognition Tests
         run: cd src-tauri && cargo test -p ecky_cad --lib live_paper --all-features -- --test-threads=1
 
@@ -146,6 +149,9 @@ jobs:
 
       - name: Install Dependencies
         run: npm ci
+
+      - name: Install ripgrep for the database write guard
+        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y ripgrep)
 
       - name: Check database write ownership and book sources
         run: npm run guard:db-writes && npm run check:book-source

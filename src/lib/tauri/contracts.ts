@@ -1703,6 +1703,30 @@ async removeDictationPack(languageCode: string) : Promise<Result<DictationPack, 
     else return { status: "error", error: e  as any };
 }
 },
+async startPromptDictation(attemptId: string, languageCode: string) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_prompt_dictation", { attemptId, languageCode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pushPromptDictation(input: DictationBlock) : Promise<Result<DictationUpdate, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("push_prompt_dictation", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async finishPromptDictation(attemptId: string, sequence: number) : Promise<Result<PromptTranscription, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("finish_prompt_dictation", { attemptId, sequence }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cancelPromptTranscription(attemptId: string) : Promise<Result<null, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cancel_prompt_transcription", { attemptId }) };
@@ -2278,7 +2302,17 @@ export type DesignOutput = { title?: string; versionName?: string; response?: st
 export type DesignThreadCreationMode = "blank" | "macro"
 export type DiagnosticContext = { partKey?: string | null; opName?: string | null; startLine?: number | null; endLine?: number | null; resolvedParams: DiagnosticParamValue[] }
 export type DiagnosticParamValue = { key: string; value: ParamValue }
+export type DictationBlock = { attemptId: string; sequence: number; sampleRate: number; base64Data: string }
 export type DictationPack = { installed: boolean; downloadBytes: number; model: string; language: string | null }
+export type DictationUpdate = { attemptId: string;
+/**
+ * Only newly frozen words, including any separating space.
+ */
+committed: string;
+/**
+ * Full mutable suffix, replacing the previous one.
+ */
+provisional: string }
 export type DisplacementSpec = { imageParam: string; projection: ProjectionType; depthMm: number; invert?: boolean }
 export type DocumentMetadata = { documentName: string; documentLabel: string; sourcePath?: string | null; objectCount?: number; warnings?: string[] }
 export type DrawingImageFormat = "png" | "jpeg" | "webp"
