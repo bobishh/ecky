@@ -14,6 +14,10 @@ on:
         description: 'Rebuild only the macOS desktop bundles'
         type: boolean
         default: false
+      linux_only:
+        description: 'Rebuild only the Linux desktop bundles'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,7 +66,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RP_TAG: ${{ needs.release-please.outputs.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          CONFLICTING_PLATFORMS: ${{ inputs.macos_only && inputs.linux_only }}
         run: |
+          if [ "$CONFLICTING_PLATFORMS" = true ]; then
+            echo 'Choose one desktop platform or leave both unchecked for a full release.'
+            exit 1
+          fi
           if [ -n "$RP_TAG" ]; then
             tag="$RP_TAG"
           elif [ -n "$INPUT_TAG" ]; then
@@ -84,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.macos_only && '["darwin-arm64"]' || '["darwin-arm64", "linux-x86_64"]') }}
+        platform: ${{ fromJSON(inputs.macos_only && '["darwin-arm64"]' || inputs.linux_only && '["linux-x86_64"]' || '["darwin-arm64", "linux-x86_64"]') }}
     runs-on: ${{ matrix.platform == 'darwin-arm64' && 'macos-15' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
@@ -138,7 +147,7 @@ jobs:
       - name: Build Tauri desktop bundles
         env:
           APPLE_SIGNING_IDENTITY: '-'
-          BUNDLES: ${{ matrix.platform == 'darwin-arm64' && 'dmg,app' || 'deb,appimage' }}
+          BUNDLES: ${{ matrix.platform == 'darwin-arm64' && 'dmg,app' || 'deb' }}
         run: |
           # Native resources are already prepared or restored from cache above.
           npm run tauri build -- --bundles "$BUNDLES" --config '{"build":{"beforeBuildCommand":"npm run build"}}'
@@ -161,12 +170,10 @@ jobs:
             cp "$1" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.dmg"
             tar -C "$bundle/macos" -czf "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.app.tar.gz" "Ecky CAD.app"
           else
-            for deb in src-tauri/target/release/bundle/deb/*.deb; do
-              [ -f "$deb" ] && cp "$deb" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.deb"
-            done
-            for appimage in src-tauri/target/release/bundle/appimage/*.AppImage; do
-              [ -f "$appimage" ] && cp "$appimage" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.AppImage"
-            done
+            set -- src-tauri/target/release/bundle/deb/*.deb
+            test "$#" -eq 1 && test -s "$1" || { echo 'Expected exactly one Debian package'; exit 1; }
+            dpkg-deb --info "$1"
+            cp "$1" "$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.deb"
           fi
           ls -lh "$RUNNER_TEMP/release-assets"
 
@@ -176,10 +183,31 @@ jobs:
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
         run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release-assets/"* --clobber
 
+      - name: Bundle AppImage from the Linux build
+        if: runner.os == 'Linux'
+        env:
+          # Use extraction on hosted runners and preserve the system libraries' ELF sections.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: npm run tauri -- bundle --verbose --bundles appimage
+
+      - name: Upload Linux AppImage
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -- src-tauri/target/release/bundle/appimage/*.AppImage
+          test "$#" -eq 1 && test -s "$1" || { echo 'Expected exactly one AppImage'; exit 1; }
+          asset="$RUNNER_TEMP/release-assets/Ecky-CAD-${RELEASE_TAG}-${PLATFORM}.AppImage"
+          cp "$1" "$asset"
+          gh release upload "$RELEASE_TAG" "$asset" --clobber
+
   cli-release:
     name: CLI (${{ matrix.platform }})
     needs: [resolve-release]
-    if: ${{ !inputs.macos_only }}
+    if: ${{ !inputs.macos_only && !inputs.linux_only }}
     permissions:
       contents: write
     timeout-minutes: 90
