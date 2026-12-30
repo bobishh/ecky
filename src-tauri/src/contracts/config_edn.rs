@@ -5,7 +5,7 @@ use super::{
     AppError, AppResult, Asset, AutoAgent, Config, CustomCadBackend, Engine, EngineKind,
     ExperimentalModulesConfig, FemComputeConfig, FemComputeQuality, GeometryBackend,
     JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig, ProviderModels, SourceLanguage,
-    SttEngine, VoiceConfig,
+    VoiceConfig,
 };
 use crate::steel_data::{validate_steel_data, SteelDataValue};
 use std::collections::{HashMap, HashSet};
@@ -137,19 +137,10 @@ pub fn encode_config(config: &Config) -> AppResult<SteelDataValue> {
         ),
         (
             "voice",
-            map(vec![
-                (
-                    "stt-engine",
-                    key(match config.voice.stt_engine {
-                        SttEngine::Local => "local",
-                        SttEngine::Nvidia => "nvidia",
-                    }),
-                ),
-                (
-                    "stt-language-code",
-                    SteelDataValue::String(config.voice.stt_language_code.clone()),
-                ),
-            ]),
+            map(vec![(
+                "stt-language-code",
+                SteelDataValue::String(config.voice.stt_language_code.clone()),
+            )]),
         ),
         ("mcp", encode_mcp(&config.mcp)?),
         ("fem-compute", encode_fem_compute(&config.fem_compute)),
@@ -825,16 +816,9 @@ fn decode_optional_microwave(v: &SteelDataValue) -> AppResult<Option<MicrowaveCo
     }))
 }
 fn decode_voice(v: &SteelDataValue) -> AppResult<VoiceConfig> {
+    // Accept the retired engine key on import so existing preferences still load.
     let f = Fields::new(v, "voice", &["stt-engine", "stt-language-code"])?;
     Ok(VoiceConfig {
-        stt_engine: match f.optional("stt-engine") {
-            None => SttEngine::default(),
-            Some(v) => match keyword(v, "voice.stt-engine")? {
-                "local" => SttEngine::Local,
-                "nvidia" => SttEngine::Nvidia,
-                _ => return Err(err("voice.stt-engine", "unsupported keyword")),
-            },
-        },
         stt_language_code: f
             .optional("stt-language-code")
             .map(|v| string(v, "stt-language-code"))
@@ -1164,6 +1148,35 @@ mod tests {
             experimental_modules: Default::default(),
             custom_backends: Vec::new(),
             selected_custom_backend_id: None,
+        }
+    }
+    #[test]
+    fn legacy_dictation_engine_is_discarded_without_losing_language_or_cad_settings() {
+        let mut config = minimum();
+        config.voice.stt_language_code = "uk-UA".into();
+        for legacy in ["nvidia", "local"] {
+            let mut edn = encode_config(&config).unwrap();
+            let SteelDataValue::Map(root) = &mut edn else {
+                unreachable!()
+            };
+            let (_, SteelDataValue::Map(voice)) =
+                root.iter_mut().find(|(k, _)| k == ":voice").unwrap()
+            else {
+                unreachable!()
+            };
+            voice.push((":stt-engine".into(), key(legacy)));
+            let decoded = decode_config(&edn).unwrap();
+            assert_eq!(decoded, config);
+            let saved =
+                crate::steel_data::write_steel_data(&encode_config(&decoded).unwrap()).unwrap();
+            assert!(!saved.contains(":stt-engine"));
+            let json = serde_json::json!({"sttEngine":legacy,"sttLanguageCode":"uk-UA"});
+            let imported: VoiceConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(imported, config.voice);
+            assert!(serde_json::to_value(imported)
+                .unwrap()
+                .get("sttEngine")
+                .is_none());
         }
     }
     #[test]

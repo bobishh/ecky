@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
-function installPromptVoiceMocks(connectionType: string | null = null, sttEngine?: 'nvidia') {
+function installPromptVoiceMocks(connectionType: string | null = null) {
   return async ({ page }: { page: Page }) => {
-    await page.addInitScript(({ connectionType, sttEngine }) => {
+    await page.addInitScript(connectionType => {
       const mockWindow = window as any;
       localStorage.clear();
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
@@ -13,7 +13,7 @@ function installPromptVoiceMocks(connectionType: string | null = null, sttEngine
       mockWindow.__START_CALLS__ = [];
       mockWindow.__BLOCKS__ = [];
       mockWindow.__FINISH_CALLS__ = [];
-      mockWindow.__TRANSCRIBE_CALLS__ = [];
+      mockWindow.__UNEXPECTED_AUDIO_COMMANDS__ = [];
       mockWindow.__CANCEL_CALLS__ = [];
       mockWindow.__SEND_CALLS__ = [];
       mockWindow.__PACK_INSTALLED__ = true;
@@ -35,7 +35,7 @@ function installPromptVoiceMocks(connectionType: string | null = null, sttEngine
         freecadCmd: '',
         assets: [],
         microwave: { humId: null, dingId: null, muted: true },
-        voice: { sttEngine, sttLanguageCode: 'en-US' },
+        voice: { sttLanguageCode: 'en-US' },
         mcp: { mode: 'passive', autoAgents: [] },
         hasSeenOnboarding: true,
         connectionType,
@@ -46,17 +46,13 @@ function installPromptVoiceMocks(connectionType: string | null = null, sttEngine
         maxVerifyAttempts: 0,
       };
       mockWindow.__ECKY_TEST_AUDIO_RECORDER__ = {
-        start: async (onSamples?: (samples: Float32Array, sampleRate: number) => void) => {
-          mockWindow.__EMIT_PCM__ = () => onSamples?.(new Float32Array(4096).fill(0.25), 16000);
+        start: async (onSamples: (samples: Float32Array, sampleRate: number) => void) => {
+          mockWindow.__EMIT_PCM__ = () => onSamples(new Float32Array(4096).fill(0.25), 16000);
           mockWindow.__EMIT_PCM__();
           mockWindow.__VOICE_RECORDER_CALLS__.push('start');
         },
         stop: async () => {
           mockWindow.__VOICE_RECORDER_CALLS__.push('stop');
-          return {
-            base64Data: 'UklGRgAAAAA=',
-            mimeType: 'audio/wav',
-          };
         },
         cancel: () => {
           mockWindow.__VOICE_RECORDER_CALLS__.push('cancel');
@@ -71,6 +67,10 @@ function installPromptVoiceMocks(connectionType: string | null = null, sttEngine
         return id;
       };
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (args?.input?.base64Data && cmd !== 'push_prompt_dictation') {
+          mockWindow.__UNEXPECTED_AUDIO_COMMANDS__.push(cmd);
+          throw new Error('Only the local dictation stream may receive microphone samples.');
+        }
         if (cmd === 'get_boot_projection') return {
           config: structuredClone(config), history: threads, workspace: workspace('alpha'), selectedPartId: null,
         };
@@ -137,32 +137,24 @@ function installPromptVoiceMocks(connectionType: string | null = null, sttEngine
             sequence === 1 ? ' 6.5 millimeters' : ' and a radius of ' + sequence;
           return { attemptId, committed, provisional };
         }
-        if (cmd === 'transcribe_prompt_audio' || cmd === 'finish_prompt_dictation') {
-          if (cmd === 'transcribe_prompt_audio') mockWindow.__TRANSCRIBE_CALLS__.push(args?.input);
-          else mockWindow.__FINISH_CALLS__.push(args);
+        if (cmd === 'finish_prompt_dictation') {
+          mockWindow.__FINISH_CALLS__.push(args);
           if (mockWindow.__VOICE_TRANSCRIBE_MODE__ === 'silence') {
             throw { code: 'validation', message: 'No speech detected. Hold Dictate and try again.' };
-          }
-          if (mockWindow.__VOICE_TRANSCRIBE_MODE__ === 'error') {
-            throw {
-              code: 'provider',
-              message: 'NVIDIA Speech transcription failed',
-              details: '401 Unauthorized: invalid API key from provider',
-            };
           }
           if (mockWindow.__VOICE_TRANSCRIBE_MODE__ === 'late') {
             await new Promise<void>((resolve) => { mockWindow.__REPLY__ = resolve; });
           }
           return {
-            attemptId: mockWindow.__VOICE_TRANSCRIBE_MODE__ === 'stale' ? 'other-attempt' : args?.attemptId ?? args?.input.attemptId,
+            attemptId: mockWindow.__VOICE_TRANSCRIBE_MODE__ === 'stale' ? 'other-attempt' : args?.attemptId,
             text: 'make two holes 6.5 millimeters wide',
-            provider: sttEngine === 'nvidia' ? 'nvidia-speech' : 'tinyasr',
-            model: sttEngine === 'nvidia' ? 'parakeet-tdt-0.6b-v2' : 'tinyasr',
+            provider: 'tinyasr',
+            model: 'tinyasr',
           };
         }
         return null;
       };
-    }, { connectionType, sttEngine });
+    }, connectionType);
   };
 }
 
@@ -201,11 +193,12 @@ async function installSyntheticAudio(page: Page) {
 }
 
 test.afterEach(async ({ page }) => {
-  // The synthetic PCM starts with repeated 0x1fff samples, WAV with RIFF.
+  expect(await page.evaluate(() => (window as any).__UNEXPECTED_AUDIO_COMMANDS__)).toEqual([]);
+  // The synthetic PCM starts with repeated 0x1fff samples.
   const persistedAudio = await page.evaluate(() => {
     const marker = btoa('\xff\x1f'.repeat(12));
     return [...Object.values(localStorage), ...Object.values(sessionStorage)]
-      .some(value => value.includes(marker) || value.includes('UklGR') || value.includes('data:audio/'));
+      .some(value => value.includes(marker) || value.includes('data:audio/'));
   });
   expect(persistedAudio).toBe(false);
 });
@@ -233,7 +226,6 @@ test.describe('Push to talk', () => {
     const start = await page.evaluate(() => (window as any).__START_CALLS__[0]);
     expect(start).toMatchObject({ attemptId: expect.any(String), languageCode: 'en-US' });
     expect(await page.evaluate(() => (window as any).__FINISH_CALLS__)).toEqual([{ attemptId: start.attemptId, sequence: 1 }]);
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
   });
 
   test('Given App STT language, saving routes push-to-talk through that language', async ({ page }) => {
@@ -249,7 +241,7 @@ test.describe('Push to talk', () => {
     await page.getByRole('button', { name: 'SAVE REGISTRY' }).click();
     await expect(page.locator('.status-msg')).toContainText('Registry saved successfully.');
     await expect(page.evaluate(() => (window as any).__SAVE_CONFIG_CALLS__.at(-1)?.voice)).resolves.toEqual({
-      sttEngine: 'local', sttLanguageCode: 'ru-RU',
+      sttLanguageCode: 'ru-RU',
     });
 
     await page.locator('[data-window-id="settings"] .window-close').click();
@@ -294,64 +286,9 @@ test.describe('Push to talk', () => {
         await page.evaluate(() => (window as any).__RESOLVE_MICROPHONE__());
         await expect.poll(() => page.evaluate(() => (window as any).__VOICE_RECORDER_CALLS__)).toEqual(['start', 'cancel']);
       }
-      await expect(page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).resolves.toEqual([]);
+      expect(await page.evaluate(() => (window as any).__FINISH_CALLS__)).toEqual([]);
     });
   }
-});
-
-test.describe('Explicit NVIDIA transcription', () => {
-  test.beforeEach(installPromptVoiceMocks(null, 'nvidia'));
-  test('Given explicit NVIDIA When I release Then send only a single remote WAV', async ({ page }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: 'DIALOGUE' }).click();
-    await page.getByRole('button', { name: /dictate with nvidia/i }).click();
-    await expect(page.locator('.prompt-input')).toHaveValue('make two holes 6.5 millimeters wide');
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([{
-      attemptId: expect.any(String), engine: 'nvidia', languageCode: 'en-US',
-      mimeType: 'audio/wav', base64Data: 'UklGRgAAAAA=',
-    }]);
-    expect(await page.evaluate(() => (window as any).__START_CALLS__)).toEqual([]);
-  });
-
-  test('Given 65 seconds of explicit remote audio When canceling the pending request Then ignore the late response', async ({ page }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: 'DIALOGUE' }).click();
-    const emit = await installSyntheticAudio(page);
-    await page.evaluate(() => { (window as any).__VOICE_TRANSCRIBE_MODE__ = 'late'; });
-    const remote = page.getByRole('button', { name: /dictate with nvidia/i });
-    await remote.focus();
-    await page.keyboard.down('Space');
-    await expect(page.locator('.dictation-status')).toContainText('LISTENING');
-    await emit(255);
-    await expect(page.getByLabel('Live dictation')).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
-    await page.keyboard.up('Space');
-    await expect.poll(() => page.evaluate(() => typeof (window as any).__REPLY__)).toBe('function');
-    const request = await page.evaluate(() => {
-      const [input] = (window as any).__TRANSCRIBE_CALLS__;
-      return { id: input.attemptId, engine: input.engine, bytes: atob(input.base64Data).length };
-    });
-    expect(request).toMatchObject({ engine: 'nvidia', bytes: 44 + 255 * 4096 * 2 });
-    await page.keyboard.press('Escape');
-    await page.evaluate(() => (window as any).__REPLY__());
-    expect(await page.evaluate(() => (window as any).__CANCEL_CALLS__)).toEqual([request.id]);
-    expect(await page.evaluate(() => (window as any).__START_CALLS__)).toEqual([]);
-    await expect(page.locator('.prompt-input')).toHaveValue('');
-  });
-
-  test('Given provider failure, raw backend detail is visible', async ({ page }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: 'DIALOGUE' }).click();
-    await page.evaluate(() => {
-      (window as any).__VOICE_TRANSCRIBE_MODE__ = 'error';
-    });
-
-    const voiceButton = page.getByRole('button', { name: /dictate with nvidia/i });
-    await expect(voiceButton).toBeEnabled();
-    await voiceButton.click();
-
-    await expect(page.locator('.dictation-status')).toContainText('401 Unauthorized: invalid API key from provider');
-  });
 });
 
 for (const provider of ['codex', 'agy', 'grok']) {
@@ -433,7 +370,7 @@ test.describe('Dictation lifetime', () => {
     await expect(page.locator('.dictation-status')).toContainText(/allow microphone/i);
     await expect(page.locator('.prompt-input')).toHaveValue('Bracket');
     await expect(page.locator('.prompt-input')).toBeEditable();
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__FINISH_CALLS__)).toEqual([]);
   });
 
   test('Given permission pending When releasing Dictate Then discard the late grant', async ({ page }) => {
@@ -446,16 +383,15 @@ test.describe('Dictation lifetime', () => {
     await expect(page.locator('.dictation-status')).toContainText('Hold Dictate');
     await expect(page.locator('.prompt-input')).toHaveValue('Bracket');
     expect(await page.evaluate(() => (window as any).__VOICE_RECORDER_CALLS__)).toEqual(['cancel']);
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__FINISH_CALLS__)).toEqual([]);
   });
 
   for (const mode of ['silence', 'stale']) {
-    test(`Given local ${mode} result When recognition ends Then keep the draft without remote fallback`, async ({ page }) => {
+    test(`Given local ${mode} result When recognition ends Then keep the draft and send nothing`, async ({ page }) => {
       await page.evaluate(mode => { (window as any).__VOICE_TRANSCRIBE_MODE__ = mode; }, mode);
       await page.getByRole('button', { name: /dictate locally/i }).press('Space');
       await expect(page.locator('.dictation-status')).toContainText('try again');
       await expect(page.locator('.prompt-input')).toHaveValue('Bracket');
-      expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
       expect(await page.evaluate(() => (window as any).__FINISH_CALLS__)).toHaveLength(1);
       expect(await page.evaluate(() => (window as any).__SEND_CALLS__)).toEqual([]);
     });
@@ -564,14 +500,13 @@ test.describe('Live local dictation', () => {
           block.samples === 4096 && block.high > 0),
         seconds: w.__BLOCKS__.length * 4096 / 16000,
         finish: w.__FINISH_CALLS__,
-        remote: w.__TRANSCRIBE_CALLS__,
         sends: w.__SEND_CALLS__,
         stopped: w.__TRACK_STOPS__,
       };
     });
     expect(stream.seconds).toBeGreaterThan(65);
     expect(stream).toMatchObject({
-      blocksValid: true, finish: [{ attemptId: stream.id, sequence: 255 }], remote: [], sends: [], stopped: 1,
+      blocksValid: true, finish: [{ attemptId: stream.id, sequence: 255 }], sends: [], stopped: 1,
     });
     await input.press('ControlOrMeta+z');
     await expect(input).toHaveValue('Bracket');
@@ -634,7 +569,6 @@ test.describe('Live local dictation', () => {
     await page.keyboard.up('Space');
     await expect(page.locator('.prompt-input')).toHaveValue('Bracket');
     await expect(page.getByLabel('Live dictation')).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).__TRANSCRIBE_CALLS__)).toEqual([]);
     expect(await page.evaluate(() => (window as any).__CANCEL_CALLS__)).toHaveLength(1);
   });
 });

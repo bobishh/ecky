@@ -222,7 +222,6 @@ pub fn builder() -> Builder<tauri::Wry> {
         crate::commands::speech::push_prompt_dictation,
         crate::commands::speech::finish_prompt_dictation,
         crate::commands::speech::cancel_prompt_transcription,
-        crate::commands::speech::transcribe_prompt_audio,
         crate::commands::session::get_last_design,
         crate::commands::session::get_web_content_recovery_state,
         crate::commands::session::acknowledge_web_content_recovery,

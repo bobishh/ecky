@@ -18,7 +18,7 @@ pub use config::{
     AppLogEntry, Asset, AutoAgent, Config, CustomCadBackend, Engine, ExperimentalModulesConfig,
     FemComputeConfig, FemComputeQuality, FreecadLibraryImportRequest, FreecadLibraryItem,
     FreecadLibrarySearchRequest, JevClassifierConfig, McpConfig, McpMode, MicrowaveConfig,
-    ProviderModels, SttEngine, VoiceConfig,
+    ProviderModels, VoiceConfig,
 };
 pub use config_edn::{
     decode_config, encode_config, normalize_legacy_config_for_edn, ConfigNormalizationWarning,

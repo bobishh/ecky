@@ -62,7 +62,7 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Prepare Runtime Resource Directories
-        run: mkdir -p .dist/runtime/occt .dist/speech-runtime
+        run: mkdir -p .dist/runtime/occt
 
       - name: Check Formatting
         run: cd src-tauri && cargo fmt --all -- --check
@@ -119,7 +119,7 @@ jobs:
           cargo test -p ecky_cad --bin ecky --features cli
 
       - name: Test prompt dictation
-        run: cd src-tauri && cargo test -p ecky_cad --lib commands::speech:: --all-features
+        run: cd src-tauri && cargo test -p ecky_cad --lib 'commands::speech::' --all-features
 
       - name: Run Live Paper RTC and Recognition Tests
         run: cd src-tauri && cargo test -p ecky_cad --lib live_paper --all-features -- --test-threads=1
@@ -301,7 +301,7 @@ jobs:
         run: npm ci
 
       - name: Prepare Runtime Resource Directories
-        run: mkdir -p .dist/runtime/occt .dist/speech-runtime
+        run: mkdir -p .dist/runtime/occt
 
       - name: Build Frontend
         run: npm run build

@@ -57,14 +57,6 @@ pub struct MicrowaveConfig {
     pub muted: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum SttEngine {
-    #[default]
-    Local,
-    Nvidia,
-}
-
 fn default_stt_language_code() -> String {
     "en-US".to_string()
 }
@@ -72,8 +64,6 @@ fn default_stt_language_code() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceConfig {
-    #[serde(default)]
-    pub stt_engine: SttEngine,
     #[serde(default = "default_stt_language_code", alias = "stt_language_code")]
     pub stt_language_code: String,
 }
@@ -81,7 +71,6 @@ pub struct VoiceConfig {
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
-            stt_engine: SttEngine::default(),
             stt_language_code: default_stt_language_code(),
         }
     }

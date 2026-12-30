@@ -35,7 +35,7 @@
   } from './threadTimeline';
   import { modelEngineLabel } from './modelEngineLabel';
   import type { DialogueState } from './composables/dialogueState';
-  import type { AgyProviderSnapshot, SttEngine, CodexQueuedPrompt, CodexTakeoverSnapshot, GrokProviderSnapshot } from './tauri/contracts';
+  import type { AgyProviderSnapshot, CodexQueuedPrompt, CodexTakeoverSnapshot, GrokProviderSnapshot } from './tauri/contracts';
   import type { AuthoredVerifyChip } from './controllers/structuralVerification';
   import { buildVersionAuthoredVerifyChipMap } from './versionAuthoredVerifyCards';
   import {
@@ -109,7 +109,6 @@
     activeThreadId = null,
     sendWorkspaceCapture = false,
     workspaceCaptureHint = null,
-    sttEngine = 'local',
     apiEngineId,
     visible = true,
     sttLanguageCode = 'en-US',
@@ -157,7 +156,6 @@
     activeThreadId?: string | null;
     sendWorkspaceCapture?: boolean;
     workspaceCaptureHint?: string | null;
-    sttEngine?: SttEngine;
     apiEngineId?: string;
     visible?: boolean;
     sttLanguageCode?: string;
@@ -224,7 +222,7 @@
   let codexVoiceScope: string | null = null;
   const codexVoiceAvailable = $derived(dialogueState.mode === 'provider' && dialogueState.providerId === 'codex');
   const dictationScope = $derived(JSON.stringify([
-    activeThreadId, dialogueState.mode, sttEngine, sttLanguageCode,
+    activeThreadId, dialogueState.mode, sttLanguageCode,
     dialogueState.mode === 'provider' ? [dialogueState.providerId, dialogueState.externalConversationId] : apiEngineId,
   ]));
   const hasImageAttachments = $derived(attachments.some((attachment) => attachment.type === 'image'));
@@ -1558,12 +1556,11 @@
       {/if}
     </div>
     <div class="prompt-actions">
-      {#if visible && supportsPromptVoiceInput(dialogueState, sttEngine)}
+      {#if visible && supportsPromptVoiceInput(dialogueState)}
         {#key dictationScope}
           <PromptDictation
             bind:this={dictation}
             bind:preview={dictationPreview}
-            engine={sttEngine}
             languageCode={sttLanguageCode.trim() || 'en-US'}
             disabled={isGenerating || isSubmitting}
             onTranscript={appendDictation}

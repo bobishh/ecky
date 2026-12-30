@@ -45,8 +45,7 @@
       "../templates/mess.stl": "templates/mess.stl",
       "../docs/books/ecky-ir": "campaign-content/books/ecky-ir",
       "../sites/landing/src/models": "campaign-content/sites/landing/src/models",
-      "../.dist/runtime/occt": "runtime/occt",
-      "../.dist/speech-runtime": "runtime/speech"
+      "../.dist/runtime/occt": "runtime/occt"
     },
     "icon": [
       "icons/32x32.png",

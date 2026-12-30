@@ -52,10 +52,10 @@ test.describe('Configuration Panel', () => {
     await page.getByRole('button', { name: 'Settings' }).click();
     const settings = page.locator('[data-window-id="settings"]');
     await settings.getByRole('button', { name: 'APP', exact: true }).click();
-    const engine = settings.getByLabel('Dictation engine');
     const language = settings.getByLabel('STT LANGUAGE CODE');
     const pack = settings.getByRole('region', { name: 'Offline speech pack' });
-    await expect(engine).toHaveValue('local');
+    await expect(settings.getByLabel('Dictation engine')).toHaveCount(0);
+    await expect(settings).toContainText('TinyASR transcribes audio on this device');
     await expect(language).toHaveValue('en-US');
     await expect(pack).toContainText('35.3 MB');
     await expect(pack).toContainText('Not installed');
@@ -82,20 +82,18 @@ test.describe('Configuration Panel', () => {
     await expect(pack).toContainText('Unsupported');
     await page.evaluate(() => (window as any).__DELAYED_STATUS__());
     await expect(pack.getByRole('button', { name: 'Download pack' })).toBeDisabled();
-    await engine.selectOption('nvidia');
-    await expect(settings).toContainText('sends audio to NVIDIA');
+    await language.fill('uk-UA');
+    await expect(pack.getByRole('button', { name: 'Download pack' })).toBeEnabled();
     await settings.getByRole('button', { name: 'SAVE REGISTRY' }).click();
     await expect(settings).toContainText('Registry saved successfully.');
     expect(await page.evaluate(() => (window as any).__SAVED_VOICE__)).toEqual({
-      sttLanguageCode: 'ru-Latn', sttEngine: 'nvidia',
+      sttLanguageCode: 'uk-UA',
     });
     await settings.getByRole('button', { name: 'AGENTS', exact: true }).click();
     await settings.getByRole('button', { name: 'PROVIDER', exact: true }).click();
     await settings.getByRole('button', { name: 'APP', exact: true }).click();
-    await expect(settings).toContainText('Select Local to dictate in provider prompts');
-    await expect(engine.locator('option[value="nvidia"]')).toBeDisabled();
-    await engine.selectOption('local');
-    await expect(pack).toContainText('Unsupported');
+    await expect(language).toHaveValue('uk-UA');
+    await expect(pack.getByRole('button', { name: 'Download pack' })).toBeEnabled();
   });
 
   test('Given a sound recording awaiting permission When access is denied Then Settings releases the microphone', async ({ page }) => {

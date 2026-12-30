@@ -89,17 +89,6 @@ pub struct DictationUpdate {
     pub provisional: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscribePromptAudioInput {
-    pub attempt_id: String,
-    pub engine: super::SttEngine,
-    pub base64_data: String,
-    pub mime_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language_code: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTranscription {

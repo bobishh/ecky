@@ -6,8 +6,8 @@
 ## 2. Implement local recognition
 
 - [x] 2.1 Pin TinyASR, compatible assets and notices. Implement verified on-demand installation, reuse, retry and removal.
-- [x] 2.2 Route local commands before NVIDIA setup. Resample and decode ordered PCM blocks in bounded memory, run inference off the UI thread, cancel safely and redact errors.
-- [x] 2.3 Update settings, generated bindings and Dialogue together. Preserve provider Voice controls, draft persistence and existing remote opt-in behavior.
+- [x] 2.2 Resample and decode ordered PCM blocks in bounded memory, run inference off the UI thread, cancel safely and redact errors.
+- [x] 2.3 Update settings, generated bindings and Dialogue together. Preserve provider Voice controls and draft persistence.
 
 ## 3. Verify delivery
 
@@ -19,4 +19,5 @@
 
 - [x] 4.1 Replace whole-recording local transcription with a worker running one TinyASR session. Test continuous resampling, sequence checks, overload and corrections.
 - [x] 4.2 Preview words in Dialogue and block submission until finalization. Cover edits, selection, undo, cancellation and retry.
-- [x] 4.3 Keep audio volatile across both routes. Exercise long synthetic input and cleanup on every terminal path.
+- [x] 4.3 Keep audio volatile throughout a dictation attempt. Exercise long synthetic input and cleanup on every terminal path.
+- [x] 4.4 Remove the remote dictation engine, commands, recording format and packaging. Import the language from older preferences.

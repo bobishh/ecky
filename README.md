@@ -92,7 +92,7 @@ ecky print-3mf print.orca.json board.3mf board=board.stl
 
 ## Dictate a prompt offline
 
-In **Settings → App**, select **Local · TinyASR**, choose a speech language
+In **Settings → App**, choose a speech language for **TinyASR**
 and click **Download pack**. One 35.3 MB download covers English (`en-US`),
 Russian (`ru-RU`) and Ukrainian (`uk-UA`). Choose **Save registry** to keep
 your preferences. Switching among these languages works offline. Choose
@@ -110,18 +110,13 @@ Use Undo to remove the insertion. Check dimensions, units, counts and thread
 sizes before sending. Each recording uses one language, so mixed-language
 CAD terms can be misheard.
 
-Local dictation is the default. It needs no provider key. Audio stays in
+Dictate always runs TinyASR locally. It needs no provider key. Audio stays in
 bounded memory buffers. Ecky releases audio on completion, interruption,
 error or cancellation. Only the final edit enters ordinary draft storage. Sending
 the prompt is a separate action and can share the edited text with your
 selected provider. **Voice** starts a separate live conversation and
 holds the microphone until the call ends.
 
-You can explicitly select **Remote · NVIDIA Speech** in API mode. It needs
-an enabled NVIDIA NIM engine with a key. Releasing the button sends the
-recording to NVIDIA. This mode buffers a WAV in memory up to the 64 MiB
-transport limit and passes it through a pipe without a temporary file.
-A local failure never switches to remote speech.
 See the [TinyASR and Silero VAD notices](src-tauri/notices/dictation/NOTICE.txt).
 
 ## Talk to Antigravity
@@ -251,7 +246,7 @@ npm run runtimes:prepare
 npm run tauri dev
 ```
 
-Run Manifold preparation first: it downloads and builds the mesh library required by the native runner. `runtimes:prepare` copies the installed OCCT SDK into the local runtime bundle, builds the runner, and prepares the Python speech client. It does not install OCCT itself. See the [OCCT](scripts/prepare_occt_runtime.sh), [Manifold](scripts/prepare_manifold_runtime.sh), and [speech](scripts/prepare_speech_runtime.sh) scripts for paths and overrides.
+Run Manifold preparation first to download and build the mesh library for the native runner. `runtimes:prepare` copies the installed OCCT SDK into the local runtime bundle and builds the runner. It does not install OCCT itself. See the [OCCT](scripts/prepare_occt_runtime.sh) and [Manifold](scripts/prepare_manifold_runtime.sh) scripts for paths and overrides.
 
 Open settings to choose an API, MCP, or Codex connection if you want AI assistance. FreeCAD is optional for native `.ecky` modeling, but required for its own backend, FCStd import, and STEP/FCStd imports from the FreeCAD library. Configure its command path in settings or use an installation the app can discover.
 

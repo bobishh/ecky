@@ -6998,7 +6998,6 @@ ${detail}`,
           workspaceCaptureHint,
           visible: dialogueWindowState.visible,
           apiEngineId: $config.selectedEngineId,
-          sttEngine: $config.voice?.sttEngine ?? 'local',
           sttLanguageCode: $config.voice?.sttLanguageCode ?? 'en-US',
           onToggleWorkspaceCapture: setWorkspaceCaptureForActiveThread,
           onShowCode: (m) => {

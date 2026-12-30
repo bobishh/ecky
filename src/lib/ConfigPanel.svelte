@@ -483,8 +483,8 @@
 
   const voice = $derived(normalizeVoiceConfig(config.voice));
 
-  function updateVoice(changes: Partial<AppConfig['voice']>) {
-    config = { ...config, voice: { ...voice, ...changes } };
+  function updateVoice(voice: AppConfig['voice']) {
+    config = { ...config, voice };
   }
 
   if (typeof config.freecadCmd !== 'string') {
@@ -1401,30 +1401,6 @@
         </div>
 
         <div class="field">
-          <label for="stt-engine">DICTATION ENGINE</label>
-          <select
-            id="stt-engine"
-            class="input-mono"
-            value={voice.sttEngine}
-            onchange={(event) => updateVoice({ sttEngine: event.currentTarget.value === 'nvidia' ? 'nvidia' : 'local' })}
-          >
-            <option value="local">Local · TinyASR</option>
-            <option value="nvidia" disabled={connectionType !== 'api_key'}>Remote · NVIDIA Speech (API mode only)</option>
-          </select>
-          <div class="field-help">
-            {#if voice.sttEngine === 'nvidia'}
-              {#if connectionType === 'api_key'}
-                Dictation sends audio to NVIDIA. Enable an NVIDIA NIM engine with an API key.
-              {:else}
-                NVIDIA Speech requires API mode. Select Local to dictate in provider prompts.
-              {/if}
-            {:else}
-              Audio stays on this device. Check dimensions in the draft before sending it.
-            {/if}
-          </div>
-        </div>
-
-        <div class="field">
           <label for="stt-language-code">STT LANGUAGE CODE</label>
           <input
             id="stt-language-code"
@@ -1441,10 +1417,9 @@
             <option value="ru-RU">Russian</option>
             <option value="uk-UA">Ukrainian</option>
           </datalist>
-          <div class="field-help">Enter one BCP-47 code. Save registry to apply your dictation preferences.</div>
-          {#if voice.sttEngine !== 'nvidia'}
-            <DictationPack languageCode={voice.sttLanguageCode} />
-          {/if}
+          <div class="field-help">TinyASR transcribes audio on this device. Check dimensions before sending the draft.</div>
+          <div class="field-help">Enter one BCP-47 code and save the registry to apply it.</div>
+          <DictationPack languageCode={voice.sttLanguageCode} />
         </div>
 
         <div class="field">

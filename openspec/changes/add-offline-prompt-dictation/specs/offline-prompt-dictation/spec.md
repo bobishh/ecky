@@ -36,10 +36,11 @@ Ecky SHALL allow local dictation in editable Generate and provider prompts witho
 - **AND** the installed pack and typed text remain available
 - **AND** an overloaded attempt reports an error instead of returning truncated speech
 
-#### Scenario: Choose remote speech
-- **GIVEN** explicit NVIDIA selection in API mode
-- **WHEN** transcription completes, fails or is cancelled
-- **THEN** no temporary WAV remains and a new attempt can start
+#### Scenario: Upgrade from a remote dictation preference
+- **GIVEN** saved voice settings selecting a remote engine and Ukrainian
+- **WHEN** the designer opens and saves the settings
+- **THEN** the language and CAD provider remain unchanged and the obsolete engine field disappears
+- **AND** Dictate uses TinyASR exclusively, with no audio upload command available
 
 #### Scenario: Correct a dimension before sending
 - **GIVEN** a draft containing "Bracket" and an installed pack with the network disabled

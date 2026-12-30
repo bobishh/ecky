@@ -496,22 +496,16 @@ test("normalizeConfig defaults STT language to en-US when voice config is missin
     selectedEngineId: "",
   } as any);
 
-  assert.equal(config.voice.sttLanguageCode, "en-US");
-  assert.equal(config.voice.sttEngine, "local");
+  assert.deepEqual(config.voice, { sttLanguageCode: "en-US" });
 });
 
-test("normalizeConfig only enables remote dictation for an explicit NVIDIA preference", () => {
-  for (const sttEngine of [undefined, "unknown", "local", "nvidia"]) {
-    const config = normalizeConfig({
-      engines: [],
-      selectedEngineId: "",
-      voice: { sttLanguageCode: " uk-UA ", sttEngine },
-    } as any);
-    assert.deepEqual(config.voice, {
-      sttLanguageCode: "uk-UA",
-      sttEngine: sttEngine === "nvidia" ? "nvidia" : "local",
-    });
-  }
+test("normalizeConfig retains only the language from legacy voice preferences", () => {
+  const config = normalizeConfig({
+    engines: [],
+    selectedEngineId: "",
+    voice: { sttLanguageCode: " uk-UA ", sttEngine: "nvidia" },
+  } as any);
+  assert.deepEqual(config.voice, { sttLanguageCode: "uk-UA" });
 });
 
 test("normalizeConfig materializes muted audio defaults when microwave config is missing", () => {

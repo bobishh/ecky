@@ -84,7 +84,6 @@ jobs:
           ECKY_OCCT_SOURCE_ROOT="$PWD/.dist/build/cli-occt/sdk" bash scripts/prepare_occt_runtime.sh
       - name: Build clients
         run: |
-          mkdir -p .dist/speech-runtime
           if [ "$RUNNER_OS" = Linux ]; then
             # BFD retains desktop libraries referenced only by discarded Tauri code.
             # LLD evaluates --as-needed after section collection on both Linux targets.

@@ -178,7 +178,6 @@ import type {
   SketchPreviewDraft,
   SketchSuggestionRequest,
   SketchSuggestionResponse,
-  TranscribePromptAudioInput,
   VersionPreviewRuntime,
 } from './contracts';
 
@@ -1796,10 +1795,6 @@ export async function finishPromptDictation(attemptId: string, sequence: number)
 
 export async function cancelPromptTranscription(attemptId: string): Promise<void> {
   await invokeCommand(commands.cancelPromptTranscription(attemptId));
-}
-
-export async function transcribePromptAudio(input: TranscribePromptAudioInput): Promise<PromptTranscription> {
-  return invokeCommand(commands.transcribePromptAudio(input));
 }
 
 export async function getLastDesign(): Promise<LastDesignSnapshot | null> {

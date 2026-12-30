@@ -1307,7 +1307,6 @@ export function normalizeDeletedMessage(
 
 export function normalizeVoiceConfig(voice?: Contract.VoiceConfig): VoiceConfig {
   return {
-    sttEngine: voice?.sttEngine === "nvidia" ? "nvidia" : "local",
     sttLanguageCode: voice?.sttLanguageCode?.trim() || "en-US",
   };
 }

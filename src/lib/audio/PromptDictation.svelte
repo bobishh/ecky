@@ -1,14 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { cancelPromptTranscription, formatBackendError, transcribePromptAudio } from '../tauri/client';
-  import type { PromptTranscription, SttEngine } from '../tauri/contracts';
+  import { formatBackendError } from '../tauri/client';
   import { watchDictationPack } from './dictationPack';
   import { microphone } from './microphone';
   import { createLiveDictation } from './liveDictation';
-  import { createPromptAudioRecorder, type PromptAudioRecorder } from './pushToTalk';
+  import type { PromptAudioRecorder } from './pushToTalk';
 
-  let { engine, languageCode, disabled, preview = $bindable(), onTranscript }: {
-    engine: SttEngine;
+  let { languageCode, disabled, preview = $bindable(), onTranscript }: {
     languageCode: string;
     disabled: boolean;
     preview: { committed: string; provisional: string } | null;
@@ -17,23 +15,18 @@
 
   type Attempt = {
     id: string;
-    recorder: PromptAudioRecorder | PromptAudioRecorder<PromptTranscription>;
-    remoteSubmitted: boolean;
+    recorder: PromptAudioRecorder;
     gesture: string | number;
   };
   let active: Attempt | null = null;
   let phase = $state<'idle' | 'permission' | 'listening' | 'transcribing'>('idle');
   let error = $state('');
   let packHint = $state('Checking offline dictation…');
-  const local = $derived(engine === 'local');
   const micBusy = $derived($microphone !== null && $microphone !== 'dictation');
-  const unavailable = $derived(disabled || micBusy || (local && Boolean(packHint)));
-  const help = $derived(local
-    ? packHint || `Hold to dictate locally · ${languageCode}`
-    : `Hold to send audio to NVIDIA · ${languageCode}`);
+  const unavailable = $derived(disabled || micBusy || Boolean(packHint));
+  const help = $derived(packHint || `Hold to dictate locally · ${languageCode}`);
 
   $effect(() => {
-    if (!local) return;
     return watchDictationPack(languageCode, (pack) => {
       error = '';
       if (!pack) packHint = 'Checking offline dictation…';
@@ -57,7 +50,6 @@
     preview = null;
     attempt.recorder.cancel();
     microphone.release('dictation');
-    if (attempt.remoteSubmitted) void cancelPromptTranscription(attempt.id).catch(() => {});
   }
 
   onDestroy(cancel);
@@ -77,22 +69,19 @@
     if (unavailable || active) return;
     const id = crypto.randomUUID();
     if (!microphone.claim('dictation')) return;
-    const onError = (cause: unknown) => fail(id, cause);
-    const recorder = local
-      ? createLiveDictation({
-          attemptId: id,
-          languageCode,
-          onError,
-          onUpdate(update) {
-            if (active?.id !== id) return;
-            preview = {
-              committed: (preview?.committed ?? '') + update.committed,
-              provisional: update.provisional,
-            };
-          },
-        })
-      : createPromptAudioRecorder(onError);
-    const attempt: Attempt = { id, recorder, remoteSubmitted: false, gesture };
+    const recorder = createLiveDictation({
+      attemptId: id,
+      languageCode,
+      onError: cause => fail(id, cause),
+      onUpdate(update) {
+        if (active?.id !== id) return;
+        preview = {
+          committed: (preview?.committed ?? '') + update.committed,
+          provisional: update.provisional,
+        };
+      },
+    });
+    const attempt: Attempt = { id, recorder, gesture };
     active = attempt;
     phase = 'permission';
     error = '';
@@ -117,18 +106,9 @@
     try {
       const pending = attempt.recorder.stop();
       microphone.release('dictation');
-      const capture = await pending;
+      const result = await pending;
       if (active !== attempt || unavailable) return;
-      let result: PromptTranscription;
-      if ('base64Data' in capture) {
-        if (engine !== 'nvidia') throw new Error('Unexpected local audio response. Please try again.');
-        attempt.remoteSubmitted = true;
-        result = await transcribePromptAudio({ ...capture, engine, languageCode, attemptId: attempt.id });
-      } else {
-        result = capture;
-      }
-      if (active !== attempt || unavailable) return;
-      if (result.attemptId !== attempt.id || !result.text.trim()) {
+      if (!result.text.trim()) {
         error = 'No matching speech received. Hold Dictate and try again.';
         return;
       }
@@ -165,7 +145,7 @@
     type="button"
     class="btn btn-xs btn-ghost"
     class:listening={phase === 'listening'}
-    aria-label={local ? 'Dictate locally' : 'Dictate with NVIDIA'}
+    aria-label="Dictate locally"
     title={help}
     disabled={unavailable || phase === 'transcribing'}
     onpointerdown={pointerDown}
@@ -174,10 +154,10 @@
     onkeydown={keyDown}
     onkeyup={(event) => void finish(event.key)}
     onblur={() => { if (phase === 'permission' || phase === 'listening') cancel(); }}
-  >{local ? 'DICTATE' : 'DICTATE · NVIDIA'}</button>
+  >DICTATE</button>
   <span class="dictation-status" class:error={Boolean(error)} role="status">
     {#if phase === 'permission'}WAITING FOR MICROPHONE…
-    {:else if phase === 'listening'}LISTENING · {local ? 'Release to append' : 'Release to transcribe'}
+    {:else if phase === 'listening'}LISTENING · Release to append
     {:else if phase === 'transcribing'}TRANSCRIBING…
     {:else if micBusy}Microphone in use
     {:else}{error || help}{/if}

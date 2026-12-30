@@ -20,7 +20,7 @@ impl Dictation {
             AppError::validation("Choose English, Russian or Ukrainian in Settings.")
         })?;
         let (tx, rx) = mpsc::channel(1);
-        let cancel = self.begin(&id, Some(tx))?;
+        let cancel = self.begin(&id, tx)?;
         let (ready, started) = oneshot::channel();
         // Session borrows its model. Both stay on this worker until finish or disconnect.
         tokio::task::spawn_blocking(move || {
@@ -54,7 +54,7 @@ impl Dictation {
         let sender = active
             .as_ref()
             .filter(|a| a.id == id)
-            .and_then(|a| a.local.as_ref())
+            .map(|a| &a.blocks)
             .ok_or_else(cancelled)?;
         match sender.try_send(message) {
             Ok(()) => Ok(()),
@@ -252,7 +252,7 @@ mod tests {
         let speech = Dictation::default();
         let id = Uuid::new_v4().to_string();
         let (sender, mut receiver) = mpsc::channel(1);
-        let cancelled = speech.begin(&id, Some(sender)).unwrap();
+        let cancelled = speech.begin(&id, sender).unwrap();
         let (tx, _rx) = oneshot::channel();
         speech.enqueue(&id, Message::Finish(0, tx)).unwrap();
         let (tx, _rx) = oneshot::channel();

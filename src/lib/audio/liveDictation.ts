@@ -2,7 +2,7 @@ import {
   cancelPromptTranscription, finishPromptDictation, pushPromptDictation, startPromptDictation,
 } from '../tauri/client';
 import type { DictationBlock, DictationUpdate, PromptTranscription } from '../tauri/contracts';
-import { bytesToBase64, createPcmInput, encodePcm16, type PromptAudioRecorder } from './pushToTalk';
+import { createPcmInput, encodePcm16, type PromptAudioRecorder } from './pushToTalk';
 
 const MAX_PENDING_BLOCKS = 32;
 
@@ -15,7 +15,7 @@ type Options = {
 
 export function createLiveDictation({
   attemptId, languageCode, onUpdate, onError,
-}: Options): PromptAudioRecorder<PromptTranscription> {
+}: Options): PromptAudioRecorder {
   const input = createPcmInput();
   const pending: DictationBlock[] = [];
   let sequence = 0;
@@ -79,7 +79,8 @@ export function createLiveDictation({
       fail(new Error('Unexpected microphone block size. Reconnect your microphone and try again.'));
       return;
     }
-    pending.push({ attemptId, sequence: sequence++, sampleRate, base64Data: bytesToBase64(encodePcm16(samples)) });
+    const base64Data = btoa(String.fromCharCode(...encodePcm16(samples)));
+    pending.push({ attemptId, sequence: sequence++, sampleRate, base64Data });
     draining ??= drain();
   }
 

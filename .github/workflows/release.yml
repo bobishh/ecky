@@ -132,11 +132,8 @@ jobs:
           bash scripts/prepare_manifold_runtime.sh
           ECKY_OCCT_SOURCE_ROOT="$PWD/.dist/build/cli-occt/sdk" bash scripts/prepare_occt_runtime.sh
 
-      - name: Install Node dependencies and prepare optional speech runtime
-        run: |
-          npm ci
-          mkdir -p .dist/speech-runtime
-          bash scripts/prepare_speech_runtime.sh || true
+      - name: Install Node dependencies
+        run: npm ci
 
       - name: Build Tauri desktop bundles
         env:
@@ -245,7 +242,6 @@ jobs:
 
       - name: Build CLI binaries
         run: |
-          mkdir -p .dist/speech-runtime
           if [ "$RUNNER_OS" = Linux ]; then
             for client in ecky cairn; do
               cargo rustc --locked --manifest-path src-tauri/Cargo.toml --release --features cli --bin "$client" -- -C link-arg=-fuse-ld=lld

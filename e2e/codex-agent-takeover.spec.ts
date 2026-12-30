@@ -1902,7 +1902,7 @@ test('Given Codex Provider When voice starts Then microphone and spoken replies 
   await expect(page.getByRole('button', { name: /dictate locally/i })).toBeDisabled();
   const calls = await page.evaluate(() => (window as any).__CODEX_CALLS__);
   expect(calls.find((call: any) => call.cmd === 'start_codex_voice').args.input).toMatchObject({ eckyThreadId: eckyThread.id, sdp: 'offer-sdp' });
-  expect(calls.some((call: any) => call.cmd === 'transcribe_prompt_audio')).toBe(false);
+  expect(calls.some((call: any) => /^(start|push|finish)_prompt_dictation$/.test(call.cmd))).toBe(false);
   await page.getByRole('button', { name: 'Stop Codex voice conversation' }).click();
   await expect(page.getByRole('button', { name: 'Start Codex voice conversation' })).toBeVisible();
   await expect(page.getByRole('button', { name: /dictate locally/i })).toBeEnabled();
