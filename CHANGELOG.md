@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.1](https://github.com/bobishh/ecky/compare/v0.2.0...v0.2.1) (2026-12-30)
+
+
+### Features
+
+* **dialogue:** add offline prompt dictation with TinyASR ([60db5c2](https://github.com/bobishh/ecky/commit/60db5c239d3f71c50437df23ba940ec3aede39bf))
+* **dictation:** stream TinyASR corrections into editable prompts ([c0e61f2](https://github.com/bobishh/ecky/commit/c0e61f237b61ccab0231324a3c66bfa384510219))
+* **hub:** add SEO metadata, Open Graph card, robots.txt, and sitemap ([43ef789](https://github.com/bobishh/ecky/commit/43ef78957837699924565530c32b2ea5800f18e6))
+
+
+### Bug Fixes
+
+* **ci:** sync cargo lockfile, harden workflows, tauri csp, and packaging ([57ab06e](https://github.com/bobishh/ecky/commit/57ab06e4704dafd5d8b18237ca44c93524edbb6a))
+* **dictation:** use TinyASR exclusively for prompt input ([d71c1ea](https://github.com/bobishh/ecky/commit/d71c1ea8a952542bd4472ddb86cccb264673a51d))
+* **native:** prevent step worker leak, cache overflow, and accelerate ffi ub ([add42ac](https://github.com/bobishh/ecky/commit/add42ac46e7441b9ba82fe47bbf65fe9f5da4e2a))
+* **nginx:** allow Ecky CAD embeds on eggsperiment.al ([cef516d](https://github.com/bobishh/ecky/commit/cef516d397b7ce2bf016b70c21cbfcc220f0b156))
+* **security:** harden ipc paths, local servers, zip limits, and sqlite safety ([c8f9568](https://github.com/bobishh/ecky/commit/c8f9568e63ed501dbc409fa6150ad6dcc7d595ab))
+* **ui:** remove legacy express server, fix webgl and timer leaks, and prune dead code ([53b76c7](https://github.com/bobishh/ecky/commit/53b76c7e7044330724c56c709c301e117b9ce082))
+
 ## [0.2.0](https://github.com/bobishh/ecky/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
