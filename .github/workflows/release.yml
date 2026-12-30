@@ -87,6 +87,8 @@ jobs:
   desktop-release:
     name: Desktop (${{ matrix.platform }})
     needs: [resolve-release]
+    # A tag or manual run skips release-please. Only the resolved tag gates packaging.
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' }}
     permissions:
       contents: write
     timeout-minutes: 90
@@ -207,7 +209,7 @@ jobs:
   cli-release:
     name: CLI (${{ matrix.platform }})
     needs: [resolve-release]
-    if: ${{ !inputs.macos_only && !inputs.linux_only }}
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' && !inputs.macos_only && !inputs.linux_only }}
     permissions:
       contents: write
     timeout-minutes: 90
@@ -299,6 +301,7 @@ jobs:
 
   cli-release-checksums:
     needs: [resolve-release, cli-release]
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' && needs.cli-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
